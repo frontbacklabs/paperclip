@@ -130,6 +130,8 @@ export function executionBlockerPredicate(opts: { includeResolvedReplayHolds?: b
           and ${heartbeatRuns.status} in ('cancelled', 'failed')
           and ${heartbeatRuns.resultJson}#>>'{cancellation,initiator,type}' = 'user'
           and ${heartbeatRuns.resultJson}#>>'{cancellation,source}' in ('operator', 'queued_message')
+          and coalesce(${heartbeatRuns.resultJson}->>'workspaceRestoreFailure', '') = ''
+          and ${heartbeatRuns.resultJson}->'workspaceRestoreRecovery' is null
       )
       and coalesce(${issueRecoveryActions.evidence}->>'workspaceRestoreFailure', '') = ''
       and ${issueRecoveryActions.evidence}->'workspaceRestoreRecovery' is null

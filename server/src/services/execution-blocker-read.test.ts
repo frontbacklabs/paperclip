@@ -210,10 +210,9 @@ describe.skipIf(!support.supported)("execution blocker PostgreSQL read projectio
     const f = await fixture({ status: "cancelled", errorCode: "cancelled", resultJson: {
       cancellation: { source: "operator", expected: true, initiator: { type: "user", id: "board" },
         reason: "Cancelled by a board operator", recordedAt: "2020-01-01T00:00:30Z" },
-    } }, {
       workspaceRestoreFailure: "restore_failed",
       workspaceRestoreRecovery: { schema: "paperclip.workspace-restore-recovery.v1", leaseIds: [] },
-    });
+    } }, {});
     expect(await getExecutionBlocker(db, f.companyId, f.issueId, { userInitiated: true }))
       .toMatchObject({ recoveryActionId: expect.any(String) });
   });
