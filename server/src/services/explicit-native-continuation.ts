@@ -351,9 +351,9 @@ export async function admitExplicitNativeContinuation(input: {
         or(eq(heartbeatRuns.nativeIssueId, issueId), eq(heartbeatRuns.issueId, issueId),
           sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${issueId}`),
         targetRunId.success ? eq(heartbeatRuns.id, targetRunId.data) : undefined,
-        inArray(heartbeatRuns.status, terminal),
+        inArray(heartbeatRuns.status, [...terminal, "succeeded"]),
       )).orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id)).limit(1);
-    if (stopped) sourceChecks.push({
+    if (stopped && stopped.status !== "succeeded") sourceChecks.push({
       cause: stopped.runtimeMode === "native" ? "native_continuation_requires_reconciliation" : "legacy_execution_requires_reconciliation",
       evidence: { runId: stopped.id },
     });

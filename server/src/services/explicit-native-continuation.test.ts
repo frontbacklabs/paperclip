@@ -746,6 +746,34 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
       summary: null, exposeLowTrustRaw: false })).resolves.toBeTruthy();
   });
 
+  it("does not reopen an older operator stop after a newer successful run", async () => {
+    const f = await seed(), queueId = randomUUID(), successRunId = randomUUID();
+    await db.delete(nativeRunFinalizations).where(eq(nativeRunFinalizations.runId, f.sourceRunId));
+    await db.update(heartbeatRuns).set({ runtimeMode: "legacy", nativeIssueId: null, nativeSessionId: null, processPid: null,
+      status: "cancelled", errorCode: "operator_interrupted", runnerProfileJson: null,
+      resultJson: { cancellation: { source: "queued_message", expected: true, initiator: { type: "user", id: f.actorId },
+        reason: "Interrupted to send queued messages", recordedAt: "2026-09-11T09:30:00Z" } },
+    }).where(eq(heartbeatRuns.id, f.sourceRunId));
+    await db.insert(heartbeatRuns).values({ id: successRunId, companyId: f.companyId, agentId: f.agentId,
+      status: "succeeded", runtimeMode: "legacy", contextSnapshot: { issueId: f.issueId },
+      createdAt: new Date(Date.now() + 1000), finishedAt: new Date(Date.now() + 1000) });
+    await db.update(issueRecoveryActions).set({ status: "active", outcome: null, cause: "legacy_execution_requires_reconciliation" })
+      .where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
+    await db.insert(agentWakeupRequests).values({ id: queueId, companyId: f.companyId, agentId: f.agentId,
+      source: "automation", reason: "issue_commented", status: "deferred_issue_execution", requestedByActorType: "system",
+      payload: { issueId: f.issueId, commentId: f.commentId, _paperclipWakeContext: { wakeCommentIds: [f.commentId] },
+        queuedCommentInterrupt: { actorId: f.actorId, requestedAt: new Date().toISOString(), targetRunId: null } },
+    });
+    const admission = await db.transaction(tx => admitExplicitNativeContinuation({ ...f, db: tx as unknown as typeof db,
+      queuedCommentInterruptId: queueId, dryRun: true }));
+    expect(admission).toBeNull();
+    await heartbeatService(db).resumeQueuedCommentInterrupt(f.companyId, queueId);
+    const [receipt] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, queueId));
+    expect(receipt).toMatchObject({ status: "coalesced", runId: expect.any(String) });
+    const [successor] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, receipt.runId!));
+    expect(successor.contextSnapshot).not.toHaveProperty("explicitUserContinuation");
+  });
+
   it.each([
     { kind: "remote_missing_receipt", provider: "daytona", releasedAt: new Date(), cleanupStatus: "success", metadata: {}, expected: "remote_cleanup" },
     { kind: "local_unreleased", provider: "local", releasedAt: null, cleanupStatus: null, metadata: {}, expected: "local_cleanup" },
