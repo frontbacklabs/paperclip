@@ -308,8 +308,12 @@ delete the rule instead of carrying a parallel fork divergence.
    `server/src/services/issues.ts`. It is intentionally narrower than
    `activeIssueInteractionCondition`: every row with `dismissedAt` leaves the
    reminders, while governed requests keep their execution gate and remain
-   answerable on the task. Upstream master treats dismissal as deferral only for
-   deferrable interactions and the blocked inbox does not apply that predicate,
-   so taking those versions can resurrect dismissed cards in Mine or Decisions.
+   answerable on the task. `server/src/services/attention.ts` also excludes
+   pending interaction rows left behind on done or cancelled tasks while the
+   closed-issue sweep expires them. Upstream master treats dismissal as
+   deferral only for deferrable interactions, the blocked inbox does not apply
+   that predicate, and attention labels those closed-task leftovers instead of
+   hiding them, so taking those versions can resurrect dismissed or stale cards
+   in Mine or Decisions.
    Candidate for upstreaming; if upstream ships equivalent inbox visibility
    without weakening execution gates, take upstream's version and drop this rule.

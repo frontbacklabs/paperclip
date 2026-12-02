@@ -1859,6 +1859,9 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
         .where(and(
           eq(issueThreadInteractions.companyId, companyId),
           inArray(issueThreadInteractions.status, [...PENDING_INTERACTION_STATUSES]),
+          // A row left pending on closed work is a stale leftover for the sweep,
+          // not a current needs-you request.
+          sql`not exists (select 1 from ${issues} closed_issue where closed_issue.id = ${issueThreadInteractions.issueId} and closed_issue.company_id = ${issueThreadInteractions.companyId} and closed_issue.status in ('done', 'cancelled'))`,
           // Routine offers are optional follow-ups shown on the finished task, not inbox decisions.
           ne(issueThreadInteractions.kind, "suggest_routine"),
           // A bar proposal is answered in its bar conversation or on the responsibility page.

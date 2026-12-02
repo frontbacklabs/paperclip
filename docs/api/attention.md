@@ -9,7 +9,9 @@ privacy checks apply to cards, counts, history, and receipts. Agents cannot use
 these board routes.
 
 Only current pending interaction requests enter the inbox. A terminal interaction
-does not return as a card. A row-level interaction dismissal (`dismissedAt`)
+does not return as a card. A pending interaction row left behind on a done or
+cancelled task also stays out of the inbox while the closed-issue sweep expires it.
+A row-level interaction dismissal (`dismissedAt`)
 removes that reminder from the attention feed and task-inbox projections. It does
 not authorize a governed action, and the interaction remains visible on its task
 and in decision history. Personal archive and snooze are separate per-user hiding

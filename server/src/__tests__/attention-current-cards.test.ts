@@ -369,7 +369,9 @@ describeEmbeddedPostgres("attention current cards (PAP-749 task 2a)", () => {
 
     const items = await list(companyId, SCOTT);
     expect(find(items, approvalId)?.stale).toEqual({ reason: "issue_closed" });
-    expect(find(items, leftover)?.stale).toEqual({ reason: "issue_closed" });
+    // A still-pending row on closed work is a stale leftover, not a current
+    // needs-you request. The closed-issue sweep still expires the durable row.
+    expect(find(items, leftover)).toBeNull();
   });
 
   it("moves an Unassigned card with no owner for 7 days to Company", async () => {
