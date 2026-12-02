@@ -338,3 +338,23 @@ delete the rule instead of carrying a parallel fork divergence.
    in Mine or Decisions.
    Candidate for upstreaming; if upstream ships equivalent inbox visibility
    without weakening execution gates, take upstream's version and drop this rule.
+6. **OAuth reconsent resets the default organization grant's refresh lifecycle.**
+   `providerTenantWithOauth` in `ensureDefaultOrganizationGrant`
+   (`server/src/services/tool-access/connections/organization-grant.ts`)
+   drops `refreshLease`, `accessTokenExpiresAt` and `refreshedAt` from the
+   carried-over grant `oauth` before writing consent provenance; every other
+   grant `oauth` field is kept. `oauthGrantExpiresAtMs`
+   (`server/src/services/tool-access/oauth/client-settings.ts`) prefers the
+   grant's `accessTokenExpiresAt` over the connection's, and
+   `acquireOAuthGrantRefreshLease`
+   (`server/src/services/tool-access/oauth/refresh-leases.ts`) rejects an
+   expired lease with `oauth_refresh_outcome_unknown` (422). Carrying either
+   forward makes the fresh reconnect token look expired or its refresh
+   unfinished forever, so reconnect, the only user-facing recovery after an
+   interrupted refresh, can never repair the connection. Upstream master still
+   spreads `current?.oauth` unfiltered. Regression test: "reconnecting
+   organization OAuth drops stale refresh lease state before token use" in
+   `server/src/__tests__/tool-access-oauth-protocol.integration.test.ts`
+   (fork PR #9). Taking upstream's version reintroduces the permanent 422.
+   Candidate for upstreaming; if upstream ships an equivalent reset of grant
+   refresh state on reconsent, take upstream's version and drop this rule.
