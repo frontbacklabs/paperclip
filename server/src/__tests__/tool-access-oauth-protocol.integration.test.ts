@@ -7,12 +7,14 @@ import { join } from "node:path";
 import express from "express";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { companies, companyMemberships, createDb, connectionGrants, toolCatalogEntries, toolConnections, toolOauthStates } from "@paperclipai/db";
-import { eq } from "drizzle-orm";
+import { agents, companies, companyMemberships, createDb, connectionGrants, toolCatalogEntries, toolConnections, toolOauthStates } from "@paperclipai/db";
+import { and, eq } from "drizzle-orm";
 import { toolAccessService } from "../services/tool-access.js";
+import { createToolGatewayService } from "../services/tool-gateway.js";
 import { toolAccessRoutes } from "../routes/tool-access.js";
 import { errorHandler } from "../middleware/index.js";
 import { startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { startOAuthRefreshFixture } from "../../../scripts/mcp-fixtures/servers/oauth-refresh-fixture.mjs";
 
 describe("tool OAuth over local HTTP", () => {
   let fixture: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
@@ -34,6 +36,117 @@ describe("tool OAuth over local HTTP", () => {
     vi.unstubAllEnvs();
     if (keyDir) await rm(keyDir, { recursive: true, force: true });
   });
+
+  it("reconnecting organization OAuth drops stale refresh lease state before token use", async () => {
+    const userId = `oauth-reconnect-user-${randomUUID()}`;
+    const [company] = await db.insert(companies).values({
+      name: "OAuth reconnect fixture", issuePrefix: `R${randomUUID().slice(0, 5)}`,
+    }).returning();
+    await db.insert(companyMemberships).values({
+      companyId: company.id, principalType: "user", principalId: userId,
+      status: "active", membershipRole: "admin",
+    });
+    const provider = await startOAuthRefreshFixture();
+    try {
+      const options = { deploymentMode: "local_trusted" as const, deploymentExposure: "private" as const, paperclipCloudConnector: null };
+      const service = toolAccessService(db, options);
+      const actor = { actorType: "user" as const, actorId: userId };
+      const connected = await service.connectGalleryApp(company.id, {
+        link: provider.mcpUrl, name: "Organization OAuth reconnect",
+      }, actor);
+      const redirectUri = "http://127.0.0.1:3100/api/tools/oauth/callback";
+      const authorize = async () => {
+        const started = await service.startOAuth(company.id, connected.connectionId, { redirectUri, actor });
+        const consent = await fetch(started.authorizationUrl);
+        expect(consent.status).toBe(200);
+        const approval = new URLSearchParams(new URL(started.authorizationUrl).search);
+        approval.set("decision", "allow");
+        const response = await fetch(started.authorizationUrl, { method: "POST", body: approval, redirect: "manual" });
+        expect(response.status).toBe(302);
+        const callback = new URL(response.headers.get("location")!);
+        return service.completeOAuthCallback({
+          state: callback.searchParams.get("state")!,
+          code: callback.searchParams.get("code")!,
+          iss: callback.searchParams.get("iss")!,
+          redirectUri,
+          actor,
+        });
+      };
+
+      await authorize();
+      const [agent] = await db.insert(agents).values({
+        companyId: company.id, name: "OAuth reconnect agent", role: "engineer", adapterType: "process",
+      }).returning();
+      const catalog = await service.refreshCatalog(connected.connectionId, actor);
+      await service.finishGalleryAppConnection(company.id, connected.connectionId, {
+        enabledCatalogEntryIds: catalog.catalog.map((entry) => entry.id),
+        askFirstCatalogEntryIds: [],
+        access: { agentIds: [agent.id] },
+      }, actor);
+      const [grant] = await db.select().from(connectionGrants).where(and(
+        eq(connectionGrants.connectionId, connected.connectionId),
+        eq(connectionGrants.kind, "organization"),
+        eq(connectionGrants.isDefault, true),
+      ));
+      expect(grant).toMatchObject({ status: "active" });
+      const staleAt = "2000-01-01T00:00:00.000Z";
+      await db.update(connectionGrants).set({
+        providerTenant: {
+          ...(grant.providerTenant ?? {}),
+          oauth: {
+            ...(grant.providerTenant?.oauth ?? {}),
+            strategy: "direct_oauth",
+            tokenType: "Bearer",
+            accessTokenExpiresAt: staleAt,
+            refreshedAt: staleAt,
+            refreshLease: { id: "interrupted-refresh", expiresAt: staleAt },
+          },
+        },
+      }).where(eq(connectionGrants.id, grant.id));
+
+      const reconnected = await authorize().catch((error: unknown) => error);
+      // The callback's post-commit health probe is itself a token use and can
+      // hide the catalog behind its own failure. Restore catalog visibility so
+      // the assertion below exercises credential resolution directly.
+      await db.update(toolConnections).set({ healthStatus: "ok" }).where(eq(toolConnections.id, connected.connectionId));
+
+      const gateway = createToolGatewayService(db, {
+        ...options,
+        oauthGrantRefresher: service.refreshOAuthGrantCredentials,
+      });
+      const outcome = await gateway.executeTestCall({
+        companyId: company.id,
+        connectionId: connected.connectionId,
+        agentId: agent.id,
+        userId,
+        toolName: "read_status",
+        parameters: {},
+      });
+      expect(outcome).not.toHaveProperty("error");
+      expect(outcome).toMatchObject({
+        decision: "allowed",
+        result: { data: { content: [{ type: "text", text: "Authenticated MCP call succeeded" }] } },
+      });
+      expect(provider.events).toContainEqual({ kind: "mcp", method: "tools/call" });
+      expect(reconnected).not.toBeInstanceOf(Error);
+
+      const [reconnectedGrant] = await db.select().from(connectionGrants).where(eq(connectionGrants.id, grant.id));
+      expect(reconnectedGrant.providerTenant?.oauth).toMatchObject({
+        scopes: ["mcp:read", "offline_access"],
+        scopeSource: "provider",
+        unrequestedScopes: [],
+        requestedScopes: ["mcp:read", "offline_access"],
+        consentedAt: expect.any(String),
+        strategy: "direct_oauth",
+        tokenType: "Bearer",
+      });
+      expect(reconnectedGrant.providerTenant?.oauth).not.toHaveProperty("refreshLease");
+      expect(reconnectedGrant.providerTenant?.oauth).not.toHaveProperty("accessTokenExpiresAt");
+      expect(reconnectedGrant.providerTenant?.oauth).not.toHaveProperty("refreshedAt");
+    } finally {
+      await provider.close();
+    }
+  }, 20_000);
 
   it.each(["none", "client_secret_basic"] as const)("registers, exchanges, and activates a %s client through the routes", async (authMethod) => {
     const userId = `oauth-user-${randomUUID()}`;
