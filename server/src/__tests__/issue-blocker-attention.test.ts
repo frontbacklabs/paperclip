@@ -849,13 +849,23 @@ describeEmbeddedPostgres("issue blocker attention", () => {
     const dismissedIssue = await issueFor("BID-2");
     const governedDismissedIssue = await issueFor("BID-3");
     const expiredIssue = await issueFor("BID-4");
+    const governedDismissedReviewIssue = await insertIssue({
+      companyId,
+      identifier: "BID-5",
+      title: "BID-5",
+      status: "in_review",
+      assigneeAgentId: agentId,
+    });
     const pendingInteraction = await interactionOn(pendingIssue);
     await interactionOn(dismissedIssue, { dismissedAt: new Date() });
     await interactionOn(governedDismissedIssue, { dismissedAt: new Date(), effectiveResolverPolicySource: "company_cap" });
     await interactionOn(expiredIssue, { status: "expired" });
+    await interactionOn(governedDismissedReviewIssue, { dismissedAt: new Date(), effectiveResolverPolicySource: "company_cap" });
 
     const rows = await svc.list(companyId, { attention: "blocked" });
 
+    // The review interaction is hidden as a reminder, but it is still an
+    // answerable action path. It must not become a missing-review-path warning.
     expect(rows.map((row) => row.id)).toEqual([pendingIssue]);
     expect(rows[0]?.blockedInboxAttention).toMatchObject({
       state: "awaiting_decision",

@@ -303,12 +303,15 @@ delete the rule instead of carrying a parallel fork divergence.
 5. **Human-dismissed interaction reminders stay out of inbox and needs-you surfaces.**
    `inboxVisibleIssueInteractionCondition` in
    `server/src/services/issue-question-context.ts` is the visibility predicate
-   for `server/src/services/attention.ts`,
-   `server/src/services/issue-participation.ts`, and the blocked-inbox query in
-   `server/src/services/issues.ts`. It is intentionally narrower than
-   `activeIssueInteractionCondition`: every row with `dismissedAt` leaves the
-   reminders, while governed requests keep their execution gate and remain
-   answerable on the task. `server/src/services/attention.ts` also excludes
+   for `server/src/services/attention.ts` and
+   `server/src/services/issue-participation.ts`; the blocked-inbox query in
+   `server/src/services/issues.ts` carries it as a projection bit. It is
+   intentionally narrower than `activeIssueInteractionCondition`: every row
+   with `dismissedAt` leaves the reminders, while governed requests keep their
+   execution gate and remain answerable on the task. The blocked inbox still
+   reads those rows for graph liveness and applies the bit only when it builds
+   reminder attention; filtering them out of the liveness input creates false
+   missing-review-path warnings. `server/src/services/attention.ts` also excludes
    pending interaction rows left behind on done or cancelled tasks while the
    closed-issue sweep expires them. Upstream master treats dismissal as
    deferral only for deferrable interactions, the blocked inbox does not apply

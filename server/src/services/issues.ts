@@ -5637,6 +5637,7 @@ type BlockedInboxInteractionRow = {
   issueId: string;
   kind: string;
   createdAt: Date;
+  inboxVisible: boolean;
 };
 type BlockedInboxApprovalRow = {
   approvalId: string;
@@ -6195,6 +6196,9 @@ async function listIssueBlockedInboxAttentionMap(
             issueId: issueThreadInteractions.issueId,
             kind: issueThreadInteractions.kind,
             createdAt: issueThreadInteractions.createdAt,
+            // Liveness still reads every pending request as an answerable path.
+            // Only the reminder projection applies this narrower visibility bit.
+            inboxVisible: sql<boolean>`${inboxVisibleIssueInteractionCondition()}`,
           })
           .from(issueThreadInteractions)
           .where(
@@ -6203,7 +6207,6 @@ async function listIssueBlockedInboxAttentionMap(
               inArray(issueThreadInteractions.status, [
                 ...BLOCKED_INBOX_PENDING_INTERACTION_STATUSES,
               ]),
-              inboxVisibleIssueInteractionCondition(),
               inArray(issueThreadInteractions.issueId, graphIssueIds),
             ),
           ),
@@ -6372,6 +6375,7 @@ async function listIssueBlockedInboxAttentionMap(
 
   const interactionByIssueId = new Map<string, BlockedInboxInteractionRow>();
   for (const row of interactionRows as BlockedInboxInteractionRow[]) {
+    if (!row.inboxVisible) continue;
     if (!interactionByIssueId.has(row.issueId))
       interactionByIssueId.set(row.issueId, row);
   }
