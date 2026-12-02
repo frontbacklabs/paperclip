@@ -691,10 +691,11 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
           reason: "Interrupted to send queued messages", recordedAt: "2026-09-11T09:30:00Z" },
       },
     }).where(eq(heartbeatRuns.id, f.sourceRunId));
-    await db.update(nativeRunFinalizations).set({ leaseOwner: "active-controller", phase: "cleanup" })
+    await db.update(nativeRunFinalizations).set({ leaseOwner: null, phase: "terminal_failure" })
       .where(eq(nativeRunFinalizations.runId, f.sourceRunId));
     const lease = { id: randomUUID(), companyId: f.companyId, heartbeatRunId: f.sourceRunId, provider: "daytona", providerLeaseId: randomUUID() };
-    await db.insert(environmentLeases).values({ ...lease, status: "pending_cleanup", releasedAt: new Date(), cleanupStatus: "failed" });
+    await db.insert(environmentLeases).values({ ...lease, status: "released", releasedAt: new Date(), cleanupStatus: "success",
+      metadata: { remoteExecutionTermination: remoteTerminationReceipt(lease, { providerLeaseId: lease.providerLeaseId, state: "destroyed" }) } });
     await db.insert(agentWakeupRequests).values({ id: queueId, companyId: f.companyId, agentId: f.agentId,
       source: "automation", reason: "issue_commented", status: "deferred_issue_execution", requestedByActorType: "system",
       payload: { issueId: f.issueId, commentId: f.commentId, _paperclipWakeContext: { wakeCommentIds: [f.commentId] },
@@ -711,6 +712,58 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     expect(receipt.payload?.executionWait).toBeUndefined();
     expect(receipt).toMatchObject({ status: "coalesced" });
     expect(receipt.runId).toBeTruthy();
+    await db.delete(environmentLeases).where(eq(environmentLeases.id, lease.id));
+  });
+
+  it("delivers a queued interrupt after an operator-stopped legacy run", async () => {
+    const f = await seed(), queueId = randomUUID();
+    await db.update(agents).set({ adapterType: "claude_local" }).where(eq(agents.id, f.agentId));
+    await db.delete(nativeRunFinalizations).where(eq(nativeRunFinalizations.runId, f.sourceRunId));
+    await db.update(issueComments).set({ authorUserId: "original-author" }).where(eq(issueComments.id, f.commentId));
+    await db.update(heartbeatRuns).set({ runtimeMode: "legacy", nativeIssueId: null, nativeSessionId: null,
+      status: "cancelled", errorCode: "operator_interrupted", runnerProfileJson: null,
+      resultJson: { cancellation: { source: "queued_message", expected: true, initiator: { type: "user", id: f.actorId },
+        reason: "Interrupted to send queued messages", recordedAt: "2026-09-11T09:30:00Z" } },
+    }).where(eq(heartbeatRuns.id, f.sourceRunId));
+    await db.update(issueRecoveryActions).set({ status: "active", outcome: null, cause: "legacy_execution_requires_reconciliation" })
+      .where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
+    await db.insert(agentWakeupRequests).values({ id: queueId, companyId: f.companyId, agentId: f.agentId,
+      source: "automation", reason: "issue_commented", status: "deferred_issue_execution", requestedByActorType: "system",
+      payload: { issueId: f.issueId, commentId: f.commentId, _paperclipWakeContext: { wakeCommentIds: [f.commentId] },
+        queuedCommentInterrupt: { actorId: f.actorId, requestedAt: new Date().toISOString(), targetRunId: f.sourceRunId } },
+    });
+    const admission = await db.transaction(tx => admitExplicitNativeContinuation({ ...f, db: tx as unknown as typeof db,
+      queuedCommentInterruptId: queueId, dryRun: true }));
+    expect(admission).toMatchObject({ previousRunId: f.sourceRunId, queuedCommentInterruptId: queueId });
+    await heartbeatService(db).resumeQueuedCommentInterrupt(f.companyId, queueId);
+    const [receipt] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, queueId));
+    expect(receipt).toMatchObject({ status: "coalesced", runId: expect.any(String) });
+    const [successor] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, receipt.runId!));
+    expect(successor.contextSnapshot).toMatchObject({ previousRunId: f.sourceRunId,
+      explicitUserContinuation: { queuedCommentInterruptId: queueId } });
+  });
+
+  it.each([
+    { kind: "remote_missing_receipt", provider: "daytona", releasedAt: new Date(), cleanupStatus: "success", metadata: {}, expected: "remote_cleanup" },
+    { kind: "local_unreleased", provider: "local", releasedAt: null, cleanupStatus: null, metadata: {}, expected: "local_cleanup" },
+  ] as const)("an operator stop does not bypass $kind cleanup proof", async ({ provider, releasedAt, cleanupStatus, metadata, expected }) => {
+    const f = await seed(), queueId = randomUUID();
+    await db.update(heartbeatRuns).set({ status: "cancelled", errorCode: "operator_interrupted",
+      resultJson: { cancellation: { source: "queued_message", expected: true, initiator: { type: "user", id: f.actorId },
+        reason: "Interrupted to send queued messages", recordedAt: "2026-09-11T09:30:00Z" } },
+    }).where(eq(heartbeatRuns.id, f.sourceRunId));
+    const lease = { id: randomUUID(), companyId: f.companyId, heartbeatRunId: f.sourceRunId, provider, providerLeaseId: provider === "local" ? null : randomUUID() };
+    await db.insert(environmentLeases).values({ ...lease, status: releasedAt ? "released" : "active", releasedAt, cleanupStatus, metadata });
+    await db.insert(agentWakeupRequests).values({ id: queueId, companyId: f.companyId, agentId: f.agentId,
+      source: "automation", reason: "issue_commented", status: "deferred_issue_execution", requestedByActorType: "system",
+      payload: { issueId: f.issueId, commentId: f.commentId, _paperclipWakeContext: { wakeCommentIds: [f.commentId] },
+        queuedCommentInterrupt: { actorId: f.actorId, requestedAt: new Date().toISOString(), targetRunId: f.sourceRunId } },
+    });
+    const blocked: string[] = [];
+    const admission = await db.transaction(tx => admitExplicitNativeContinuation({ ...f, db: tx as unknown as typeof db,
+      queuedCommentInterruptId: queueId, dryRun: true, onBlocked: reason => blocked.push(reason) }));
+    expect(admission).toBeNull();
+    expect(blocked).toContain(expected);
     await db.delete(environmentLeases).where(eq(environmentLeases.id, lease.id));
   });
 

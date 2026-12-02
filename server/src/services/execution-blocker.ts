@@ -122,18 +122,18 @@ export function executionBlockerPredicate(opts: { includeResolvedReplayHolds?: b
     : or(inArray(issueRecoveryActions.status, ["active", "escalated"]),
       sql`${issueRecoveryActions.evidence}->'automaticRecovery'->>'replay' = 'blocked'`);
   const operatorStopArm = opts.excludeOperatorStops
-    ? and(
-      sql`not exists (
+    ? sql`not (
+      exists (
         select 1 from ${heartbeatRuns}
         where ${heartbeatRuns.companyId} = ${issueRecoveryActions.companyId}
           and ${heartbeatRuns.id} = ${canonicalExecutionUuid(sql`coalesce(${issueRecoveryActions.evidence}->>'runId', ${issueRecoveryActions.evidence}->>'sourceRunId')`)}
           and ${heartbeatRuns.status} in ('cancelled', 'failed')
           and ${heartbeatRuns.resultJson}#>>'{cancellation,initiator,type}' = 'user'
           and ${heartbeatRuns.resultJson}#>>'{cancellation,source}' in ('operator', 'queued_message')
-      )`,
-      sql`coalesce(${issueRecoveryActions.evidence}->>'workspaceRestoreFailure', '') <> 'restore_unsafe_archive'`,
-      sql`${issueRecoveryActions.evidence}->'workspaceRestoreRecovery' is null`,
-    )
+      )
+      and coalesce(${issueRecoveryActions.evidence}->>'workspaceRestoreFailure', '') = ''
+      and ${issueRecoveryActions.evidence}->'workspaceRestoreRecovery' is null
+    )`
     : undefined;
   return and(
     not(conversationRecoveryActionPredicate()!),

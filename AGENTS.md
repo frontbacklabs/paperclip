@@ -277,8 +277,16 @@ delete the rule instead of carrying a parallel fork divergence.
    `server/src/services/explicit-native-continuation.ts`, and the
    `readCommentCandidates` adoption read in
    `server/src/modules/wake-queue/adapters/postgres.ts` form one contract.
-   The stop itself is never replayed, while crash/process-loss recovery for
-   non-operator failures still uses the active hold and cleanup gates.
+   A board operator's exact queued-message Interrupt receipt is also verified
+   person authority at admission and dispatch, even when the saved comments
+   have another author; `verifiedPersonWake` must revalidate that coalesced
+   receipt and its actor rather than trusting caller-supplied continuation
+   context. The exemption is only recovery bookkeeping: physical stop proof
+   gates (`remote_cleanup`, `local_cleanup`, process identity/running checks,
+   retained native-session cleanup, and `cleanup_pending`) still apply, and
+   workspace repair evidence keeps the hold. The stop itself is never replayed,
+   while crash/process-loss recovery for non-operator failures still uses the
+   active hold and cleanup gates.
    Upstream matches resolved `replay:"blocked"` rows regardless of status and
    fences every wake permanently (paperclipai/paperclip#14082, fork PR #2).
    Taking upstream's versions reintroduces the permanent fence — and a

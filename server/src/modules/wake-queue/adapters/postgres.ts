@@ -1374,7 +1374,7 @@ export function createPostgresIssueWakeAdmission(db: Db) {
           lockedIssue,
           lockIssue,
           recovery: {
-            async readBlocker({ commentId, requestedByActorType, requestedByActorId, taskRetryRequestId }) {
+            async readBlocker({ agentId, commentId, requestedByActorType, requestedByActorId, taskRetryRequestId, queuedCommentInterruptId }) {
               const issue = lockedIssue;
               const userComment = requestedByActorType === "user" ? commentId : null;
               const [wakeComment] = userComment && requestedByActorId
@@ -1382,6 +1382,14 @@ export function createPostgresIssueWakeAdmission(db: Db) {
                     eq(issueComments.companyId, companyId), eq(issueComments.issueId, issueId),
                     eq(issueComments.id, userComment), eq(issueComments.authorUserId, requestedByActorId),
                     eq(issueComments.authorType, "user"), isNull(issueComments.deletedAt), isNull(issueComments.createdByRunId),
+                  )).limit(1)
+                : [];
+              const [interruptWake] = agentId && queuedCommentInterruptId && isUuidLike(queuedCommentInterruptId) && requestedByActorId
+                ? await tx.select({ id: agentWakeupRequests.id }).from(agentWakeupRequests).where(and(
+                    eq(agentWakeupRequests.id, queuedCommentInterruptId), eq(agentWakeupRequests.companyId, companyId),
+                    eq(agentWakeupRequests.agentId, agentId), eq(agentWakeupRequests.status, DEFERRED_WAKE_STATUS),
+                    sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
+                    sql`${agentWakeupRequests.payload}->'queuedCommentInterrupt'->>'actorId' = ${requestedByActorId}`,
                   )).limit(1)
                 : [];
               const verifiedReset = Boolean(isConversation(issue) && wakeComment && isConversationReset(wakeComment.body));
@@ -1398,7 +1406,7 @@ export function createPostgresIssueWakeAdmission(db: Db) {
               const blocker = await getExecutionBlocker(tx as unknown as Db, companyId, issueId, {
                 conversationResetCommentId: verifiedReset ? userComment : null,
                 lockedIssue: preserveWorkspace ? undefined : issue ?? undefined,
-                userInitiated: Boolean(taskRetryRequestId) || Boolean(wakeComment),
+                userInitiated: Boolean(taskRetryRequestId) || Boolean(wakeComment) || Boolean(interruptWake),
               });
               return { blocker, verifiedReset };
             },

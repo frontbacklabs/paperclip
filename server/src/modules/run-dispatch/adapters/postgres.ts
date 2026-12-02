@@ -1339,6 +1339,20 @@ export function createPostgresRunDispatchAdapter(
     const actorId = [dispatchWake, retryReceipt]
       .find(wake => wake?.requestedByActorType === "user" && wake.requestedByActorId)?.requestedByActorId;
     if (!actorId) return false;
+    const explicitContinuation = parseObject(contextSnapshot.explicitUserContinuation);
+    const interruptQueueId = readNonEmptyString(explicitContinuation.queuedCommentInterruptId);
+    if (interruptQueueId && isUuidLike(interruptQueueId)) {
+      const [interruptReceipt] = await selectWake().where(and(
+        eq(agentWakeupRequests.companyId, run.companyId),
+        eq(agentWakeupRequests.agentId, run.agentId),
+        eq(agentWakeupRequests.id, interruptQueueId),
+        eq(agentWakeupRequests.status, "coalesced"),
+        eq(agentWakeupRequests.runId, run.id),
+        sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
+        sql`${agentWakeupRequests.payload}->'queuedCommentInterrupt'->>'actorId' = ${actorId}`,
+      )).limit(1);
+      if (interruptReceipt) return true;
+    }
     const commentIds = [...new Set([deriveCommentId(contextSnapshot), ...queuedCommentIdsFromRunContext(contextSnapshot)]
       .filter((id): id is string => typeof id === "string" && id.length > 0))];
     if (!commentIds.length) return false;

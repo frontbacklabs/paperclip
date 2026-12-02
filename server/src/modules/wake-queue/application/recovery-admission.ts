@@ -5,10 +5,12 @@ type ContinuationWait = { reason: string; message: string };
 type AdmissionBlocker = Pick<ExecutionBlocker, "recoveryActionId" | "cause" | "nextAction" | "runId">;
 
 type WakeRecoveryReadInput = {
+  agentId?: string;
   commentId: string | null;
   requestedByActorType?: string | null;
   requestedByActorId?: string | null;
   taskRetryRequestId?: string | null;
+  queuedCommentInterruptId?: string | null;
 };
 type ExplicitContinuationIntent = { commentId: string | null; queuedCommentInterruptId?: string };
 
