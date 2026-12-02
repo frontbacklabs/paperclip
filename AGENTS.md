@@ -300,3 +300,16 @@ delete the rule instead of carrying a parallel fork divergence.
    still interpolates `evidence.runId` unguarded.
    Candidate for upstreaming; if upstream ships an equivalent guard, take
    upstream's version and drop this rule.
+5. **Human-dismissed interaction reminders stay out of inbox and needs-you surfaces.**
+   `inboxVisibleIssueInteractionCondition` in
+   `server/src/services/issue-question-context.ts` is the visibility predicate
+   for `server/src/services/attention.ts`,
+   `server/src/services/issue-participation.ts`, and the blocked-inbox query in
+   `server/src/services/issues.ts`. It is intentionally narrower than
+   `activeIssueInteractionCondition`: every row with `dismissedAt` leaves the
+   reminders, while governed requests keep their execution gate and remain
+   answerable on the task. Upstream master treats dismissal as deferral only for
+   deferrable interactions and the blocked inbox does not apply that predicate,
+   so taking those versions can resurrect dismissed cards in Mine or Decisions.
+   Candidate for upstreaming; if upstream ships equivalent inbox visibility
+   without weakening execution gates, take upstream's version and drop this rule.

@@ -265,6 +265,7 @@ import {
   type IssueLivenessFinding,
 } from "./recovery/issue-graph-liveness.js";
 import { visibleIssueCondition } from "./issue-visibility.js";
+import { inboxVisibleIssueInteractionCondition } from "./issue-question-context.js";
 import { finalizeStatusCardsForStalledGeneration } from "./status-card-finalization.js";
 import { finalizeSummarySlotsForTerminalIssue } from "./summary-slot-finalization.js";
 import {
@@ -6202,6 +6203,7 @@ async function listIssueBlockedInboxAttentionMap(
               inArray(issueThreadInteractions.status, [
                 ...BLOCKED_INBOX_PENDING_INTERACTION_STATUSES,
               ]),
+              inboxVisibleIssueInteractionCondition(),
               inArray(issueThreadInteractions.issueId, graphIssueIds),
             ),
           ),

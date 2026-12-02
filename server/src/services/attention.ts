@@ -80,7 +80,7 @@ import { attentionAlreadyClosedError } from "./attention-already-closed.js";
 import { inboxDismissalService } from "./inbox-dismissals.js";
 import { assertInteractionRoutingRecipientAllowed } from "./issue-thread-interactions.js";
 import { resolvableApprovalStatuses } from "../lib/approval-records.js";
-import { activeIssueInteractionCondition, deferrableInteractionCondition } from "./issue-question-context.js";
+import { deferrableInteractionCondition, inboxVisibleIssueInteractionCondition } from "./issue-question-context.js";
 import { evaluateAgentInvokability, type AgentOrgRow } from "./agent-invokability.js";
 import { canonicalizeStoredResolverPolicy } from "./issue-thread-interaction-resolution.js";
 import { decisionQueueService } from "./decision-queues.js";
@@ -1848,10 +1848,10 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
           effectiveResolverPolicySource: issueThreadInteractions.effectiveResolverPolicySource,
           createdAt: issueThreadInteractions.createdAt,
           updatedAt: issueThreadInteractions.updatedAt,
-          // Rule 9: the same "current request" predicate Mine and runs use. Old
-          // ordinary questions and requests a person deferred (interaction
-          // `dismissedAt`) leave the list; they stay answerable on the task.
-          active: sql<boolean>`${activeIssueInteractionCondition()}`,
+          // Rule 9: the same inbox-visibility predicate Mine uses. Old ordinary
+          // questions and every request a person dismissed leave the list; they
+          // stay answerable on the task, and governed requests keep their execution gate.
+          active: sql<boolean>`${inboxVisibleIssueInteractionCondition()}`,
           // Governed requests keep their gate; a stale one escalates (Rule 10).
           required: sql<boolean>`not ${deferrableInteractionCondition()}`,
         })
