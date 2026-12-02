@@ -741,6 +741,9 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     const [successor] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, receipt.runId!));
     expect(successor.contextSnapshot).toMatchObject({ previousRunId: f.sourceRunId,
       explicitUserContinuation: { queuedCommentInterruptId: queueId } });
+    await expect(buildExecutionContinuation({ db, companyId: f.companyId, issueId: f.issueId, agentId: f.agentId,
+      context: successor.contextSnapshot as Record<string, unknown>, runId: successor.id,
+      summary: null, exposeLowTrustRaw: false })).resolves.toBeTruthy();
   });
 
   it.each([
