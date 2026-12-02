@@ -269,6 +269,16 @@ delete the rule instead of carrying a parallel fork divergence.
    also verifies the coalesced `task_retry` wake recorded as
    `contextSnapshot.taskRetryRequestId`; dropping that second lookup
    re-cancels every resumed Retry behind a resolved hold.
+   A recovery action whose source run carries durable `resultJson.cancellation`
+   evidence for a user/operator Stop or queued-message interrupt likewise must
+   not fence verified person input: `executionBlockerPredicate`'s
+   `excludeOperatorStops` arm in `server/src/services/execution-blocker.ts`,
+   the user-initiated blocker read and operator-stop continuation path in
+   `server/src/services/explicit-native-continuation.ts`, and the
+   `readCommentCandidates` adoption read in
+   `server/src/modules/wake-queue/adapters/postgres.ts` form one contract.
+   The stop itself is never replayed, while crash/process-loss recovery for
+   non-operator failures still uses the active hold and cleanup gates.
    Upstream matches resolved `replay:"blocked"` rows regardless of status and
    fences every wake permanently (paperclipai/paperclip#14082, fork PR #2).
    Taking upstream's versions reintroduces the permanent fence — and a

@@ -1730,7 +1730,12 @@ export function createFreshIssueRunStore(
             receiptScope.kind === "exact" ? eq(agentWakeupRequests.id, receiptScope.wakeId) : undefined,
           )).orderBy(asc(agentWakeupRequests.requestedAt))
         : [];
-      const blocked = candidates.length > 0 && checkExecutionBlocker && await getExecutionBlocker(tx, companyId, issueId);
+      // These candidates are saved person input being adopted into a run that
+      // admission already authorized. Use the person-wake read here too:
+      // resolved no-replay residue and deliberate operator stops must not make
+      // the fresh run drop the exact queue it was created to deliver.
+      const blocked = candidates.length > 0 && checkExecutionBlocker &&
+        await getExecutionBlocker(tx, companyId, issueId, { userInitiated: true });
       return { handoffAgentId: handoff?.agentId ?? null, candidates: blocked ? [] : candidates };
     },
     readUndeliveredLegacyCommentIds(issueId, agentId, commentIds) {

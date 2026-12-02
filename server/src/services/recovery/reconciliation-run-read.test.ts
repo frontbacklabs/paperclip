@@ -87,6 +87,19 @@ describe.skipIf(!support.supported)("reconciliation source PostgreSQL reads", ()
       .toBe(await legacyExecutionNeedsReconciliationWithEvidence(db, f.full));
   });
 
+  it("creates an execution recovery action for a non-operator terminal failure", async () => {
+    const issueId = randomUUID();
+    await db.insert(issues).values({ id: issueId, companyId, title: "Recover a process loss", status: "in_progress", assigneeAgentId: agentId });
+    const f = await fixture({ issueId, contextSnapshot: { issueId }, resultJson: {
+      cancellation: { source: "control_plane", expected: false, initiator: { type: "system" },
+        reason: "Execution stopped without a recorded cancellation request", recordedAt: "2020-01-01T00:00:00Z" },
+    } });
+    await terminalizeLegacyExecution({ db, run: f.selected, status: "failed", fromStatuses: ["failed"] });
+    expect(await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, issueId)))
+      .toEqual([expect.objectContaining({ status: "active", cause: "legacy_execution_requires_reconciliation",
+        evidence: expect.objectContaining({ runId: f.full.id }) })]);
+  });
+
   it("keeps full stored input and newer ownership when the projected source is terminalized", async () => {
     const issueId = randomUUID();
     await db.insert(issues).values({ id: issueId, companyId, title: "Recover the stopped source", status: "in_progress", assigneeAgentId: agentId });
