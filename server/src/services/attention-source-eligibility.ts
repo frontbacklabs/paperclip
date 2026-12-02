@@ -48,7 +48,7 @@ export function collapsePendingConfirmationsToNewest<T extends {
   addresseeUserId?: string | null;
   addresseeAgentId?: string | null;
 }>(rows: T[], newestSettledConfirmationAt: ReadonlyMap<string, Date> = new Map()) {
-  const independent = (row: T) => payloadFlag(row.payload, "qualityReview");
+  const independent = (row: T) => payloadFlag(row.payload, "qualityReview") || governedAction(row.payload);
   const newestByGroup = new Map<string, T>();
   for (const row of rows) {
     if (row.kind !== "request_confirmation" || independent(row)) continue;

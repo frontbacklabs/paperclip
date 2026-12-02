@@ -3598,7 +3598,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           const executionBlocker = await getExecutionBlocker(
             tx as unknown as Db, issue.companyId, issue.id,
             { conversationResetCommentId: verifiedConversationReset ? wakeCommentId : null,
-              userInitiated: Boolean(taskRetryActorId) || Boolean(wakeComment) },
+              userInitiated: Boolean(taskRetryActorId) || Boolean(wakeComment) || Boolean(opts.queuedCommentInterruptId && opts.requestedByActorId) },
           );
           // Prove eligibility without retiring the hold. Later gates can still
           // decline this wake; hold retirement and successor creation stay atomic.
@@ -4546,7 +4546,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           const pendingComments =
             (executionWaitRequestId || canCoalesceComments) &&
             (ownsReconstructionContinuation || !(await getExecutionBlocker(tx as unknown as Db, issue.companyId, issue.id,
-              { userInitiated: Boolean(taskRetryActorId) || Boolean(wakeComment) })))
+              { userInitiated: Boolean(taskRetryActorId) || Boolean(wakeComment) || Boolean(opts.queuedCommentInterruptId && opts.requestedByActorId) })))
               ? await tx
                   .select()
                   .from(agentWakeupRequests)

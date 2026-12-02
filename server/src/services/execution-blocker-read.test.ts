@@ -143,6 +143,29 @@ describe.skipIf(!support.supported)("execution blocker PostgreSQL read projectio
     },
   );
 
+  it("a recorded operator stop remains an automatic hold but not a fence for new human input", async () => {
+    const f = await fixture({ status: "cancelled", errorCode: "cancelled", resultJson: {
+      cancellation: { source: "operator", expected: true, initiator: { type: "user", id: "board" },
+        reason: "Cancelled by a board operator", recordedAt: "2020-01-01T00:00:30Z" },
+    } }, {
+      automaticRecovery: { policy: "preserve_without_replay_v1", replay: "blocked" },
+    });
+    expect(await getExecutionBlocker(db, f.companyId, f.issueId))
+      .toMatchObject({ recoveryActionId: expect.any(String) });
+    expect(await getExecutionBlocker(db, f.companyId, f.issueId, { userInitiated: true })).toBeNull();
+  });
+
+  it("a recorded operator stop does not bypass workspace repair evidence", async () => {
+    const f = await fixture({ status: "cancelled", errorCode: "cancelled", resultJson: {
+      cancellation: { source: "operator", expected: true, initiator: { type: "user", id: "board" },
+        reason: "Cancelled by a board operator", recordedAt: "2020-01-01T00:00:30Z" },
+      workspaceRestoreFailure: "restore_failed",
+      workspaceRestoreRecovery: { schema: "paperclip.workspace-restore-recovery.v1", leaseIds: [] },
+    } });
+    expect(await getExecutionBlocker(db, f.companyId, f.issueId, { userInitiated: true }))
+      .toMatchObject({ recoveryActionId: expect.any(String) });
+  });
+
   it.each([null, [], "scalar", 42, { issueId: 42, taskId: false }].map(context => ({ context })))("preserves decisions for malformed context $context", async ({ context }) => {
     const f = await fixture({ contextSnapshot: context as Record<string, unknown> | null });
     expect(await compare(f)).toMatchObject({ canRetry: true });

@@ -106,11 +106,27 @@ export async function hasPendingRunCleanup(db: Db, companyId: string, runId: str
 }
 
 /** Resolved recovery bookkeeping can still carry an effective no-replay hold. */
-export function executionBlockerPredicate(opts: { includeResolvedReplayHolds?: boolean } = {}) {
+export function executionBlockerPredicate(opts: { includeResolvedReplayHolds?: boolean; excludeOperatorStops?: boolean } = {}) {
   const replayArm = opts.includeResolvedReplayHolds === false
     ? inArray(issueRecoveryActions.status, ["active", "escalated"])
     : or(inArray(issueRecoveryActions.status, ["active", "escalated"]),
       sql`${issueRecoveryActions.evidence}->'automaticRecovery'->>'replay' = 'blocked'`);
+  const operatorStopArm = opts.excludeOperatorStops
+    ? sql`not (
+      exists (
+        select 1 from ${heartbeatRuns}
+        where ${heartbeatRuns.companyId} = ${issueRecoveryActions.companyId}
+          and ${heartbeatRuns.id} = ${canonicalExecutionUuid(sql`coalesce(${issueRecoveryActions.evidence}->>'runId', ${issueRecoveryActions.evidence}->>'sourceRunId')`)}
+          and ${heartbeatRuns.status} in ('cancelled', 'failed')
+          and ${heartbeatRuns.resultJson}#>>'{cancellation,initiator,type}' = 'user'
+          and ${heartbeatRuns.resultJson}#>>'{cancellation,source}' in ('operator', 'queued_message')
+          and coalesce(${heartbeatRuns.resultJson}->>'workspaceRestoreFailure', '') = ''
+          and ${heartbeatRuns.resultJson}->'workspaceRestoreRecovery' is null
+      )
+      and coalesce(${issueRecoveryActions.evidence}->>'workspaceRestoreFailure', '') = ''
+      and ${issueRecoveryActions.evidence}->'workspaceRestoreRecovery' is null
+    )`
+    : undefined;
   return and(
     not(conversationRecoveryActionPredicate()!),
     not(preDispatchExecutionWaitRecoveryActionPredicate()),
@@ -128,6 +144,7 @@ export function executionBlockerPredicate(opts: { includeResolvedReplayHolds?: b
     or(unreconciledNativeExportPredicate(), and(
       inArray(issueRecoveryActions.cause, [...EXECUTION_RECONCILIATION_CAUSES]),
       replayArm,
+      operatorStopArm,
     )),
   );
 }
@@ -227,7 +244,8 @@ export function restoreHoldReleasedForCurrentOwnerPredicate() {
   )}), false)`;
 }
 
-export async function getExecutionBlocker(db: Db, companyId: string, issueId: string, options?: { conversationResetCommentId?: string | null; userInitiated?: boolean }): Promise<ExecutionBlocker | null> {
+export async function getExecutionBlocker(db: Db, companyId: string, issueId: string, options?: { conversationResetCommentId?: string | null; userInitiated?: boolean; excludeOperatorStops?: boolean }): Promise<ExecutionBlocker | null> {
+  const excludeOperatorStops = options?.excludeOperatorStops ?? options?.userInitiated;
   const [conversation] = await db.select({ agentId: issues.conversationAgentId,
     boundaryId: issues.conversationBoundaryCommentId, status: issues.status,
     assigneeAgentId: issues.assigneeAgentId, statusVersion: issues.statusVersion,
@@ -267,7 +285,10 @@ export async function getExecutionBlocker(db: Db, companyId: string, issueId: st
   const [action] = restoreHold ? [restoreHold] : await db.select().from(issueRecoveryActions).where(and(
     eq(issueRecoveryActions.companyId, companyId),
     eq(issueRecoveryActions.sourceIssueId, issueId),
-    executionBlockerPredicate({ includeResolvedReplayHolds: !options?.userInitiated }),
+    executionBlockerPredicate({
+      includeResolvedReplayHolds: !options?.userInitiated,
+      excludeOperatorStops,
+    }),
     not(restoreHoldReleasedForCurrentOwnerPredicate()),
     boundary ? or(gt(issueRecoveryActions.createdAt, boundary.createdAt), nativeExecutionRecoveryActionPredicate()) : undefined,
   )).orderBy(desc(issueRecoveryActions.updatedAt), desc(issueRecoveryActions.id)).limit(1);

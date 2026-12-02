@@ -1189,11 +1189,13 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
           effectiveResolverPolicySource: issueThreadInteractions.effectiveResolverPolicySource,
           createdAt: issueThreadInteractions.createdAt,
           updatedAt: issueThreadInteractions.updatedAt,
+          dismissedAt: issueThreadInteractions.dismissedAt,
         })
         .from(issueThreadInteractions)
         .where(and(
           eq(issueThreadInteractions.companyId, companyId),
           inArray(issueThreadInteractions.status, [...PENDING_INTERACTION_STATUSES]),
+          sql`not exists (select 1 from ${issues} closed_issue where closed_issue.id = ${issueThreadInteractions.issueId} and closed_issue.company_id = ${issueThreadInteractions.companyId} and closed_issue.status in ('done', 'cancelled'))`,
           questionIssueIds ? inArray(issueThreadInteractions.issueId, [...questionIssueIds]) : undefined,
           questionIssueIds ? eq(issueThreadInteractions.kind, "ask_user_questions") : undefined,
         ))
@@ -1225,7 +1227,7 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
       );
       const visibleInteractionRows = collapsePendingConfirmationsToNewest(boardInteractionRows, await loadNewestSettledConfirmationAt(
         db, companyId, boardInteractionRows.filter((row) => row.kind === "request_confirmation").map((row) => row.issueId),
-      ));
+      )).filter((row) => !row.dismissedAt);
       const [interactionIssueMap, interactionImageMap, interactionPlanDocumentMap] = await Promise.all([
         // A pending human request remains actionable in a persistent chat even
         // though its idle container is intentionally absent from work queues.
