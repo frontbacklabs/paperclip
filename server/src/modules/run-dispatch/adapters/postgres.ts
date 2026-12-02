@@ -1340,12 +1340,18 @@ export function createPostgresRunDispatchAdapter(
       .find(wake => wake?.requestedByActorType === "user" && wake.requestedByActorId)?.requestedByActorId;
     if (!actorId) return false;
     const explicitContinuation = parseObject(contextSnapshot.explicitUserContinuation);
-    const interruptQueueId = readNonEmptyString(explicitContinuation.queuedCommentInterruptId);
-    if (interruptQueueId && isUuidLike(interruptQueueId)) {
+    const sourceWakeIds = Array.isArray(contextSnapshot.queuedCommentSourceWakeIds)
+      ? contextSnapshot.queuedCommentSourceWakeIds.filter((id): id is string => typeof id === "string" && isUuidLike(id))
+      : [];
+    const interruptQueueIds = [...new Set([
+      readNonEmptyString(explicitContinuation.queuedCommentInterruptId),
+      ...sourceWakeIds,
+    ].filter((id): id is string => typeof id === "string" && isUuidLike(id)))];
+    if (interruptQueueIds.length) {
       const [interruptReceipt] = await selectWake().where(and(
         eq(agentWakeupRequests.companyId, run.companyId),
         eq(agentWakeupRequests.agentId, run.agentId),
-        eq(agentWakeupRequests.id, interruptQueueId),
+        inArray(agentWakeupRequests.id, interruptQueueIds),
         eq(agentWakeupRequests.status, "coalesced"),
         eq(agentWakeupRequests.runId, run.id),
         sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,

@@ -1670,7 +1670,7 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
     ]);
     await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId, status: "queued", runtimeMode: "native", wakeupRequestId: wakeId,
       contextSnapshot: { issueId, wakeReason: "issue_commented", wakeCommentId: commentId, wakeCommentIds: [commentId], commentId,
-        explicitUserContinuation: { previousRunId: sourceRunId, commentId, queuedCommentInterruptId: queueId } } });
+        queuedCommentSourceWakeIds: [queueId] } });
 
     expect(await getExecutionBlocker(db, companyId, issueId)).toMatchObject({ recoveryActionId: expect.any(String) });
     const adapter = createPostgresRunDispatchAdapter(db);
