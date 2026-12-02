@@ -205,6 +205,7 @@ describeEmbeddedPostgres("attention current cards (PAP-749 task 2a)", () => {
     payload?: typeof issueThreadInteractions.$inferInsert.payload;
     ageDays?: number;
     dismissedAt?: Date | null;
+    status?: string;
   }) {
     const id = randomUUID();
     const at = new Date(Date.now() - (input.ageDays ?? 0) * DAY);
@@ -213,7 +214,7 @@ describeEmbeddedPostgres("attention current cards (PAP-749 task 2a)", () => {
       companyId: input.companyId,
       issueId: input.issueId,
       kind: input.kind ?? "request_confirmation",
-      status: "pending",
+      status: input.status ?? "pending",
       title: "Approve the plan",
       createdByAgentId: input.workerId,
       addresseeUserId: input.addresseeUserId ?? null,
@@ -233,7 +234,7 @@ describeEmbeddedPostgres("attention current cards (PAP-749 task 2a)", () => {
     return items.find((item) => item.subject.id === sourceId) ?? null;
   }
 
-  it("lists only current interactions, with the same active-request predicate as Mine", async () => {
+  it("lists only inbox-visible interactions, with the same visibility predicate as Mine", async () => {
     const { companyId, workerId } = await seedCompany();
     const task = await insertIssue({ companyId, createdByUserId: SCOTT, assigneeAgentId: workerId });
 
@@ -244,7 +245,6 @@ describeEmbeddedPostgres("attention current cards (PAP-749 task 2a)", () => {
       payload: { version: 1, prompt: "Pick some", options: [{ id: "a", label: "A" }] },
       dismissedAt: new Date(),
     });
-    // A governed request keeps its gate even after a dismiss.
     const governed = await insertInteraction({
       companyId, issueId: task, workerId, addresseeUserId: SCOTT, kind: "request_confirmation",
       payload: { version: 1, prompt: "Allow the tool?", toolAction: TOOL_ACTION },
@@ -261,8 +261,9 @@ describeEmbeddedPostgres("attention current cards (PAP-749 task 2a)", () => {
       .filter((item) => item.sourceKind === "issue_thread_interaction")
       .map((item) => item.subject.id)
       .sort();
-    expect(listed).toEqual([current, governed].sort());
+    expect(listed).toEqual([current]);
     expect(listed).not.toContain(deferred);
+    expect(listed).not.toContain(governed);
     expect(listed).not.toContain(historical);
 
     // Mine (`pendingUserRequestRowCondition`) selects exactly the same cards.
@@ -272,6 +273,23 @@ describeEmbeddedPostgres("attention current cards (PAP-749 task 2a)", () => {
       .innerJoin(issues, eq(issues.id, issueThreadInteractions.issueId))
       .where(pendingUserRequestRowCondition(companyId, SCOTT));
     expect(mine.map((row) => row.id).sort()).toEqual(listed);
+  });
+
+  it("keeps terminal interactions out of attention while a pending one remains", async () => {
+    const { companyId, workerId } = await seedCompany();
+    const task = await insertIssue({ companyId, createdByUserId: SCOTT, assigneeAgentId: workerId });
+    const terminalStatuses = ["expired", "cancelled", "withdrawn", "answered"];
+    const terminal = [];
+    for (const status of terminalStatuses) {
+      terminal.push(await insertInteraction({ companyId, issueId: task, workerId, addresseeUserId: SCOTT, status }));
+    }
+    const pending = await insertInteraction({ companyId, issueId: task, workerId, addresseeUserId: SCOTT });
+
+    const listed = (await list(companyId, SCOTT, "mine"))
+      .filter((item) => item.sourceKind === "issue_thread_interaction")
+      .map((item) => item.subject.id);
+    expect(listed).toContain(pending);
+    for (const id of terminal) expect(listed).not.toContain(id);
   });
 
   it("labels 30-day-old cards stale and escalates a stale approval without withdrawing it", async () => {
@@ -349,7 +367,7 @@ describeEmbeddedPostgres("attention current cards (PAP-749 task 2a)", () => {
 
     const items = await list(companyId, SCOTT);
     expect(find(items, approvalId)?.stale).toEqual({ reason: "issue_closed" });
-    expect(find(items, leftover)?.stale).toEqual({ reason: "issue_closed" });
+    expect(find(items, leftover)).toBeNull();
   });
 
   it("moves an Unassigned card with no owner for 7 days to Company", async () => {
@@ -438,7 +456,7 @@ describeEmbeddedPostgres("attention current cards (PAP-749 task 2a)", () => {
       await insertInteraction({ companyId, issueId: cancelledTask, workerId, kind: "ask_user_questions",
         payload: { version: 1, questions: [{ id: "q", prompt: "Why?", selectionMode: "single", options: [{ id: "a", label: "A" }] }] } }),
     ];
-    const onDone = await insertInteraction({ companyId, issueId: doneTask, workerId });
+    const onDone = await insertInteraction({ companyId, issueId: doneTask, workerId, addresseeUserId: SCOTT });
     // A done task keeps an ordinary historical question answerable.
     const historical = await insertInteraction({ companyId, issueId: answeredTask, workerId, kind: "ask_user_questions",
       ageDays: 1, payload: { version: 1, questions: [{ id: "q", prompt: "Which?", selectionMode: "single", options: [{ id: "a", label: "A" }] }] } });
@@ -460,6 +478,12 @@ describeEmbeddedPostgres("attention current cards (PAP-749 task 2a)", () => {
     }
     expect(afterFirst.get(historical)?.status).toBe("pending");
     expect(afterFirst.get(onOpen)?.status).toBe("pending");
+    const feedIds = (await list(companyId, SCOTT, "mine"))
+      .filter((item) => item.sourceKind === "issue_thread_interaction")
+      .map((item) => item.subject.id);
+    expect(feedIds).not.toContain(onDone);
+    for (const id of onCancelled) expect(feedIds).not.toContain(id);
+    expect(feedIds).toContain(onOpen);
 
     const sweepEntries = () => db.select().from(activityLog).where(and(
       eq(activityLog.companyId, companyId),
