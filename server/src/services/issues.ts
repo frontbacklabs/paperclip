@@ -6196,8 +6196,6 @@ async function listIssueBlockedInboxAttentionMap(
             issueId: issueThreadInteractions.issueId,
             kind: issueThreadInteractions.kind,
             createdAt: issueThreadInteractions.createdAt,
-            // Liveness still reads every pending request as an answerable path.
-            // Only the reminder projection applies this narrower visibility bit.
             inboxVisible: sql<boolean>`${inboxVisibleIssueInteractionCondition()}`,
           })
           .from(issueThreadInteractions)

@@ -1848,9 +1848,6 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
           effectiveResolverPolicySource: issueThreadInteractions.effectiveResolverPolicySource,
           createdAt: issueThreadInteractions.createdAt,
           updatedAt: issueThreadInteractions.updatedAt,
-          // Rule 9: the same inbox-visibility predicate Mine uses. Old ordinary
-          // questions and every request a person dismissed leave the list; they
-          // stay answerable on the task, and governed requests keep their execution gate.
           active: sql<boolean>`${inboxVisibleIssueInteractionCondition()}`,
           // Governed requests keep their gate; a stale one escalates (Rule 10).
           required: sql<boolean>`not ${deferrableInteractionCondition()}`,
@@ -1859,8 +1856,6 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
         .where(and(
           eq(issueThreadInteractions.companyId, companyId),
           inArray(issueThreadInteractions.status, [...PENDING_INTERACTION_STATUSES]),
-          // A row left pending on closed work is a stale leftover for the sweep,
-          // not a current needs-you request.
           sql`not exists (select 1 from ${issues} closed_issue where closed_issue.id = ${issueThreadInteractions.issueId} and closed_issue.company_id = ${issueThreadInteractions.companyId} and closed_issue.status in ('done', 'cancelled'))`,
           // Routine offers are optional follow-ups shown on the finished task, not inbox decisions.
           ne(issueThreadInteractions.kind, "suggest_routine"),

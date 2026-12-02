@@ -245,8 +245,6 @@ describeEmbeddedPostgres("attention current cards (PAP-749 task 2a)", () => {
       payload: { version: 1, prompt: "Pick some", options: [{ id: "a", label: "A" }] },
       dismissedAt: new Date(),
     });
-    // A governed request keeps its execution gate after a dismiss, but the
-    // dismissal still removes the inbox reminder; it remains answerable on the task.
     const governed = await insertInteraction({
       companyId, issueId: task, workerId, addresseeUserId: SCOTT, kind: "request_confirmation",
       payload: { version: 1, prompt: "Allow the tool?", toolAction: TOOL_ACTION },
@@ -369,8 +367,6 @@ describeEmbeddedPostgres("attention current cards (PAP-749 task 2a)", () => {
 
     const items = await list(companyId, SCOTT);
     expect(find(items, approvalId)?.stale).toEqual({ reason: "issue_closed" });
-    // A still-pending row on closed work is a stale leftover, not a current
-    // needs-you request. The closed-issue sweep still expires the durable row.
     expect(find(items, leftover)).toBeNull();
   });
 

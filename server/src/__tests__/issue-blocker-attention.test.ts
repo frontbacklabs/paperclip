@@ -864,8 +864,6 @@ describeEmbeddedPostgres("issue blocker attention", () => {
 
     const rows = await svc.list(companyId, { attention: "blocked" });
 
-    // The review interaction is hidden as a reminder, but it is still an
-    // answerable action path. It must not become a missing-review-path warning.
     expect(rows.map((row) => row.id)).toEqual([pendingIssue]);
     expect(rows[0]?.blockedInboxAttention).toMatchObject({
       state: "awaiting_decision",

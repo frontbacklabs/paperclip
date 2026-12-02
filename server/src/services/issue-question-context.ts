@@ -95,12 +95,6 @@ export function activeIssueInteractionCondition(input: {
   )!;
 }
 
-/**
- * Requests a person still needs to see in an inbox or needs-you surface. This is
- * deliberately narrower than the execution gate: dismissing a governed request
- * does not authorize it, but the dismissal is still the person's answer to the
- * reminder and the request remains visible on the task itself.
- */
 export function inboxVisibleIssueInteractionCondition() {
   return and(
     activeIssueInteractionCondition(),
