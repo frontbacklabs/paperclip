@@ -280,7 +280,7 @@ function buildTransaction(tx: Db, deps: WakeQueuePostgresAdapterDeps, db: Db, ru
         paused: !invokability.invokable && invokability.reason === "paused" };
     },
 
-    async findNextDeferredWake({ companyId, issueId, excludedWakeIds }) {
+    async findNextDeferredWake({ companyId, issueId, excludedWakeIds, preferredWakeId }) {
       while (true) {
         const row = await tx
           .select()
@@ -295,7 +295,10 @@ function buildTransaction(tx: Db, deps: WakeQueuePostgresAdapterDeps, db: Db, ru
               interruptQueueId ? eq(agentWakeupRequests.agentId, run.agentId) : undefined,
             ),
           )
-          .orderBy(asc(agentWakeupRequests.requestedAt))
+          .orderBy(
+            sql`case when ${agentWakeupRequests.id} = ${preferredWakeId ?? null}::uuid then 0 else 1 end`,
+            asc(agentWakeupRequests.requestedAt),
+          )
           .limit(1)
           .then((rows) => rows[0] ?? null);
         if (!row) return null;
@@ -1708,6 +1711,7 @@ export function createPostgresWakeQueueAdapter(db: Db, deps: WakeQueuePostgresAd
           return { outcome: { kind: "released" }, postCommitEffects: [], run: runSnapshot };
         }
         const parkedPersonWakes = await tx.select({
+          id: agentWakeupRequests.id,
           requestedByActorId: agentWakeupRequests.requestedByActorId,
           payload: agentWakeupRequests.payload,
         }).from(agentWakeupRequests).where(and(
@@ -1718,19 +1722,22 @@ export function createPostgresWakeQueueAdapter(db: Db, deps: WakeQueuePostgresAd
           sql`${agentWakeupRequests.payload}->>'issueId' = ${issueRow.id}::text`,
           sql`${agentWakeupRequests.payload}->>'mutation' = 'interaction'`,
         )).limit(10);
-        let verifiedParkedInteraction = false;
+        let verifiedParkedInteractionWakeId: string | null = null;
         for (const wake of parkedPersonWakes) {
           const response = wake.requestedByActorId
             ? await readQueuedInteractionResponse(tx as unknown as Db, issueRow.companyId, issueRow.id, wake.payload)
             : null;
           if (response?.comment.authorType === "user" && response.comment.authorUserId === wake.requestedByActorId) {
-            verifiedParkedInteraction = true;
+            verifiedParkedInteractionWakeId = wake.id;
             break;
           }
         }
-        const executionBlocker = await getExecutionBlocker(tx, issueRow.companyId, issueRow.id, {
-          userInitiated: verifiedParkedInteraction,
-        });
+        const executionBlockerWithoutPersonAuthority = await getExecutionBlocker(tx, issueRow.companyId, issueRow.id);
+        const executionBlocker = verifiedParkedInteractionWakeId
+          ? await getExecutionBlocker(tx, issueRow.companyId, issueRow.id, { userInitiated: true })
+          : executionBlockerWithoutPersonAuthority;
+        const personAuthorityClearedHold = Boolean(verifiedParkedInteractionWakeId &&
+          executionBlockerWithoutPersonAuthority && !executionBlocker);
         const recoveryOnly = Boolean(executionBlocker &&
           executionBlocker.cause === "execution_owner_active" && executionBlocker.runId === run.id &&
           runSnapshot.conversationContinuation && ["failed", "timed_out", "interrupted"].includes(run.status));
@@ -1739,7 +1746,8 @@ export function createPostgresWakeQueueAdapter(db: Db, deps: WakeQueuePostgresAd
         }
 
         const locked: LockedIssueExecution = { primaryIssue: toIssueSnapshot(issueRow), run: runSnapshot,
-          recoveryOnly: recoveryOnly && !handoffAssigneeAgentId, ...(handoffAssigneeAgentId ? { handoffAssigneeAgentId } : {}) };
+          recoveryOnly: recoveryOnly && !handoffAssigneeAgentId, ...(handoffAssigneeAgentId ? { handoffAssigneeAgentId } : {}),
+          ...(personAuthorityClearedHold ? { preferredDeferredWakeId: verifiedParkedInteractionWakeId! } : {}) };
         const result = await fn(locked, { host: buildHost(tx, deps), transaction: buildTransaction(tx, deps, db, run) });
         // Explicit retry admission requires the exact source's task claim.
         // Preserve it only when the existing queue-first recovery policy

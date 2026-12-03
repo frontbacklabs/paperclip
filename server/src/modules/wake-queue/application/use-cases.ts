@@ -159,6 +159,7 @@ async function runReleaseDrain(
     const candidate = await ports.transaction.findNextDeferredWake({
       companyId: run.companyId, issueId: issue.id,
       ...(preservedWakeIds.length ? { excludedWakeIds: preservedWakeIds } : {}),
+      ...(locked.preferredDeferredWakeId ? { preferredWakeId: locked.preferredDeferredWakeId } : {}),
     });
     if (!candidate) break;
     if (processedWakeIds.has(candidate.id)) {
@@ -169,6 +170,13 @@ async function runReleaseDrain(
       );
     }
     processedWakeIds.add(candidate.id);
+
+    // Person authority that clears an execution hold authorizes that exact
+    // input, not unrelated work that happened to park behind the same hold.
+    if (locked.preferredDeferredWakeId && candidate.id !== locked.preferredDeferredWakeId) {
+      preservedWakeIds.push(candidate.id);
+      continue;
+    }
 
     if (locked.handoffAssigneeAgentId && candidate.agentId !== locked.handoffAssigneeAgentId) {
       preservedWakeIds.push(candidate.id);
