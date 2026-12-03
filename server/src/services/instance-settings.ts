@@ -637,8 +637,8 @@ export function instanceSettingsService(db: Pick<Db, "select" | "insert" | "upda
       return toExperimentalView(row?.experimental);
     },
 
-    getExperimental: async (): Promise<InstanceExperimentalSettingsWithManaged> => {
-      const row = await getCachedRow();
+    getExperimental: async (runner: InstanceSettingsWriteDb = db): Promise<InstanceExperimentalSettingsWithManaged> => {
+      const row = await getCachedRow(runner);
       return toExperimentalView(row.experimental);
     },
 

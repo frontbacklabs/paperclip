@@ -20,6 +20,8 @@ import {
   issueComments,
   issueRelations,
   issues,
+  projects,
+  projectWorkspaces,
 } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { attentionService } from "../services/attention.js";
@@ -31,6 +33,7 @@ import type { AttentionArchiveManifestEntry, AttentionArchiveTargetSnapshot } fr
 
 import { resolveExternalTestDatabaseUrl } from "./helpers/external-test-database.js";
 import { decisionContinuationService } from "../services/decision-continuations.js";
+import { instanceSettingsService } from "../services/instance-settings.js";
 import { registerDecisionContinuationWork } from "../services/decision-continuation-work.js";
 import { writeDecisionChange } from "../services/decision-work-notifications.js";
 import { createDeliveryWorkCoordinator } from "../services/delivery-work-coordinator.js";
@@ -87,7 +90,7 @@ describePg("decisionService", () => {
     delete process.env.PAPERCLIP_DECISIONS_RECOVERY_GRACE_MS;
     delete process.env.PAPERCLIP_AGENT_JWT_SECRET;
     await db.delete(decisionEffectExecutions); await db.delete(decisionTargetIssues); await db.delete(decisions); await db.delete(decisionRetention); await db.delete(activityLog);
-    await db.delete(issueComments); await db.delete(issueRelations); await db.delete(heartbeatRuns); await db.delete(issues); await db.delete(agents); await db.delete(companyMemberships); await db.delete(authUsers); await db.delete(companies);
+    await db.delete(issueComments); await db.delete(issueRelations); await db.delete(heartbeatRuns); await db.delete(issues); await db.delete(projectWorkspaces); await db.delete(projects); await db.delete(agents); await db.delete(companyMemberships); await db.delete(authUsers); await db.delete(companies);
   });
   afterAll(async () => { await db?.$client.end({ timeout: 1 }); await tempDb?.cleanup(); });
 
@@ -394,6 +397,17 @@ describePg("decisionService", () => {
     const isolatedService = decisionService(isolatedDb, { wakeOriginAgent: async (input) => { wakes.push(input); } });
     let timer: NodeJS.Timeout | undefined;
     try {
+      const projectId = randomUUID();
+      await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: true });
+      await db.insert(projects).values({ id: projectId, companyId, name: "Workspace project" });
+      await db.insert(projectWorkspaces).values({
+        id: randomUUID(),
+        companyId,
+        projectId,
+        name: "Primary workspace",
+        repoUrl: "https://example.test/repo.git",
+        isPrimary: true,
+      });
       const created = await service().create({
         companyId,
         actor: agentActor(),
@@ -408,7 +422,7 @@ describePg("decisionService", () => {
             type: "create_issue",
             targetIssueId,
             staleness: "lenient",
-            draft: { title: "Follow-up" },
+            draft: { title: "Follow-up", projectId, assigneeAgentId: agentId },
           }],
         }],
       });
@@ -426,6 +440,7 @@ describePg("decisionService", () => {
     } finally {
       if (timer) clearTimeout(timer);
       await isolatedDb.$client.end({ timeout: 0 });
+      await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: false });
     }
   });
 
