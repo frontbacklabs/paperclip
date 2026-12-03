@@ -1359,7 +1359,7 @@ export function createPostgresRunDispatchAdapter(
       )).limit(1);
       if (interruptReceipt) return true;
     }
-    const interactionResponse = await readQueuedInteractionResponse(tx, run.companyId, issueId, contextSnapshot);
+    const interactionResponse = await readQueuedInteractionResponse(tx, run.companyId, issueId, contextSnapshot, { excludeRunId: run.id });
     if (interactionResponse?.comment.authorType === "user" && interactionResponse.comment.authorUserId === actorId) return true;
     const commentIds = [...new Set([deriveCommentId(contextSnapshot), ...queuedCommentIdsFromRunContext(contextSnapshot)]
       .filter((id): id is string => typeof id === "string" && id.length > 0))];

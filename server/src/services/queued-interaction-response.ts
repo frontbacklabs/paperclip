@@ -59,14 +59,15 @@ export function queuedInteractionSummary(interaction: {
  */
 // Table-qualified on purpose: inside a select list Drizzle renders columns
 // unqualified, which would bind them to the subquery's own run row.
-function deliveredInteractionRunExists(companyId: string, issueId: string) {
+function deliveredInteractionRunExists(companyId: string, issueId: string, excludeRunId?: string) {
   return sql<boolean>`EXISTS (SELECT 1 FROM heartbeat_runs delivered_run
     WHERE delivered_run.company_id = ${companyId}
       AND delivered_run.context_snapshot->>'issueId' = ${issueId}
       AND delivered_run.context_snapshot->>'interactionId' = issue_thread_interactions.id::text
       AND delivered_run.context_snapshot->>'interactionStatus' = issue_thread_interactions.status
       AND delivered_run.started_at IS NOT NULL
-      AND delivered_run.status IN ('running', 'succeeded'))`;
+      AND delivered_run.status IN ('running', 'succeeded')
+      AND (${excludeRunId ?? null}::uuid IS NULL OR delivered_run.id <> ${excludeRunId ?? null}::uuid))`;
 }
 
 /**
@@ -103,12 +104,12 @@ export async function isVerifiedDependencyInteractionResponse(db: Pick<Db, "sele
     && (context.interactionKind === undefined || interaction.kind === context.interactionKind));
 }
 
-export async function readQueuedInteractionResponse(db: Db, companyId: string, issueId: string, payload: unknown) {
+export async function readQueuedInteractionResponse(db: Db, companyId: string, issueId: string, payload: unknown, opts: { excludeRunId?: string } = {}) {
   const id = queuedInteractionId(payload);
   if (!id) return null;
   const [row] = await db.select({
     interaction: issueThreadInteractions,
-    delivered: deliveredInteractionRunExists(companyId, issueId),
+    delivered: deliveredInteractionRunExists(companyId, issueId, opts.excludeRunId),
   }).from(issueThreadInteractions).where(and(
     eq(issueThreadInteractions.id, id), eq(issueThreadInteractions.companyId, companyId),
     eq(issueThreadInteractions.issueId, issueId),
