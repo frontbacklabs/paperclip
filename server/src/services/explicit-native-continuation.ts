@@ -356,7 +356,8 @@ export async function admitExplicitNativeContinuation(input: {
         targetRunId.success ? eq(heartbeatRuns.id, targetRunId.data) : undefined,
         inArray(heartbeatRuns.status, [...terminal, "succeeded"]),
       )).orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id)).limit(1);
-    if (stopped && stopped.status !== "succeeded") sourceChecks.push({
+    // Receipt-only continuation is valid only where dispatch can re-verify it.
+    if (stopped && ["cancelled", "failed"].includes(stopped.status)) sourceChecks.push({
       cause: stopped.runtimeMode === "native" ? "native_continuation_requires_reconciliation" : "legacy_execution_requires_reconciliation",
       evidence: { runId: stopped.id },
     });
