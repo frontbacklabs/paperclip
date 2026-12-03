@@ -346,7 +346,8 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
         await writer.insert(issueRecoveryActions).values({
           id: actionId, companyId: company.id, sourceIssueId: issue.id, kind: "active_run_watchdog",
           cause: "legacy_execution_requires_reconciliation", fingerprint: actionId, status: "resolved",
-          evidence: { automaticRecovery: { replay: "blocked" } }, nextAction: "Inspect the stopped run.",
+          evidence: { automaticRecovery: { replay: "blocked" }, workspaceRestoreFailure: "restore_unsafe_archive" },
+          nextAction: "Inspect the stopped run.",
         });
         pending = enqueue();
         await vi.waitFor(async () => {
@@ -1671,5 +1672,14 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
       contextSnapshot: { issueId: issue.id } });
     expect(await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, company.id),
       eq(heartbeatRuns.agentId, agent.id), eq(heartbeatRuns.status, "queued")))).toHaveLength(0);
+  });
+});
+
+describe("a /swarm request survives wake coalescing", () => {
+  const swarm = { issueId: "issue-1", wakeReason: "issue_commented", wakeCommentId: "c-swarm", antigravitySwarmCommentId: "c-swarm" };
+  const ordinary = { issueId: "issue-1", wakeReason: "issue_commented", wakeCommentId: "c-later" };
+  it("keeps the swarm marker whichever comment arrived first, so the merged run selects its own swarm", () => {
+    expect(mergeCoalescedContextSnapshot(swarm, ordinary)).toMatchObject({ antigravitySwarmCommentId: "c-swarm" });
+    expect(mergeCoalescedContextSnapshot(ordinary, swarm)).toMatchObject({ antigravitySwarmCommentId: "c-swarm" });
   });
 });
