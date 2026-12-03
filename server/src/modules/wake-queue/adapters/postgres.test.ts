@@ -236,7 +236,7 @@ describeEmbeddedPostgres("wake-queue postgres adapter", () => {
 
         await expect(fresh.readCommentCandidates({ ...input, receiptScope }))
           .resolves.toEqual({ handoffAgentId: formerAgentId, candidates: [] });
-        expect(blocker).toHaveBeenCalledExactlyOnceWith(tx, companyId, issueId);
+        expect(blocker).toHaveBeenCalledExactlyOnceWith(tx, companyId, issueId, { userInitiated: true });
 
         await expect(fresh.readCommentCandidates({ ...input, receiptScope, checkExecutionBlocker: false }))
           .resolves.toMatchObject({ handoffAgentId: formerAgentId, candidates: [{ id: wakeId }] });
