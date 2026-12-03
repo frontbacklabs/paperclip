@@ -180,12 +180,12 @@ describe.skipIf(!support.supported)("execution blocker PostgreSQL read projectio
     expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toMatchObject({ runId: f.run.id });
   });
 
-  it("does not keep a historical hold for a Hermes create-run refusal before a remote run exists", async () => {
+  it("keeps a historical hold for a Hermes create-run 5xx even without a saved remote run id", async () => {
     const resultJson = { connectionFailure: {
       schemaVersion: 1, provider: "hermes_gateway", operation: "create_run", reason: "remote_unavailable",
     } };
     const f = await fixture({ status: "failed", errorCode: "hermes_gateway_upstream_error", resultJson });
-    expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
+    expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toMatchObject({ runId: f.run.id });
     await db.update(heartbeatRuns).set({ resultJson: { ...resultJson, run_id: "remote-run" } })
       .where(eq(heartbeatRuns.id, f.run.id));
     expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toMatchObject({ runId: f.run.id });

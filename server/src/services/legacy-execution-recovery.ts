@@ -14,7 +14,6 @@ import { ENVIRONMENT_PROVIDER_UNAVAILABLE_CODE } from "./environment-provider-un
 import { REPOSITORY_CATALOG_UNAVAILABLE_CODE } from "./repository-catalog-unavailable-error.js";
 import { RUNNER_REVISION_MISMATCH_CODE } from "./runner-revision-mismatch.js";
 import { hasWorkspaceRestoreFailure } from "@paperclipai/shared";
-import { readConnectionFailure } from "@paperclipai/adapter-utils/connection-failure";
 import { normalizeMaxTurnStopReason } from "./heartbeat-stop-metadata.js";
 import { claimedAdapterType, hasConversationContinuationPolicy } from "./conversation-continuation.js";
 import { canonicalExecutionUuid } from "./execution-identity.js";
@@ -64,18 +63,6 @@ export function isSuppressedLegacyDispositionDispatch(run: ReconciliationRun): b
     && (proven || historical);
 }
 
-export function isHermesGatewayCreateFailure(run: ReconciliationRun): boolean {
-  const connection = readConnectionFailure(run.resultJson?.connectionFailure);
-  return run.runtimeMode === "legacy" && run.status === "failed"
-    && run.errorCode === "hermes_gateway_upstream_error"
-    && connection?.provider === "hermes_gateway" && connection.operation === "create_run"
-    && connection.reason === "remote_unavailable"
-    && !run.processPid && !run.processGroupId && !run.processStartedAt
-    && !run.nativeIssueId && !run.nativeSessionId && !run.sessionIdAfter
-    && run.resultJson?.workspaceRestoreFailure !== "restore_unsafe_archive"
-    && !run.resultJson?.run_id && !run.resultJson?.session_id;
-}
-
 const unusedReconciliationContextKeys = [
   "executionContinuation", "paperclipWake", "paperclipWakeComment",
   "paperclipTaskMarkdown", "paperclipTaskMarkdownCompact", "paperclipTaskAssignment",
@@ -103,7 +90,7 @@ export function legacyExecutionNeedsReconciliation(run: ReconciliationRun): bool
     return false;
   // A fresh model turn cannot repair or verify unrestored files.
   if (run.resultJson?.workspaceRestoreFailure === "restore_unsafe_archive" || hasRequiredWorkspaceRecovery(run.resultJson)) return true;
-  if (isSuppressedLegacyDispositionDispatch(run) || isHermesGatewayCreateFailure(run)) return false;
+  if (isSuppressedLegacyDispositionDispatch(run)) return false;
   // A fresh conversation turn lets the agent decide what remains. The retry
   // scheduler, not an action-outcome hold, owns the automatic attempt limit.
   if (hasConversationContinuationPolicy(run.resultJson)) return false;

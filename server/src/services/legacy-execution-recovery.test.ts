@@ -128,7 +128,7 @@ it("does not reconcile a suppressed disposition repair that never reached provid
   expect(legacyExecutionNeedsReconciliation({ ...proven, processPid: 123 })).toBe(true);
 });
 
-it("does not reconcile a Hermes gateway create failure before a remote run exists", () => {
+it("reconciles a Hermes gateway create failure even when no remote run identity was saved", () => {
   const failure = {
     runtimeMode: "legacy", status: "failed", errorCode: "hermes_gateway_upstream_error",
     processPid: null, processGroupId: null, processStartedAt: null,
@@ -137,7 +137,9 @@ it("does not reconcile a Hermes gateway create failure before a remote run exist
       schemaVersion: 1, provider: "hermes_gateway", operation: "create_run", reason: "remote_unavailable",
     } },
   };
-  expect(legacyExecutionNeedsReconciliation(failure)).toBe(false);
+  // A proxy can synthesize the 5xx after Hermes accepted the run, so the
+  // absent local run identity is not a negative acknowledgement.
+  expect(legacyExecutionNeedsReconciliation(failure)).toBe(true);
   expect(legacyExecutionNeedsReconciliation({ ...failure, resultJson: {} })).toBe(true);
   expect(legacyExecutionNeedsReconciliation({ ...failure, resultJson: {
     ...failure.resultJson, run_id: "hermes-run",

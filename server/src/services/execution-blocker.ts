@@ -189,29 +189,6 @@ export function executionBlockerPredicate(opts: { includeResolvedReplayHolds?: b
           and length(coalesce(${heartbeatRuns.runnerProfileJson}#>>'{legacyDispositionDispatchSuppression,reason}', '')) > 0
         ))
     ))`,
-    // A Hermes /v1/runs 5xx is the gateway's negative acknowledgement before
-    // it returns a remote run id. Transport failures and responses that do
-    // carry a run or session remain unknown-outcome executions.
-    sql`not (${issueRecoveryActions.cause} = 'legacy_execution_requires_reconciliation' and exists (
-      select 1 from ${heartbeatRuns}
-      where ${heartbeatRuns.companyId} = ${issueRecoveryActions.companyId}
-        and ${heartbeatRuns.id} = ${canonicalExecutionUuid(sql`coalesce(${issueRecoveryActions.evidence}->>'runId', ${issueRecoveryActions.evidence}->>'sourceRunId')`)}
-        and ${heartbeatRuns.runtimeMode} = 'legacy'
-        and ${heartbeatRuns.status} = 'failed'
-        and ${heartbeatRuns.errorCode} = 'hermes_gateway_upstream_error'
-        and ${heartbeatRuns.processPid} is null and ${heartbeatRuns.processGroupId} is null
-        and ${heartbeatRuns.processStartedAt} is null and ${heartbeatRuns.nativeIssueId} is null
-        and ${heartbeatRuns.nativeSessionId} is null and ${heartbeatRuns.sessionIdAfter} is null
-        and ${heartbeatRuns.resultJson}#>>'{connectionFailure,schemaVersion}' = '1'
-        and ${heartbeatRuns.resultJson}#>>'{connectionFailure,provider}' = 'hermes_gateway'
-        and ${heartbeatRuns.resultJson}#>>'{connectionFailure,operation}' = 'create_run'
-        and ${heartbeatRuns.resultJson}#>>'{connectionFailure,reason}' = 'remote_unavailable'
-        and ${heartbeatRuns.resultJson}->>'run_id' is null and ${heartbeatRuns.resultJson}->>'session_id' is null
-        and coalesce(${heartbeatRuns.resultJson}->>'workspaceRestoreFailure', '') = ''
-        and ${heartbeatRuns.resultJson}->'workspaceRestoreRecovery' is null
-        and coalesce(${issueRecoveryActions.evidence}->>'workspaceRestoreFailure', '') = ''
-        and ${issueRecoveryActions.evidence}->'workspaceRestoreRecovery' is null
-    ))`,
     or(unreconciledNativeExportPredicate(), and(
       inArray(issueRecoveryActions.cause, [...EXECUTION_RECONCILIATION_CAUSES]),
       replayArm,
