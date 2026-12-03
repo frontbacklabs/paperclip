@@ -1866,7 +1866,46 @@ export function routineService(
     const idempotentRunId = input.routineIdempotency && input.idempotencyKey
       ? routineScopedRunId(input.routine.id, input.source, input.idempotencyKey) : null;
     let reusedExistingRun = false;
-    const run = await db.transaction(async (tx) => {
+    const postCommitIssueWakeups: Array<{
+      issue: Awaited<ReturnType<typeof issueSvc.create>>;
+      responsibleUserId: string | null;
+      interactionActorAgentId: string | null;
+      interactionActorCompanyId: string | undefined;
+    }> = [];
+
+    const triggeredAt = new Date();
+    const nextRunAt = input.nextRunAtOverride !== undefined
+      ? input.nextRunAtOverride
+      : input.trigger?.kind === "schedule" && input.trigger.cronExpression && input.trigger.timezone
+        ? nextCronTickInTimeZone(input.trigger.cronExpression, input.trigger.timezone, triggeredAt)
+        : undefined;
+
+    const compensateFailedExecutionIssue = async (
+      database: Db,
+      createdIssue: Awaited<ReturnType<typeof issueSvc.create>>,
+      createdRun: typeof routineRuns.$inferSelect,
+      error: unknown,
+    ) => {
+      await notifyApprovalWork(database, createdIssue.companyId);
+      await notifyDecisionTargetIssueRemoval(database, createdIssue.id);
+      await notifyStatusCardIssueChange(database, createdIssue.companyId);
+      await database.delete(issues).where(eq(issues.id, createdIssue.id));
+      const failureReason = error instanceof Error ? error.message : String(error);
+      const failed = await finalizeRun(createdRun.id, {
+        status: "failed",
+        failureReason,
+        completedAt: new Date(),
+      }, database);
+      await updateRoutineTouchedState({
+        routineId: input.routine.id,
+        triggerId: input.trigger?.id ?? null,
+        triggeredAt,
+        status: "failed",
+        nextRunAt,
+      }, database);
+      return failed ?? createdRun;
+    };
+    let run = await db.transaction(async (tx) => {
       const txDb = tx as unknown as Db;
       await tx.execute(
         sql`select id from ${routines} where ${routines.id} = ${input.routine.id} and ${routines.companyId} = ${input.routine.companyId} for update`,
@@ -1937,7 +1976,6 @@ export function routineService(
       if (input.trigger?.kind === "schedule" && input.nextRunAtOverride === undefined) {
         await notifyDeliveryWork(tx, DELIVERY_QUEUES.routineSchedules);
       }
-      const triggeredAt = new Date();
       const manualRunnerUserId = input.source === "manual" ? input.actor?.userId ?? null : null;
       const latestRevisionResponsibleUserId = input.routine.latestRevisionId
         ? await txDb
@@ -1977,12 +2015,6 @@ export function routineService(
           responsibleUserId,
         })
         .returning();
-
-      const nextRunAt = input.nextRunAtOverride !== undefined
-        ? input.nextRunAtOverride
-        : input.trigger?.kind === "schedule" && input.trigger.cronExpression && input.trigger.timezone
-          ? nextCronTickInTimeZone(input.trigger.cronExpression, input.trigger.timezone, triggeredAt)
-          : undefined;
 
       let createdIssue: Awaited<ReturnType<typeof issueSvc.create>> | null = null;
       try {
@@ -2036,7 +2068,7 @@ export function routineService(
             executionWorkspaceId: input.executionWorkspaceId ?? null,
             executionWorkspacePreference: input.executionWorkspacePreference ?? null,
             executionWorkspaceSettings: input.executionWorkspaceSettings ?? null,
-          });
+          }, txDb);
         } catch (error) {
           const isOpenExecutionConflict =
             !!error &&
@@ -2073,18 +2105,15 @@ export function routineService(
           return updated ?? createdRun;
         }
 
-        // Keep the dispatch lock until the issue is linked to a queued heartbeat run.
-        await queueIssueAssignmentWakeup({
-          heartbeat,
+        // Admission uses its own pool transactions. Do not hold the routine
+        // dispatch lock across that follow-up; once this transaction commits,
+        // stranded-assignment recovery owns any wake the post-commit enqueue
+        // could not deliver.
+        postCommitIssueWakeups.push({
           issue: createdIssue,
-          reason: "issue_assigned",
-          mutation: "create",
-          contextSource: "routine.dispatch",
           responsibleUserId,
-          requestedByActorType: interactionActorAgentId ? "agent" : input.actor?.userId ? "user" : input.source === "schedule" ? "system" : undefined,
-          requestedByActorId: interactionActorAgentId ?? input.actor?.userId ?? null,
-          requestedByActorCompanyId: interactionActorCompanyId,
-          rethrowOnError: true,
+          interactionActorAgentId,
+          interactionActorCompanyId,
         });
         const updated = await finalizeRun(createdRun.id, {
           status: "issue_created",
@@ -2100,12 +2129,7 @@ export function routineService(
         }, txDb);
         return updated ?? createdRun;
       } catch (error) {
-        if (createdIssue) {
-          await notifyApprovalWork(txDb, createdIssue.companyId);
-          await notifyDecisionTargetIssueRemoval(txDb, createdIssue.id);
-          await notifyStatusCardIssueChange(txDb, createdIssue.companyId);
-          await txDb.delete(issues).where(eq(issues.id, createdIssue.id));
-        }
+        if (createdIssue) return compensateFailedExecutionIssue(txDb, createdIssue, createdRun, error);
         const failureReason = error instanceof Error ? error.message : String(error);
         const failed = await finalizeRun(createdRun.id, {
           status: "failed",
@@ -2122,6 +2146,31 @@ export function routineService(
         return failed ?? createdRun;
       }
     });
+
+    for (const postCommitIssueWakeup of postCommitIssueWakeups) {
+      try {
+        await queueIssueAssignmentWakeup({
+          heartbeat,
+          issue: postCommitIssueWakeup.issue,
+          reason: "issue_assigned",
+          mutation: "create",
+          contextSource: "routine.dispatch",
+          responsibleUserId: postCommitIssueWakeup.responsibleUserId,
+          requestedByActorType: postCommitIssueWakeup.interactionActorAgentId ? "agent" : input.actor?.userId ? "user" : input.source === "schedule" ? "system" : undefined,
+          requestedByActorId: postCommitIssueWakeup.interactionActorAgentId ?? input.actor?.userId ?? null,
+          requestedByActorCompanyId: postCommitIssueWakeup.interactionActorCompanyId,
+          rethrowOnError: true,
+        });
+      } catch (error) {
+        const compensated = await db.transaction(async (tx) => compensateFailedExecutionIssue(
+          tx as unknown as Db,
+          postCommitIssueWakeup.issue,
+          run,
+          error,
+        ));
+        run = compensated ?? run;
+      }
+    }
 
     if (!reusedExistingRun && (input.source === "schedule" || input.source === "webhook")) {
       const actorId = input.source === "schedule" ? "routine-scheduler" : "routine-webhook";
