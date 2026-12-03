@@ -2007,8 +2007,11 @@ export function routineService(
         : null;
       const responsibleUserId =
         manualRunnerUserId ?? latestRevisionResponsibleUserId ?? input.routine.responsibleUserId ?? null;
+      // The scheduler advances nextRunAt in its claim update before dispatching.
+      // Do not write that claimed value again after the wakeup window: a schedule
+      // edit can commit while issue creation runs outside the opening transaction.
       const nextRunAt = input.nextRunAtOverride !== undefined
-        ? input.nextRunAtOverride
+        ? undefined
         : input.trigger?.kind === "schedule" && input.trigger.cronExpression && input.trigger.timezone
           ? nextCronTickInTimeZone(input.trigger.cronExpression, input.trigger.timezone, triggeredAt)
           : undefined;

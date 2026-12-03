@@ -438,4 +438,43 @@ describeEmbeddedPostgres("routine dispatch on a bounded connection pool", () => 
     expect(created).toHaveLength(1);
     expect(run).toMatchObject({ id: created[0]!.originRunId, linkedIssueId: created[0]!.id });
   }, 30_000);
+
+  it("does not overwrite a schedule edit committed while the wakeup is queued", async () => {
+    let signalWakeupStarted!: () => void;
+    let releaseWakeup!: () => void;
+    const wakeupStarted = new Promise<void>((resolve) => {
+      signalWakeupStarted = resolve;
+    });
+    const holdWakeup = new Promise<void>((resolve) => {
+      releaseWakeup = resolve;
+    });
+    const f = await seedFixture({
+      maxConnections: 1,
+      wakeup: async ({ db, agentId, issueId }) => {
+        signalWakeupStarted();
+        await holdWakeup;
+        return linkQueuedRun({ db, companyId: f.companyId, agentId, issueId });
+      },
+    });
+    const { trigger } = await f.svc.createTrigger(
+      f.routine.id,
+      { kind: "schedule", enabled: true, cronExpression: "0 0 * * *", timezone: "UTC" },
+      { userId: "board-user" },
+    );
+    const tickAt = new Date();
+    await adminDb.update(routineTriggers)
+      .set({ nextRunAt: new Date(tickAt.getTime() - 1_000) })
+      .where(eq(routineTriggers.id, trigger.id));
+
+    const tick = f.svc.tickScheduledTriggers(tickAt);
+    await wakeupStarted;
+    const edited = await f.svc.updateTrigger(trigger.id, { timezone: "America/New_York" }, { userId: "board-user" });
+    expect(edited?.trigger.nextRunAt).toBeInstanceOf(Date);
+
+    releaseWakeup();
+    await settled(tick);
+
+    const [finalTrigger] = await adminDb.select().from(routineTriggers).where(eq(routineTriggers.id, trigger.id));
+    expect(finalTrigger?.nextRunAt?.toISOString()).toBe(edited!.trigger.nextRunAt?.toISOString());
+  }, 30_000);
 });
