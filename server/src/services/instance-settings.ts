@@ -620,8 +620,8 @@ export function instanceSettingsService(db: Db, options: InstanceSettingsService
       return toExperimentalView(row?.experimental);
     },
 
-    getExperimental: async (): Promise<InstanceExperimentalSettingsWithManaged> => {
-      const row = await getCachedRow();
+    getExperimental: async (runner: InstanceSettingsWriteDb = db): Promise<InstanceExperimentalSettingsWithManaged> => {
+      const row = await getCachedRow(runner);
       return toExperimentalView(row.experimental);
     },
 
