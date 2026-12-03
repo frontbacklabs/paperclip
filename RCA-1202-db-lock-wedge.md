@@ -8,7 +8,7 @@ PR #20411 added `assertAgentInteraction(..., lock: true)`. With locking enabled,
 
 The same class exists in decision execution: a `create_issue` effect locks its parent through `assertAgentInteraction(..., lock: true)` and then called `issueService(db).create(...)` without passing the active transaction. This was still present on upstream master when checked.
 
-The root fix is in PR [frontbacklabs/paperclip#16](https://github.com/frontbacklabs/paperclip/pull/16), head `69a2f4a0a1c2d0503118a8b70e40bb5037dac7df`, base `deploy/2026.1202.0-fork.3` (`ad51e852150c38c1eaa12d2140721a05e116bf19`). It backports and adapts upstream PR [paperclipai/paperclip#21208](https://github.com/paperclipai/paperclip/pull/21208), and separately fixes the decision `create_issue` executor.
+The root fix is in PR [frontbacklabs/paperclip#16](https://github.com/frontbacklabs/paperclip/pull/16), head `2e57df9c899517b4833b4a682d74ad2f7e1b581c`, base `deploy/2026.1202.0-fork.3` (`ad51e852150c38c1eaa12d2140721a05e116bf19`). It backports and adapts upstream PR [paperclipai/paperclip#21208](https://github.com/paperclipai/paperclip/pull/21208), and separately keeps decision effect execution and issue-create validation on the deciding transaction.
 
 ## Mechanism
 
@@ -80,7 +80,7 @@ The harness is in `/home/ubuntu/repos/pc-rca-artifacts/harness/` on the investig
 
 The final discriminating shape is intentionally sequential. Concurrent parented manual fires wedge even the 1117 line because the older pooled-work structure can pin the pool under artificial simultaneous dispatch. That concurrent behavior is a real latent contributor, but it is not the regression discriminator. One parented agent-authored fire is enough to self-block the 1202 line.
 
-Harness caveat: the local HTTP stub received adapter invocations and slept as designed, but the invocation payload did not expose the `agentId`/`issueId` fields the stub expected, so the follow-up agent-callback operations did not execute successfully. The core routine proof does not depend on those callbacks. Callback/comment paths were also audited statically.
+Callback harness: the stub now replays authenticated live-agent callbacks. Because the generic HTTP adapter does not itself receive a minted token, the harness mints the same per-company run-bound local agent JWT shape the server issues to JWT-capable adapters and sends `X-Paperclip-Run-Id`. The server validates that JWT against the real running `heartbeat_runs` row. Concurrent with a non-parented routine burst on pool size 10, every real invocation attempted: a comment on its own issue, a cross-issue comment on an issue owned by another agent, a status PATCH, and a child issue under another agent's issue. One invocation replayed the production wedge-2 sequence: create child B, manually fire an agent-authored parented routine, then cross-comment on B. On the fix head this produced 34 successful repetitions of each routine callback operation plus the full wedge-2 sequence, with zero callback errors.
 
 ## Measured results
 
@@ -90,17 +90,27 @@ Harness caveat: the local HTTP stub received adapter invocations and slept as de
 | BAD1 `acc95b007e5ebf1f54aa199b23a48e928ed1540c` | fail | 18.389s | 38.805s | 116.531s | 3.003s timeout |
 | BAD2/base `ad51e852150c38c1eaa12d2140721a05e116bf19` | fail | 18.382s | 38.823s | 112.641s | 3.010s timeout |
 | BAD2 with only routine interaction locks disabled | pass | none | none | 0.060s | 0.144s |
-| fix head `69a2f4a0a1c2d0503118a8b70e40bb5037dac7df` | pass | none | none | 0.047s | 0.118s |
+| fix head `2e57df9c899517b4833b4a682d74ad2f7e1b581c` | pass | none | none | 0.047s | 0.118s |
 
 Pass criteria were no session idle in transaction over 30s and health latency under 2s.
+
+### Authenticated live-agent callback harness
+
+| Line | Result | first idle-in-tx >10s | max idle-in-tx | max health latency |
+| --- | --- | ---: | ---: | ---: |
+| GOOD `f69018f776a0aefa7934d6f6e056870d6fff35f3` | pass | none | 0.580s | 0.163s |
+| BAD2/base `ad51e852150c38c1eaa12d2140721a05e116bf19` | fail | 46.092s | 96.674s | 3.003s timeout |
+| fix head `2e57df9c899517b4833b4a682d74ad2f7e1b581c` | pass | none | 0.402s | 0.580s |
+
+Coverage passed on GOOD and the fix head: 54 real adapter invocations, 52 successful repetitions each of own-issue comment, cross-issue comment, status PATCH, and child-create, plus the complete wedge-2 child/manual-fire/cross-comment sequence. On BAD2 the ordinary callback operations also succeeded, but the wedge-2 manual fire did not complete: it opened the self-blocking dispatch and the following cross-comment could not complete. That is the measured failure, not harness missing coverage.
 
 ## Focused regression proof
 
 - `server/src/__tests__/routines-dispatch-pool.test.ts` copied onto unmodified BAD2: 12/12 tests failed in 186.79s. The principal failures were 15s dispatch-settle timeouts.
-- Same test on the fix: 12/12 passed in 28.86s.
+- Same test on the fix, plus two race regressions added during review: 14/14 passed in 26.88s.
 - New decision test before the `decisions.ts` fix: failed because `create_issue` decision execution did not settle.
 - New decision test after the fix: passed.
-- Full `decisions-service.test.ts`: 57/57 passed in 29.12s.
+- Full `decisions-service.test.ts`: 57/57 passed in 22.35s.
 - `routines-e2e.test.ts`: 21/21 passed in 36.52s.
 - Server typecheck passed. Layer file counts: 1281 below, 772 cycle, 307 above, 909 tests, 509/510/498 test trees.
 
@@ -122,11 +132,11 @@ PR #15 was a useful lead but not the root fix:
 - `a494996ecb` moved gate facts onto a transaction.
 - `27552950` adjusted schedule-edit compensation.
 
-It did not move issue creation outside the routine row-lock transaction or otherwise implement the upstream #21208 serialization/split. Its repro also wedged fork.1 and fork.2 the same way, so it did not discriminate GOOD from BAD. No part of PR #15 was needed in the final branch because the upstream backport and the decision executor fix cover the proven mechanisms.
+It did not move issue creation outside the routine row-lock transaction or otherwise implement the upstream #21208 serialization/split. Its repro also wedged fork.1 and fork.2 the same way, so it did not discriminate GOOD from BAD. The final branch does not cherry-pick PR #15. One PR #15 lead was nevertheless confirmed in focused form: issue-create validation had to use the caller executor for the decision path. The final implementation performs that propagation directly and uses the upstream #21208 split instead of PR #15's routine structure.
 
 ## Fix design
 
-The fix branch is `fix/1202-tx-lock-root-cause`, head `69a2f4a0a1c2d0503118a8b70e40bb5037dac7df`, base `deploy/2026.1202.0-fork.3`.
+The fix branch is `fix/1202-tx-lock-root-cause`, head `2e57df9c899517b4833b4a682d74ad2f7e1b581c`, base `deploy/2026.1202.0-fork.3`.
 
 Routine dispatch now:
 
@@ -137,9 +147,20 @@ Routine dispatch now:
 5. Records the routine run in a separate short transaction.
 6. Resolves trigger secrets through the transaction executor.
 
-Decision execution now passes `tx` into `svc.create` for `create_issue` effects.
+Decision execution now uses a transaction-scoped authorization service, passes `tx` into `svc.create` for `create_issue` effects, and keeps issue-create settings and assignability validation on that same executor. A one-connection regression test timed out before this propagation and passes after it.
+
+Review hardening added three concurrency invariants: post-wakeup run recording locks the routine before reading or referencing a trigger, it does not rewrite a scheduler-claimed `nextRunAt` after a concurrent schedule edit, and company deletion locks routine rows before deleting their triggers.
 
 No pool-size or timeout setting was changed. No migration was added.
+
+Commits after the first fix head `69a2f4a0a1c2d0503118a8b70e40bb5037dac7df`:
+
+- `a50e795d05` — preserves concurrent schedule edits by not rewriting a scheduler-claimed `nextRunAt` in post-wakeup recording.
+- `d2338a779b` — makes post-wakeup recording lock the routine before reading or referencing its trigger, matching trigger edit/delete order.
+- `f73d693dde` — documents the routine-dispatch fork invariant in `AGENTS.md`.
+- `0e473161fd` — keeps decision-effect authorization, issue-create validation, settings, assignability, and child creation on the deciding transaction.
+- `3befb2c688` — makes company deletion lock routine rows before deleting their triggers.
+- `2e57df9c89` — makes workspace-source resolution read instance settings through the caller's transaction reader.
 
 ## Whole-class audit
 
@@ -148,7 +169,7 @@ I audited the `lock: true` sites introduced or exposed by #20411, with emphasis 
 Confirmed outer-pool-in-transaction sites:
 
 1. `server/src/services/routines.ts` — fixed by the upstream #21208 backport.
-2. `server/src/services/decisions.ts:552-555` — fixed by passing `tx` to `svc.create`.
+2. `server/src/services/decisions.ts:552-555` — fixed by passing `tx` to `svc.create` and by keeping authorization/settings/assignability reads on the transaction executor.
 
 Cleared or lower-risk patterns:
 
@@ -164,7 +185,6 @@ Cleared or lower-risk patterns:
 
 Remaining unverified or not fully exercised:
 
-- The harness callback leg did not successfully exercise live agent comment/PATCH/child-create callbacks because the stub did not receive the expected agent identity fields. Those paths were statically audited but not dynamically proven under the final harness.
 - The recovery service contains many top-level `issueService(db).update` calls. They are safe when not nested in a caller transaction, but the entire dynamic recovery matrix was not exhaustively exercised.
 - Company portability/import paths are transaction-heavy but were not part of the production-shaped wedge reproduction.
 - The latent concurrent-dispatch pool-pinning class exists on both lines. The fix reduces it for routines by splitting dispatch work, but this RCA does not prove every possible concurrent background-loop combination is impossible.
@@ -395,4 +415,4 @@ Method: the range `v2026.1117.0..v2026.1202.0` was filtered to 207 commits touch
 >
 > A black-box PostgreSQL 17 repro with one agent-authored parented routine wedged the 1202 line (first idle-in-transaction >10s at ~18s, health checks timed out) and did not wedge 1117. Changing only the routine `lock: true` interaction checks to unlocked checks made 1202 pass. Instrumenting transaction openers named `dispatchRoutineRun`; nested openers were `issueService.create`, accounting snapshot, and wake admission.
 >
-> PR #21208's split fixes the routine side in our fork's bounded-pool regression tests (12/12 red before, 12/12 green after). While auditing the class we also found the same pattern in decision execution: `create_issue` locks `effect.draft.parentId ?? target.id` and then `issueService(db).create` runs without the active transaction. Upstream master still appears to have that call. The minimal decision fix is to pass the active `tx` as the third argument to `svc.create`.
+> PR #21208's split fixes the routine side in our fork's bounded-pool regression tests (12/12 red before, green after). While hardening the backport we also found two races in the split itself: post-wakeup recording must lock the routine before the trigger, and it must not rewrite a scheduler-claimed nextRunAt after a concurrent schedule edit. While auditing the class we also found the same pattern in decision execution: `create_issue` locks `effect.draft.parentId ?? target.id` and then `issueService(db).create` runs without the active transaction. Upstream master still appears to have that call. The minimal decision fix is to pass the active `tx` as the third argument to `svc.create`; the complete one-connection proof also needs transaction-scoped authorization plus settings/assignability reads on that executor.
