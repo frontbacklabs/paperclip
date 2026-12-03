@@ -14,6 +14,7 @@ import { ENVIRONMENT_PROVIDER_UNAVAILABLE_CODE } from "./environment-provider-un
 import { REPOSITORY_CATALOG_UNAVAILABLE_CODE } from "./repository-catalog-unavailable-error.js";
 import { RUNNER_REVISION_MISMATCH_CODE } from "./runner-revision-mismatch.js";
 import { hasWorkspaceRestoreFailure } from "@paperclipai/shared";
+import { readConnectionFailure } from "@paperclipai/adapter-utils/connection-failure";
 import { normalizeMaxTurnStopReason } from "./heartbeat-stop-metadata.js";
 import { claimedAdapterType, hasConversationContinuationPolicy } from "./conversation-continuation.js";
 import { canonicalExecutionUuid } from "./execution-identity.js";
@@ -38,6 +39,42 @@ type Run = typeof heartbeatRuns.$inferSelect;
 export const UNRESTORED_FILES_NEXT_ACTION = "The task's saved files could not be put back after the run stopped. "
   + "They are kept where they were and are not applied. Press Retry to continue from the last saved version in a new workspace.";
 export const LEGACY_RECOVERY_CAUSE = "legacy_execution_requires_reconciliation";
+export const LEGACY_DISPOSITION_SUPPRESSION_KEY = "legacyDispositionDispatchSuppression";
+
+type ReconciliationRun = Pick<Run, "runtimeMode" | "status" | "errorCode" | "resultJson">
+  & Partial<Pick<Run, "id" | "scheduledRetryAttempt" | "scheduledRetryReason" | "contextSnapshot" | "controllerBootId" | "controllerProcess" | "processPid" | "processGroupId" | "executionStage" | "runnerProfileJson" | "processStartedAt" | "nativeIssueId" | "nativeSessionId" | "sessionIdAfter">>;
+
+export function isSuppressedLegacyDispositionDispatch(run: ReconciliationRun): boolean {
+  const proof = run.runnerProfileJson?.[LEGACY_DISPOSITION_SUPPRESSION_KEY] as Record<string, unknown> | undefined;
+  const proven = typeof run.id === "string" && typeof run.controllerBootId === "string"
+    && proof?.version === 1 && proof.runId === run.id && proof.controllerBootId === run.controllerBootId
+    && proof.providerDispatchStarted === false && typeof proof.reason === "string" && proof.reason.length > 0;
+  // Rows written before the fenced proof existed still carry the only error
+  // code that path can write. That path returns before adapter dispatch, so
+  // the code plus the absence of retained execution identity is the same
+  // no-provider-work evidence for those historical rows.
+  const historical = !proof && !run.processPid && !run.processGroupId && !run.processStartedAt
+    && !run.nativeIssueId && !run.nativeSessionId && !run.sessionIdAfter
+    && (run.executionStage === undefined || run.executionStage === null || run.executionStage === "dispatching" || run.executionStage === "settled");
+  return run.runtimeMode === "legacy" && run.status === "cancelled"
+    && run.errorCode === "legacy_disposition_repair_suppressed"
+    && run.resultJson?.workspaceRestoreFailure !== "restore_unsafe_archive"
+    && !run.processPid && !run.processGroupId && !run.processStartedAt
+    && !run.nativeIssueId && !run.nativeSessionId && !run.sessionIdAfter
+    && (proven || historical);
+}
+
+export function isHermesGatewayCreateFailure(run: ReconciliationRun): boolean {
+  const connection = readConnectionFailure(run.resultJson?.connectionFailure);
+  return run.runtimeMode === "legacy" && run.status === "failed"
+    && run.errorCode === "hermes_gateway_upstream_error"
+    && connection?.provider === "hermes_gateway" && connection.operation === "create_run"
+    && connection.reason === "remote_unavailable"
+    && !run.processPid && !run.processGroupId && !run.processStartedAt
+    && !run.nativeIssueId && !run.nativeSessionId && !run.sessionIdAfter
+    && run.resultJson?.workspaceRestoreFailure !== "restore_unsafe_archive"
+    && !run.resultJson?.run_id && !run.resultJson?.session_id;
+}
 
 const unusedReconciliationContextKeys = [
   "executionContinuation", "paperclipWake", "paperclipWakeComment",
@@ -58,10 +95,7 @@ export const legacyReconciliationRunFields = {
 };
 
 /** Error families describe availability, not whether earlier actions happened. */
-export function legacyExecutionNeedsReconciliation(
-  run: Pick<Run, "runtimeMode" | "status" | "errorCode" | "resultJson">
-    & Partial<Pick<Run, "scheduledRetryAttempt" | "scheduledRetryReason" | "contextSnapshot" | "controllerBootId" | "controllerProcess">>,
-): boolean {
+export function legacyExecutionNeedsReconciliation(run: ReconciliationRun): boolean {
   if (
     run.runtimeMode === "native" ||
     !["failed", "timed_out", "interrupted", "cancelled"].includes(run.status)
@@ -69,6 +103,7 @@ export function legacyExecutionNeedsReconciliation(
     return false;
   // A fresh model turn cannot repair or verify unrestored files.
   if (run.resultJson?.workspaceRestoreFailure === "restore_unsafe_archive" || hasRequiredWorkspaceRecovery(run.resultJson)) return true;
+  if (isSuppressedLegacyDispositionDispatch(run) || isHermesGatewayCreateFailure(run)) return false;
   // A fresh conversation turn lets the agent decide what remains. The retry
   // scheduler, not an action-outcome hold, owns the automatic attempt limit.
   if (hasConversationContinuationPolicy(run.resultJson)) return false;

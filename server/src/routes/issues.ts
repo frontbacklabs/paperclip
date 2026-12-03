@@ -1522,6 +1522,7 @@ function projectIssueWakeRequest(
     claimedAt: Date | string | null;
     finishedAt: Date | string | null;
     error: string | null;
+    executionWaitReason?: string | null;
   },
   options: { includeInternalIds: boolean },
 ): IssueWakeDiagnosticWakeRequest {
@@ -1538,6 +1539,7 @@ function projectIssueWakeRequest(
     claimedAt: dateToIso(row.claimedAt),
     finishedAt: dateToIso(row.finishedAt),
     failureClass: wakeFailureClass(status, row.error),
+    executionWaitReason: row.executionWaitReason === "execution_recovery" ? "execution_recovery" : null,
   };
 }
 
@@ -1641,6 +1643,9 @@ function buildIssueWakeDiagnosis(input: {
   }
   if (latest?.kind === "wake_request") {
     if (latest.status === "deferred_issue_execution") {
+      if (latest.executionWaitReason === "execution_recovery") {
+        return `The most recent wake for ${blockerDiagnosticLabel(input.issue)} is waiting on execution recovery, not a running execution. Execution recovery needs a person to press Retry before this task can continue.`;
+      }
       return `The most recent wake for ${blockerDiagnosticLabel(input.issue)} is deferred${wakeDiagnosticReasonPhrase(
         latest.reason,
       )}.`;
@@ -1743,6 +1748,7 @@ function buildIssueWakeDiagnosticsResponse(input: {
     claimedAt: Date | string | null;
     finishedAt: Date | string | null;
     error: string | null;
+    executionWaitReason?: string | null;
   }>;
   activityRecords: Array<{
     action: string;

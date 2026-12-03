@@ -11,6 +11,7 @@ type WakeRecoveryReadInput = {
   requestedByActorId?: string | null;
   taskRetryRequestId?: string | null;
   queuedCommentInterruptId?: string | null;
+  interactionPayload?: unknown;
 };
 type ExplicitContinuationIntent = { commentId: string | null; queuedCommentInterruptId?: string };
 

@@ -212,3 +212,7 @@ A change is done when all are true:
 3. Contracts are synced across db/shared/server/ui
 4. Docs updated when behavior or commands change. `doc/DEVELOPING.md` holds setup, commands, and everyday workflow only, and `doc/DATABASE.md` holds database setup and the rules for every schema change. Put a note about how a subsystem behaves in that subsystem's doc (see "More documentation" in `doc/DEVELOPING.md`), or leave it in the PR description when the code and tests already say it.
 5. PR description follows the [PR template](.github/PULL_REQUEST_TEMPLATE.md) with all sections filled in (including Model Used)
+
+## Fork divergence: FRO-1808 legacy execution recovery
+
+Preserve the fork-only recovery admission behavior in `server/src/services/legacy-execution-recovery.ts`, `server/src/services/execution-blocker.ts`, `server/src/modules/wake-queue/adapters/postgres.ts`, and `server/src/modules/run-dispatch/adapters/postgres.ts` when merging upstream: provably pre-provider legacy failures (`legacy_disposition_repair_suppressed` and Hermes create-run refusals without a remote run/session) do not create execution holds; exact person card answers are verified person input at both wake admission and dispatch; and a later successful legacy run by the same assignee supersedes an older hold for that issue. Upstream does not yet cover the full matrix, so silently taking upstream's versions reintroduces parked human card answers and monitor wakes behind `legacy_execution_requires_reconciliation` while genuine unknown-outcome runs must remain fenced.
