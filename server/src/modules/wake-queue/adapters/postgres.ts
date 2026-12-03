@@ -1329,6 +1329,13 @@ export type IssueAdmissionRow = Pick<IssueRow, keyof typeof issueAdmissionFields
 export type IssueWakeContinuationInput = Omit<Parameters<typeof admitExplicitNativeContinuation>[0], "db" | "companyId" | "issueId" | "dryRun" | "onBlocked">;
 export type IssueWakeContinuationResult = NonNullable<Awaited<ReturnType<typeof admitExplicitNativeContinuation>>>;
 
+export class FreshIssueAdmissionRollbackError extends Error {
+  constructor() {
+    super("wake-queue: fresh issue admission aborted after continuation write");
+    this.name = "FreshIssueAdmissionRollbackError";
+  }
+}
+
 export function createPostgresIssueWakeAdmission(db: Db) {
   return async function withIssueAdmission(
     { companyId, issueId, durableChatRequest }: IssueAdmissionTarget,
@@ -1424,7 +1431,7 @@ export function createPostgresIssueWakeAdmission(db: Db) {
         });
       }));
     } catch (error) {
-      if (isExternalChatWaitAuthorizationContention(error)) return null;
+      if (isExternalChatWaitAuthorizationContention(error) || error instanceof FreshIssueAdmissionRollbackError) return null;
       throw error;
     }
   };
@@ -1716,7 +1723,7 @@ export function createFreshIssueRunStore(
       )).returning();
       return receipt;
     },
-    async readCommentCandidates({ issueId, agentId, handoffRunId, receiptScope, checkExecutionBlocker }) {
+    async readCommentCandidates({ issueId, agentId, handoffRunId, receiptScope, checkExecutionBlocker, conversationResetCommentId }) {
       const [handoff] = handoffRunId ? await tx.select({ agentId: heartbeatRuns.agentId }).from(heartbeatRuns).where(and(
         eq(heartbeatRuns.id, handoffRunId), eq(heartbeatRuns.companyId, companyId),
         eq(heartbeatRuns.status, "cancelled"), eq(heartbeatRuns.errorCode, "issue_reassigned"),
@@ -1743,7 +1750,10 @@ export function createFreshIssueRunStore(
       // resolved no-replay residue and deliberate operator stops must not make
       // the fresh run drop the exact queue it was created to deliver.
       const blocked = candidates.length > 0 && checkExecutionBlocker &&
-        await getExecutionBlocker(tx, companyId, issueId, { userInitiated: true });
+        await getExecutionBlocker(tx, companyId, issueId, {
+          ...(conversationResetCommentId ? { conversationResetCommentId } : {}),
+          userInitiated: true,
+        });
       return { handoffAgentId: handoff?.agentId ?? null, candidates: blocked ? [] : candidates };
     },
     readUndeliveredLegacyCommentIds(issueId, agentId, commentIds) {
