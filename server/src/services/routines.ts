@@ -1879,6 +1879,11 @@ export function routineService(
       if (input.trigger?.kind === "schedule" && input.nextRunAtOverride === undefined) {
         await notifyDeliveryWork(executor, DELIVERY_QUEUES.routineSchedules);
       }
+      // Keep the routine-before-trigger lock order used by trigger edits and
+      // deletion. Recording can run in its own post-wakeup transaction.
+      await executor.execute(
+        sql`select id from ${routines} where ${routines.id} = ${input.routine.id} and ${routines.companyId} = ${input.routine.companyId} for update`,
+      );
       const triggerId = input.trigger
         ? await executor.select({ id: routineTriggers.id }).from(routineTriggers)
           .where(eq(routineTriggers.id, input.trigger.id)).for("key share").then((rows) => rows[0]?.id ?? null)
