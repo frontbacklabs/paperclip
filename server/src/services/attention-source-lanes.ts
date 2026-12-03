@@ -44,7 +44,7 @@ import {
   filterSuspectReviews,
 } from "./attention-summary-enrichment.js";
 import { budgetService } from "./budgets.js";
-import { activeIssueInteractionCondition, deferrableInteractionCondition } from "./issue-question-context.js";
+import { deferrableInteractionCondition, inboxVisibleIssueInteractionCondition } from "./issue-question-context.js";
 import { canonicalizeStoredResolverPolicy } from "./issue-thread-interaction-resolution.js";
 import { BLOCKER_ATTENTION_MAX_NODES, issueService } from "./issues.js";
 
@@ -191,7 +191,7 @@ function loadInteractionLane(options: AttentionSourceLaneOptions) {
         effectiveResolverPolicySource: issueThreadInteractions.effectiveResolverPolicySource,
         createdAt: issueThreadInteractions.createdAt,
         updatedAt: issueThreadInteractions.updatedAt,
-        active: sql<boolean>`${activeIssueInteractionCondition()}`,
+        active: sql<boolean>`${inboxVisibleIssueInteractionCondition()}`,
         required: sql<boolean>`not ${deferrableInteractionCondition()}`,
       })
       .from(issueThreadInteractions)
@@ -206,8 +206,12 @@ function loadInteractionLane(options: AttentionSourceLaneOptions) {
         // inactive historical questions in SQL instead of shipping them.
         or(
           eq(issueThreadInteractions.kind, "request_confirmation"),
-          activeIssueInteractionCondition(),
+          inboxVisibleIssueInteractionCondition(),
         ),
+        // Pending rows left behind by a closed task are reminders no longer.
+        // A task-page sweep expires them; keeping them out of this lane prevents
+        // a duplicate attention card while that sweep catches up.
+        sql`not exists (select 1 from ${issues} closed_issue where closed_issue.id = ${issueThreadInteractions.issueId} and closed_issue.company_id = ${issueThreadInteractions.companyId} and closed_issue.status in ('done', 'cancelled'))`,
         sql`not exists (select 1 from ${issues} dashboard_issue where dashboard_issue.id = ${issueThreadInteractions.issueId} and dashboard_issue.origin_kind = ${RESPONSIBILITY_DASHBOARD_ORIGIN_KIND})`,
         questionIssueIds ? inArray(issueThreadInteractions.issueId, [...questionIssueIds]) : undefined,
         questionIssueIds ? eq(issueThreadInteractions.kind, "ask_user_questions") : undefined,

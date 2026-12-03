@@ -289,6 +289,7 @@ import {
   visibleIssueCondition,
 } from "./issue-visibility.js";
 export { parseScopeFilter };
+import { inboxVisibleIssueInteractionCondition } from "./issue-question-context.js";
 import { finalizeStatusCardsForStalledGeneration } from "./status-card-finalization.js";
 import { finalizeSummarySlotsForTerminalIssue } from "./summary-slot-finalization.js";
 import {
@@ -5239,6 +5240,7 @@ type BlockedInboxInteractionRow = {
   issueId: string;
   kind: string;
   createdAt: Date;
+  inboxVisible: boolean;
 };
 type BlockedInboxApprovalRow = {
   approvalId: string;
@@ -5800,6 +5802,7 @@ async function listIssueBlockedInboxAttentionMap(
             issueId: issueThreadInteractions.issueId,
             kind: issueThreadInteractions.kind,
             createdAt: issueThreadInteractions.createdAt,
+            inboxVisible: sql<boolean>`${inboxVisibleIssueInteractionCondition()}`,
           })
           .from(issueThreadInteractions)
           .where(
@@ -5976,6 +5979,7 @@ async function listIssueBlockedInboxAttentionMap(
 
   const interactionByIssueId = new Map<string, BlockedInboxInteractionRow>();
   for (const row of interactionRows as BlockedInboxInteractionRow[]) {
+    if (!row.inboxVisible) continue;
     if (!interactionByIssueId.has(row.issueId))
       interactionByIssueId.set(row.issueId, row);
   }
