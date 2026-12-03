@@ -345,7 +345,7 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
         const [{ pid }] = await writer.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
         await writer.insert(issueRecoveryActions).values({
           id: actionId, companyId: company.id, sourceIssueId: issue.id, kind: "active_run_watchdog",
-          cause: "legacy_execution_requires_reconciliation", fingerprint: actionId, status: "resolved",
+          cause: "legacy_execution_requires_reconciliation", fingerprint: actionId, status: "active",
           evidence: { automaticRecovery: { replay: "blocked" } }, nextAction: "Inspect the stopped run.",
         });
         pending = enqueue();
@@ -379,7 +379,7 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
     await control.resumeSavedLegacyComments(company.id, receipt.id);
     expect(await db.select().from(heartbeatRuns)).toEqual([]);
 
-    await db.update(issueRecoveryActions).set({ evidence: {} }).where(eq(issueRecoveryActions.id, actionId));
+    await db.update(issueRecoveryActions).set({ status: "resolved", evidence: {} }).where(eq(issueRecoveryActions.id, actionId));
     deps.getSchedulingSuppression.mockResolvedValueOnce({ suppressed: false, reason: null });
     await control.resumeSavedLegacyComments(company.id, receipt.id);
     await control.resumeSavedLegacyComments(company.id, receipt.id);
