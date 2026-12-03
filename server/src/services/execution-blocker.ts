@@ -164,7 +164,23 @@ const restoreHoldCausesSql = sql.join(
 const legacyWorkspaceRecoverySchemaSql = sql.raw(`'${LEGACY_WORKSPACE_RECOVERY_SCHEMA.replaceAll("'", "''")}'`);
 
 /** Resolved recovery bookkeeping can still carry an effective no-replay hold. */
-export function executionBlockerPredicate() {
+export function executionBlockerPredicate(opts: { includeResolvedReplayHolds?: boolean; excludeOperatorStops?: boolean } = {}) {
+  const operatorStopArm = opts.excludeOperatorStops
+    ? sql`not (
+      exists (
+        select 1 from ${heartbeatRuns}
+        where ${heartbeatRuns.companyId} = ${issueRecoveryActions.companyId}
+          and ${heartbeatRuns.id} = ${canonicalExecutionUuid(sql`coalesce(${issueRecoveryActions.evidence}->>'runId', ${issueRecoveryActions.evidence}->>'sourceRunId')`)}
+          and ${heartbeatRuns.status} in ('cancelled', 'failed')
+          and ${heartbeatRuns.resultJson}#>>'{cancellation,initiator,type}' = 'user'
+          and ${heartbeatRuns.resultJson}#>>'{cancellation,source}' in ('operator', 'queued_message')
+          and coalesce(${heartbeatRuns.resultJson}->>'workspaceRestoreFailure', '') = ''
+          and ${heartbeatRuns.resultJson}->'workspaceRestoreRecovery' is null
+      )
+      and coalesce(${issueRecoveryActions.evidence}->>'workspaceRestoreFailure', '') = ''
+      and ${issueRecoveryActions.evidence}->'workspaceRestoreRecovery' is null
+    )`
+    : undefined;
   return and(
     not(conversationRecoveryActionPredicate()!),
     not(preDispatchExecutionWaitRecoveryActionPredicate()),
@@ -190,7 +206,10 @@ export function executionBlockerPredicate() {
         and coalesce(${issueRecoveryActions.evidence}->>'workspaceRestoreFailure', '') <> 'restore_unsafe_archive'
         and coalesce(${issueRecoveryActions.evidence}->'workspaceRestoreRecovery'->>'schema', '') <> ${legacyWorkspaceRecoverySchemaSql}
     ))`,
-    or(unreconciledNativeExportPredicate(), effectiveReconciliationHoldPredicate()),
+    or(unreconciledNativeExportPredicate(), and(
+      effectiveReconciliationHoldPredicate({ includeResolvedReplayHolds: opts.includeResolvedReplayHolds }),
+      operatorStopArm,
+    )),
   );
 }
 
@@ -520,6 +539,10 @@ export type ListExecutionBlockersOptions = {
   recoveryHoldOnly?: boolean;
   /** Only evaluate issues carrying an active restore hold (skipping fallback non-restore-hold action lookups). */
   restoreHoldsOnly?: boolean;
+  /** Verified person input is not fenced by resolved no-replay residue. */
+  userInitiated?: boolean;
+  /** Verified person input is not fenced by a recorded operator stop alone. */
+  excludeOperatorStops?: boolean;
 };
 
 /**
@@ -536,6 +559,12 @@ export async function listExecutionBlockersForIssues(
   const uniqueIds = [...new Set(issueIds)];
   const result = new Map<string, ExecutionBlocker | null>(uniqueIds.map((id) => [id, null]));
   if (!uniqueIds.length) return result;
+  const excludeOperatorStops = options?.excludeOperatorStops ?? options?.userInitiated;
+  const restoreHoldBlockerPredicate = () => executionBlockerPredicate({ excludeOperatorStops });
+  const fallbackBlockerPredicate = () => executionBlockerPredicate({
+    includeResolvedReplayHolds: !options?.userInitiated,
+    excludeOperatorStops,
+  });
 
   const wakeIssue = sql<string>`${agentWakeupRequests.payload}->>'issueId'`;
   const loadRestoreHolds = () => {
@@ -544,7 +573,7 @@ export async function listExecutionBlockersForIssues(
       uniqueIds.length === 1
         ? eq(issueRecoveryActions.sourceIssueId, uniqueIds[0]!)
         : inArray(issueRecoveryActions.sourceIssueId, uniqueIds),
-      restoreHoldCandidateSql(), executionBlockerPredicate(), not(restoreHoldReleasedForCurrentOwnerPredicate()), restoreHoldPredicate(),
+      restoreHoldCandidateSql(), restoreHoldBlockerPredicate(), not(restoreHoldReleasedForCurrentOwnerPredicate()), restoreHoldPredicate(),
     );
     return uniqueIds.length === 1
       ? db.select().from(issueRecoveryActions).where(where)
@@ -651,18 +680,18 @@ export async function listExecutionBlockersForIssues(
       unboundedFallbackIds.length === 1
         ? db.select().from(issueRecoveryActions).where(and(
           eq(issueRecoveryActions.companyId, companyId), eq(issueRecoveryActions.sourceIssueId, unboundedFallbackIds[0]!),
-          executionBlockerPredicate(), not(restoreHoldReleasedForCurrentOwnerPredicate()), ownResumeGuard,
+          fallbackBlockerPredicate(), not(restoreHoldReleasedForCurrentOwnerPredicate()), ownResumeGuard,
         )).orderBy(desc(issueRecoveryActions.updatedAt), desc(issueRecoveryActions.id)).limit(1)
         : unboundedFallbackIds.length > 1
           ? db.selectDistinctOn([issueRecoveryActions.sourceIssueId]).from(issueRecoveryActions).where(and(
             eq(issueRecoveryActions.companyId, companyId), inArray(issueRecoveryActions.sourceIssueId, unboundedFallbackIds),
-            executionBlockerPredicate(), not(restoreHoldReleasedForCurrentOwnerPredicate()), ownResumeGuard,
+            fallbackBlockerPredicate(), not(restoreHoldReleasedForCurrentOwnerPredicate()), ownResumeGuard,
           )).orderBy(issueRecoveryActions.sourceIssueId, desc(issueRecoveryActions.updatedAt), desc(issueRecoveryActions.id))
           : [],
       boundedFallbackEntries.length === 1
         ? db.select().from(issueRecoveryActions).where(and(
           eq(issueRecoveryActions.companyId, companyId), eq(issueRecoveryActions.sourceIssueId, boundedFallbackEntries[0]!.issueId),
-          executionBlockerPredicate(), not(restoreHoldReleasedForCurrentOwnerPredicate()),
+          fallbackBlockerPredicate(), not(restoreHoldReleasedForCurrentOwnerPredicate()),
           or(gt(issueRecoveryActions.createdAt, boundedFallbackEntries[0]!.boundaryCreatedAt), nativeExecutionRecoveryActionPredicate()), ownResumeGuard,
         )).orderBy(desc(issueRecoveryActions.updatedAt), desc(issueRecoveryActions.id)).limit(1).then((rows) => rows.map((action) => ({ action })))
         : boundedFallbackEntries.length > 1 ? (() => {
@@ -670,7 +699,7 @@ export async function listExecutionBlockersForIssues(
           return db.selectDistinctOn([issueRecoveryActions.sourceIssueId], { action: issueRecoveryActions })
             .from(issueRecoveryActions).innerJoin(boundaryTable, eq(issueRecoveryActions.sourceIssueId, sql`"boundary_issues"."issue_id"`))
             .where(and(
-              eq(issueRecoveryActions.companyId, companyId), executionBlockerPredicate(), not(restoreHoldReleasedForCurrentOwnerPredicate()),
+              eq(issueRecoveryActions.companyId, companyId), fallbackBlockerPredicate(), not(restoreHoldReleasedForCurrentOwnerPredicate()),
               or(gt(issueRecoveryActions.createdAt, sql`"boundary_issues"."boundary_at"::timestamptz`), nativeExecutionRecoveryActionPredicate()), ownResumeGuard,
             )).orderBy(issueRecoveryActions.sourceIssueId, desc(issueRecoveryActions.updatedAt), desc(issueRecoveryActions.id));
         })() : [],
@@ -838,6 +867,8 @@ export async function getExecutionBlocker(db: Db, companyId: string, issueId: st
   /** The native run being dispatched; its own scheduled resume does not block it. */
   resumingNativeRunId?: string | null;
   recoveryHoldOnly?: boolean;
+  userInitiated?: boolean;
+  excludeOperatorStops?: boolean;
 }): Promise<ExecutionBlocker | null> {
   const lockedIssues = options?.lockedIssue && options.lockedIssue.id === issueId && options.lockedIssue.companyId === companyId
     ? new Map([[issueId, options.lockedIssue]]) : undefined;
@@ -845,6 +876,7 @@ export async function getExecutionBlocker(db: Db, companyId: string, issueId: st
     ? new Map([[issueId, options.conversationResetCommentId]]) : undefined;
   const blockers = await listExecutionBlockersForIssues(db, companyId, [issueId], {
     lockedIssues, conversationResetCommentIds, resumingNativeRunId: options?.resumingNativeRunId, recoveryHoldOnly: options?.recoveryHoldOnly,
+    userInitiated: options?.userInitiated, excludeOperatorStops: options?.excludeOperatorStops,
   });
   return blockers.get(issueId) ?? null;
 }
