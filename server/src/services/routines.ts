@@ -1885,6 +1885,7 @@ export function routineService(
       createdIssue: Awaited<ReturnType<typeof issueSvc.create>>,
       createdRun: typeof routineRuns.$inferSelect,
       error: unknown,
+      options: { preserveCurrentNextRunAt?: boolean } = {},
     ) => {
       await notifyApprovalWork(database, createdIssue.companyId);
       await notifyDecisionTargetIssueRemoval(database, createdIssue.id);
@@ -1901,7 +1902,7 @@ export function routineService(
         triggerId: input.trigger?.id ?? null,
         triggeredAt,
         status: "failed",
-        nextRunAt,
+        nextRunAt: options.preserveCurrentNextRunAt ? undefined : nextRunAt,
       }, database);
       return failed ?? createdRun;
     };
@@ -2106,9 +2107,9 @@ export function routineService(
         }
 
         // Admission uses its own pool transactions. Do not hold the routine
-        // dispatch lock across that follow-up; once this transaction commits,
-        // stranded-assignment recovery owns any wake the post-commit enqueue
-        // could not deliver.
+        // dispatch lock across that follow-up. Post-commit enqueue failure is
+        // compensated below; stranded-assignment recovery covers process loss
+        // before that enqueue can finish.
         postCommitIssueWakeups.push({
           issue: createdIssue,
           responsibleUserId,
@@ -2167,6 +2168,7 @@ export function routineService(
           postCommitIssueWakeup.issue,
           run,
           error,
+          { preserveCurrentNextRunAt: true },
         ));
         run = compensated ?? run;
       }
