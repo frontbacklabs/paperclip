@@ -1707,7 +1707,30 @@ export function createPostgresWakeQueueAdapter(db: Db, deps: WakeQueuePostgresAd
         if (isolatedReplacement && isolatedReplacement.continuationPending) {
           return { outcome: { kind: "released" }, postCommitEffects: [], run: runSnapshot };
         }
-        const executionBlocker = await getExecutionBlocker(tx, issueRow.companyId, issueRow.id);
+        const parkedPersonWakes = await tx.select({
+          requestedByActorId: agentWakeupRequests.requestedByActorId,
+          payload: agentWakeupRequests.payload,
+        }).from(agentWakeupRequests).where(and(
+          eq(agentWakeupRequests.companyId, issueRow.companyId),
+          eq(agentWakeupRequests.agentId, run.agentId),
+          eq(agentWakeupRequests.status, DEFERRED_WAKE_STATUS),
+          eq(agentWakeupRequests.requestedByActorType, "user"),
+          sql`${agentWakeupRequests.payload}->>'issueId' = ${issueRow.id}::text`,
+          sql`${agentWakeupRequests.payload}->>'mutation' = 'interaction'`,
+        )).limit(10);
+        let verifiedParkedInteraction = false;
+        for (const wake of parkedPersonWakes) {
+          const response = wake.requestedByActorId
+            ? await readQueuedInteractionResponse(tx as unknown as Db, issueRow.companyId, issueRow.id, wake.payload)
+            : null;
+          if (response?.comment.authorType === "user" && response.comment.authorUserId === wake.requestedByActorId) {
+            verifiedParkedInteraction = true;
+            break;
+          }
+        }
+        const executionBlocker = await getExecutionBlocker(tx, issueRow.companyId, issueRow.id, {
+          userInitiated: verifiedParkedInteraction,
+        });
         const recoveryOnly = Boolean(executionBlocker &&
           executionBlocker.cause === "execution_owner_active" && executionBlocker.runId === run.id &&
           runSnapshot.conversationContinuation && ["failed", "timed_out", "interrupted"].includes(run.status));
