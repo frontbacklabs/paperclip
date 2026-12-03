@@ -45,7 +45,7 @@ import { budgetService, budgetServiceInTransaction, recheckAdmittedRunBudgetRead
 import { lockRunBudgetRecoveryOwnerInTransaction, recheckRunBudgetReservationInTransaction } from "../../../services/budget-reservations.js";
 import { isCompletedOnboardingHandoffWake } from "../../../services/chat-completion-delivery.js";
 import { isUnstartedTaskQuestionAnswer } from "../../../services/unstarted-task-question-answer.js";
-import { isVerifiedDependencyInteractionResponse } from "../../../services/queued-interaction-response.js";
+import { isVerifiedDependencyInteractionResponse, readQueuedInteractionResponse } from "../../../services/queued-interaction-response.js";
 import { agentBlockingQuestionState } from "../../../services/blocked-question-answer.js";
 import { isHeartbeatWakeOnDemandEnabled } from "../../../services/heartbeat-policy.js";
 import { notifyChatRunMilestones } from "../../../services/chat-run-milestone-notifications.js";
@@ -1359,6 +1359,8 @@ export function createPostgresRunDispatchAdapter(
       )).limit(1);
       if (interruptReceipt) return true;
     }
+    const interactionResponse = await readQueuedInteractionResponse(tx, run.companyId, issueId, contextSnapshot, { excludeRunId: run.id });
+    if (interactionResponse?.comment.authorType === "user" && interactionResponse.comment.authorUserId === actorId) return true;
     const commentIds = [...new Set([deriveCommentId(contextSnapshot), ...queuedCommentIdsFromRunContext(contextSnapshot)]
       .filter((id): id is string => typeof id === "string" && id.length > 0))];
     if (!commentIds.length) return false;

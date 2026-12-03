@@ -22,6 +22,8 @@ export type LockedIssueExecution = {
    * work stays put and no recovery is planned for it.
    */
   handoffAssigneeAgentId?: string;
+  /** Exact person interaction whose authority cleared an execution hold; it must be considered before older automatic work. */
+  preferredDeferredWakeId?: string;
   primaryIssue: IssueSnapshot;
   run: RunSnapshot;
 };
@@ -118,7 +120,7 @@ export type PromoteDeferredWakeInput = {
  */
 export interface WakeQueueTransaction {
   findInvokableAgent(input: { companyId: string; agentId: string }): Promise<InvokableAgentSnapshot | null>;
-  findNextDeferredWake(input: { companyId: string; issueId: string; excludedWakeIds?: string[] }): Promise<DeferredWakeCandidate | null>;
+  findNextDeferredWake(input: { companyId: string; issueId: string; excludedWakeIds?: string[]; preferredWakeId?: string }): Promise<DeferredWakeCandidate | null>;
   getQueuedCommentLiveness(input: {
     companyId: string;
     issueId: string;

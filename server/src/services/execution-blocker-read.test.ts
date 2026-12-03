@@ -172,6 +172,25 @@ describe.skipIf(!support.supported)("execution blocker PostgreSQL read projectio
     expect(await compare(f)).toMatchObject({ canRetry: true });
   });
 
+  it("does not keep a historical hold for a suppressed disposition repair that never dispatched", async () => {
+    const f = await fixture({ status: "cancelled", errorCode: "legacy_disposition_repair_suppressed",
+      executionStage: "settled", resultJson: { cancellation: { source: "control_plane" } } });
+    expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
+    await db.update(heartbeatRuns).set({ processPid: 424242 }).where(eq(heartbeatRuns.id, f.run.id));
+    expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toMatchObject({ runId: f.run.id });
+  });
+
+  it("keeps a historical hold for a Hermes create-run 5xx even without a saved remote run id", async () => {
+    const resultJson = { connectionFailure: {
+      schemaVersion: 1, provider: "hermes_gateway", operation: "create_run", reason: "remote_unavailable",
+    } };
+    const f = await fixture({ status: "failed", errorCode: "hermes_gateway_upstream_error", resultJson });
+    expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toMatchObject({ runId: f.run.id });
+    await db.update(heartbeatRuns).set({ resultJson: { ...resultJson, run_id: "remote-run" } })
+      .where(eq(heartbeatRuns.id, f.run.id));
+    expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toMatchObject({ runId: f.run.id });
+  });
+
   it("a resolved no-replay hold gates automatic wakes but not new human input", async () => {
     const f = await fixture({ status: "cancelled", errorCode: "operator_interrupted" }, {
       automaticRecovery: { policy: "preserve_without_replay_v1", replay: "blocked",

@@ -2132,6 +2132,7 @@ type IssueWakeDiagnosticsWakeRequestRow = {
   claimedAt: Date | null;
   finishedAt: Date | null;
   error: string | null;
+  executionWaitReason?: string | null;
 };
 type IssueWakeDiagnosticsActivityRow = {
   action: string;
@@ -9400,6 +9401,7 @@ export function issueService(db: Db) {
           claimedAt: agentWakeupRequests.claimedAt,
           finishedAt: agentWakeupRequests.finishedAt,
           error: agentWakeupRequests.error,
+          executionWaitReason: sql<string | null>`${agentWakeupRequests.payload}#>>'{executionWait,reason}'`,
         })
         .from(agentWakeupRequests)
         .where(

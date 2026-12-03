@@ -374,6 +374,7 @@ export interface IssueWakeDiagnosticWakeRequest {
   claimedAt: string | null;
   finishedAt: string | null;
   failureClass: IssueWakeDiagnosticWakeFailureClass | null;
+  executionWaitReason: string | null;
 }
 
 export interface IssueWakeDiagnosticActivityRecord {

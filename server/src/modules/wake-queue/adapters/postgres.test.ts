@@ -19,6 +19,7 @@ import {
   heartbeatRuns,
   issueComments,
   issueRecoveryActions,
+  issueThreadInteractions,
   issues,
   nativeRunFinalizations,
   subscribeDatabaseWork,
@@ -367,6 +368,50 @@ describeEmbeddedPostgres("wake-queue postgres adapter", () => {
     });
     expect(await db.select().from(agentWakeupRequests)).toEqual([before]);
     expect(await db.select().from(activityLog)).toEqual([]);
+  });
+
+  it("admits an exact human card answer behind an operator-stop execution hold", async () => {
+    const companyId = await seedCompany();
+    const agentId = await seedAgent({ companyId });
+    const issueId = await seedIssue({ companyId, assigneeAgentId: agentId });
+    const userId = "card-answer-user";
+    const stoppedRunId = await seedRun({ companyId, agentId, status: "cancelled", contextSnapshot: { issueId },
+      errorCode: "operator_interrupted" });
+    await db.update(heartbeatRuns).set({ runtimeMode: "legacy", finishedAt: new Date(), resultJson: {
+      operatorInterrupted: true,
+      interruptionSource: "issue_comment_interrupt",
+      queuedCommentInterruptQueueId: randomUUID(),
+      cancellation: {
+        source: "queued_message", expected: true,
+        initiator: { type: "user", id: userId },
+        reason: "Interrupted to send queued messages", recordedAt: new Date().toISOString(),
+      },
+    } }).where(eq(heartbeatRuns.id, stoppedRunId));
+    await db.insert(issueRecoveryActions).values({
+      companyId, sourceIssueId: issueId, kind: "active_run_watchdog", ownerType: "board", status: "active",
+      cause: "legacy_execution_requires_reconciliation", fingerprint: `legacy-execution:${stoppedRunId}`,
+      evidence: { runId: stoppedRunId }, nextAction: "Check the stopped execution.",
+    });
+    const [interaction] = await db.insert(issueThreadInteractions).values({
+      companyId, issueId, kind: "request_confirmation", status: "accepted", createdByAgentId: agentId,
+      resolvedByUserId: userId, resolvedAt: new Date(), payload: { version: 1, prompt: "Continue?" },
+    }).returning();
+    const interactionPayload = {
+      mutation: "interaction", interactionId: interaction.id, interactionKind: interaction.kind,
+      interactionStatus: interaction.status,
+    };
+
+    await createPostgresIssueWakeAdmission(db)({ companyId, issueId }, async (_tx, { recovery }) => {
+      await expect(recovery.readBlocker({ commentId: null, requestedByActorType: "user", requestedByActorId: userId }))
+        .resolves.toMatchObject({ blocker: { cause: "legacy_execution_requires_reconciliation" } });
+      await expect(recovery.readBlocker({
+        commentId: null, requestedByActorType: "user", requestedByActorId: userId, interactionPayload,
+      })).resolves.toMatchObject({ blocker: null });
+      await expect(recovery.readBlocker({
+        commentId: null, requestedByActorType: "user", requestedByActorId: "another-user", interactionPayload,
+      })).resolves.toMatchObject({ blocker: { cause: "legacy_execution_requires_reconciliation" } });
+      return { kind: "skipped" };
+    });
   });
 
   it("checks conversation reset eligibility using the row refreshed under the admission lock", async () => {
@@ -1296,6 +1341,132 @@ describeEmbeddedPostgres("wake-queue postgres adapter", () => {
     expect(successor.contextSnapshot).toMatchObject({ wakeCommentIds: [comment.id] });
     await release({ companyId, runId, now: new Date() });
     expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, companyId))).toHaveLength(2);
+  });
+
+  it("supersedes an older legacy execution hold when the same assignee finishes successfully", async () => {
+    const companyId = await seedCompany();
+    const agentId = await seedAgent({ companyId });
+    const otherAgentId = await seedAgent({ companyId, name: "Other assignee" });
+    const issueId = await seedIssue({ companyId, assigneeAgentId: agentId, status: "blocked" });
+    const stoppedAt = new Date(Date.now() - 60_000);
+    const sourceRunId = await seedRun({ companyId, agentId, status: "cancelled", contextSnapshot: { issueId },
+      errorCode: "operator_interrupted" });
+    await db.update(heartbeatRuns).set({ runtimeMode: "legacy", createdAt: stoppedAt, startedAt: stoppedAt,
+      finishedAt: new Date(stoppedAt.getTime() + 1000), resultJson: {
+        operatorInterrupted: true,
+        cancellation: {
+          source: "queued_message", expected: true, initiator: { type: "user", id: "responsible-user" },
+          reason: "Interrupted to send queued messages", recordedAt: stoppedAt.toISOString(),
+        },
+      } }).where(eq(heartbeatRuns.id, sourceRunId));
+    const [hold] = await db.insert(issueRecoveryActions).values({
+      companyId, sourceIssueId: issueId, kind: "active_run_watchdog", ownerType: "board", status: "active",
+      cause: "legacy_execution_requires_reconciliation", fingerprint: `legacy-execution:${sourceRunId}`,
+      evidence: { runId: sourceRunId, automaticRecovery: { replay: "blocked" } },
+      nextAction: "Check the stopped execution.",
+    }).returning();
+    await db.update(issueRecoveryActions).set({ createdAt: new Date(stoppedAt.getTime() + 2000) })
+      .where(eq(issueRecoveryActions.id, hold.id));
+    const successfulRunId = await seedRun({ companyId, agentId, status: "succeeded", contextSnapshot: { issueId } });
+    await db.update(heartbeatRuns).set({ runtimeMode: "legacy", finishedAt: new Date() })
+      .where(eq(heartbeatRuns.id, successfulRunId));
+    const [comment] = await db.insert(issueComments).values({ companyId, issueId, authorType: "user",
+      authorUserId: "responsible-user", body: "Continue after the queued interrupt." }).returning();
+    const wakeId = await seedDeferredWake({ companyId, agentId, issueId, requestedByActorId: "responsible-user",
+      payload: { commentId: comment.id, _paperclipWakeContext: { issueId, wakeReason: "issue_commented", wakeCommentIds: [comment.id] } } });
+
+    const release = createReleaseIssueExecution({ issueLock: createPostgresWakeQueueAdapter(db, stubDeps),
+      recovery: { escalateStrandedAssignedIssue: async () => {}, escalateStrandedRecoveryIssueInPlace: async () => {} } });
+    const result = await release({ companyId, runId: successfulRunId, now: new Date() });
+
+    expect(result.outcome.kind).toBe("promoted");
+    expect((await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, hold.id)))[0]).toMatchObject({
+      status: "resolved", outcome: "superseded_by_successful_run",
+    });
+    expect((await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, hold.id)))[0].evidence)
+      .toMatchObject({ automaticRecovery: { replay: "allowed" }, supersededBySuccessfulRun: { runId: successfulRunId } });
+    const successor = (await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, companyId)))
+      .find(run => run.status === "queued");
+    expect(successor).toBeTruthy();
+    expect((await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wakeId)))[0].runId).toBe(successor!.id);
+    expect((await db.select().from(activityLog)).some(row => row.action === "issue.recovery_action_resolved" &&
+      row.runId === successfulRunId)).toBe(true);
+
+    const foreignHoldId = randomUUID();
+    await db.insert(issueRecoveryActions).values({
+      id: foreignHoldId, companyId, sourceIssueId: issueId, kind: "active_run_watchdog", ownerType: "board", status: "active",
+      cause: "legacy_execution_requires_reconciliation", fingerprint: `legacy-execution:${sourceRunId}:foreign`,
+      evidence: { runId: sourceRunId }, nextAction: "Check the stopped execution.",
+    });
+    const foreignSuccessId = await seedRun({ companyId, agentId: otherAgentId, status: "succeeded", contextSnapshot: { issueId } });
+    await db.update(heartbeatRuns).set({ runtimeMode: "legacy", finishedAt: new Date() }).where(eq(heartbeatRuns.id, foreignSuccessId));
+    await createPostgresWakeQueueAdapter(db, stubDeps).withIssueExecutionLock({ companyId, runId: foreignSuccessId, now: new Date() },
+      async () => ({ outcome: { kind: "released" as const }, postCommitEffects: [] }));
+    expect((await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, foreignHoldId)))[0].status).toBe("active");
+  });
+
+  it("promotes the oldest verified card answer when its authority clears the hold", async () => {
+    const companyId = await seedCompany();
+    const agentId = await seedAgent({ companyId });
+    const issueId = await seedIssue({ companyId, assigneeAgentId: agentId });
+    const userId = "responsible-user";
+    const stoppedRunId = await seedRun({ companyId, agentId, status: "cancelled", contextSnapshot: { issueId },
+      errorCode: "operator_interrupted" });
+    await db.update(heartbeatRuns).set({ runtimeMode: "legacy", finishedAt: new Date(), resultJson: {
+      operatorInterrupted: true,
+      cancellation: {
+        source: "queued_message", expected: true, initiator: { type: "user", id: userId },
+        reason: "Interrupted to send queued messages", recordedAt: new Date().toISOString(),
+      },
+    } }).where(eq(heartbeatRuns.id, stoppedRunId));
+    await db.insert(issueRecoveryActions).values({
+      companyId, sourceIssueId: issueId, kind: "active_run_watchdog", ownerType: "board", status: "active",
+      cause: "legacy_execution_requires_reconciliation", fingerprint: `legacy-execution:${stoppedRunId}`,
+      evidence: { runId: stoppedRunId }, nextAction: "Check the stopped execution.",
+    });
+    const successfulRunId = await seedRun({ companyId, agentId, status: "succeeded", contextSnapshot: { issueId } });
+    await db.update(heartbeatRuns).set({ runtimeMode: "native", finishedAt: new Date() })
+      .where(eq(heartbeatRuns.id, successfulRunId));
+    const automaticWakeId = await seedDeferredWake({ companyId, agentId, issueId,
+      requestedByActorType: "agent", requestedByActorId: agentId,
+      payload: { _paperclipWakeContext: { issueId, wakeReason: "issue_heartbeat", resumeIntent: true } } });
+    await db.update(agentWakeupRequests).set({ requestedAt: new Date(Date.now() - 60_000) })
+      .where(eq(agentWakeupRequests.id, automaticWakeId));
+    const insertAnswerWake = async (prompt: string, requestedAt: Date) => {
+      const [interaction] = await db.insert(issueThreadInteractions).values({
+        companyId, issueId, kind: "request_confirmation", status: "accepted", createdByAgentId: agentId,
+        resolvedByUserId: userId, resolvedAt: requestedAt, payload: { version: 1, prompt },
+      }).returning();
+      const wakeId = await seedDeferredWake({ companyId, agentId, issueId,
+        requestedByActorType: "user", requestedByActorId: userId,
+        payload: {
+          mutation: "interaction", interactionId: interaction.id, interactionKind: interaction.kind,
+          interactionStatus: interaction.status,
+          _paperclipWakeContext: {
+            issueId, wakeReason: "issue_commented", interactionId: interaction.id,
+            interactionKind: interaction.kind, interactionStatus: interaction.status, mutation: "interaction",
+          },
+        } });
+      await db.update(agentWakeupRequests).set({ requestedAt }).where(eq(agentWakeupRequests.id, wakeId));
+      return wakeId;
+    };
+    const newerCardWakeId = await insertAnswerWake("Continue with the newer answer?", new Date(Date.now() - 20_000));
+    const oldestCardWakeId = await insertAnswerWake("Continue with the oldest answer?", new Date(Date.now() - 30_000));
+
+    const release = createReleaseIssueExecution({ issueLock: createPostgresWakeQueueAdapter(db, stubDeps),
+      recovery: { escalateStrandedAssignedIssue: async () => {}, escalateStrandedRecoveryIssueInPlace: async () => {} } });
+    const result = await release({ companyId, runId: successfulRunId, now: new Date() });
+
+    expect(result.outcome.kind).toBe("promoted");
+    const successor = (await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, companyId)))
+      .find(run => run.status === "queued");
+    expect(successor).toBeTruthy();
+    expect((await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, oldestCardWakeId)))[0].runId)
+      .toBe(successor!.id);
+    for (const wakeId of [newerCardWakeId, automaticWakeId]) {
+      expect((await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wakeId)))[0])
+        .toMatchObject({ status: "deferred_issue_execution", runId: null });
+    }
   });
 
   it("leaves deferred work untouched until the effective execution hold clears", async () => {

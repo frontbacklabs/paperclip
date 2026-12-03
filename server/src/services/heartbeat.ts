@@ -330,6 +330,7 @@ import {
 } from "./conversation-continuation.js";
 
 import {
+  LEGACY_DISPOSITION_SUPPRESSION_KEY,
   settleInterruptedNativeBootstrap,
   settleCancelledLegacyPreparation,
 } from "./legacy-execution-recovery.js";
@@ -3120,6 +3121,13 @@ export function heartbeatService(
           const cancelled = await setRunStatusIfRunning(run.id, "cancelled", {
             finishedAt: new Date(), errorCode: "legacy_disposition_repair_suppressed",
             error: `Disposition repair suppressed: ${repairBlock}`,
+            ...(run.runtimeMode === "legacy" && run.controllerBootId ? { runnerProfileJson: {
+              ...run.runnerProfileJson,
+              [LEGACY_DISPOSITION_SUPPRESSION_KEY]: {
+                version: 1, runId: run.id, controllerBootId: run.controllerBootId,
+                providerDispatchStarted: false, reason: repairBlock,
+              },
+            } } : {}),
           });
           if (cancelled.updated) {
             await setWakeupStatus(run.wakeupRequestId, "skipped", { finishedAt: new Date(), error: repairBlock });

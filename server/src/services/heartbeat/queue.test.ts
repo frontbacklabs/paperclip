@@ -1672,4 +1672,47 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
     expect(await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, company.id),
       eq(heartbeatRuns.agentId, agent.id), eq(heartbeatRuns.status, "queued")))).toHaveLength(0);
   });
+
+  it("admits and dispatches a verified human card answer behind an operator-stop hold", async () => {
+    const [company] = await db.insert(companies).values({ name: "Card hold", issuePrefix: "CH" }).returning();
+    const [agent] = await db.insert(agents).values({ companyId: company.id, name: "Worker", role: "engineer",
+      status: "idle", adapterType: "process", adapterConfig: {} }).returning();
+    const [issue] = await db.insert(issues).values({ companyId: company.id, title: "Held card task",
+      status: "in_progress", assigneeAgentId: agent.id, createdByUserId: "board", responsibleUserId: "board" }).returning();
+    const [source] = await db.insert(heartbeatRuns).values({ companyId: company.id, agentId: agent.id,
+      issueId: issue.id, status: "cancelled", runtimeMode: "legacy", finishedAt: new Date(),
+      errorCode: "operator_interrupted", error: "Interrupted to send queued messages",
+      contextSnapshot: { issueId: issue.id },
+      resultJson: {
+        operatorInterrupted: true,
+        cancellation: {
+          source: "queued_message", expected: true, initiator: { type: "user", id: "board" },
+          reason: "Interrupted to send queued messages", recordedAt: new Date().toISOString(),
+        },
+      } }).returning();
+    await db.insert(issueRecoveryActions).values({ companyId: company.id, sourceIssueId: issue.id,
+      kind: "active_run_watchdog", cause: "legacy_execution_requires_reconciliation", fingerprint: source.id,
+      status: "active", nextAction: "Inspect the source run.",
+      evidence: { runId: source.id, automaticRecovery: { policy: "preserve_without_replay_v1", replay: "blocked" } } });
+    const [interaction] = await db.insert(issueThreadInteractions).values({ companyId: company.id, issueId: issue.id,
+      kind: "request_confirmation", status: "accepted", createdByAgentId: agent.id, resolvedByUserId: "board",
+      resolvedAt: new Date(), payload: { version: 1, prompt: "Continue?" } }).returning();
+    const deps = callbacks(db);
+    deps.getAgent.mockResolvedValue(agent);
+    deps.instanceSettings.getExperimental.mockResolvedValue({ enableIsolatedWorkspaces: false } as Awaited<ReturnType<HeartbeatQueueDependencies["instanceSettings"]["getExperimental"]>>);
+    const queue = createHeartbeatQueue(db, deps);
+    const admitted = await queue.enqueueWakeup(agent.id, { source: "automation", triggerDetail: "system",
+      reason: "issue_commented", requestedByActorType: "user", requestedByActorId: "board",
+      payload: {
+        issueId: issue.id, mutation: "interaction", interactionId: interaction.id,
+        interactionKind: interaction.kind, interactionStatus: interaction.status,
+      },
+      contextSnapshot: {
+        source: "issue.thread_interaction_accepted", issueId: issue.id, interactionId: interaction.id,
+        interactionKind: interaction.kind, interactionStatus: interaction.status, mutation: "interaction",
+      } });
+    expect(admitted).toMatchObject({ status: "queued" });
+    const [dispatched] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, admitted!.id));
+    expect(dispatched).toMatchObject({ status: "running", errorCode: null });
+  });
 });

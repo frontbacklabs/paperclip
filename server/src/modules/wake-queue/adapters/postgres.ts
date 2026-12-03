@@ -2,7 +2,7 @@ import { notifyStrandedAgentStatus } from "../../../services/live-run-recovery-n
 import { notifyDeferredExecutionWork } from "../../../services/deferred-execution-notifications.js";
 import { writeDeferredExecutionWait } from "../../../services/deferred-execution-wait.js";
 import { recordExecutionWait } from "../../../services/execution-wait.js";
-import type { ActivityPublication } from "../../../services/activity-log.js";
+import { logActivity, type ActivityPublication } from "../../../services/activity-log.js";
 import { notifyQueuedRunDispatch, notifyRunDispatch } from "../../../services/run-dispatch-notifications.js";
 import { notifyStatusCardIssueChange } from "../../../services/status-card-notifications.js";
 import { notifyExternalConversationSettlement } from "../../../services/external-conversation-settlement-notifications.js";
@@ -280,7 +280,7 @@ function buildTransaction(tx: Db, deps: WakeQueuePostgresAdapterDeps, db: Db, ru
         paused: !invokability.invokable && invokability.reason === "paused" };
     },
 
-    async findNextDeferredWake({ companyId, issueId, excludedWakeIds }) {
+    async findNextDeferredWake({ companyId, issueId, excludedWakeIds, preferredWakeId }) {
       while (true) {
         const row = await tx
           .select()
@@ -295,7 +295,10 @@ function buildTransaction(tx: Db, deps: WakeQueuePostgresAdapterDeps, db: Db, ru
               interruptQueueId ? eq(agentWakeupRequests.agentId, run.agentId) : undefined,
             ),
           )
-          .orderBy(asc(agentWakeupRequests.requestedAt))
+          .orderBy(
+            sql`case when ${agentWakeupRequests.id} = ${preferredWakeId ?? null}::uuid then 0 else 1 end`,
+            asc(agentWakeupRequests.requestedAt),
+          )
           .limit(1)
           .then((rows) => rows[0] ?? null);
         if (!row) return null;
@@ -1374,7 +1377,7 @@ export function createPostgresIssueWakeAdmission(db: Db) {
           lockedIssue,
           lockIssue,
           recovery: {
-            async readBlocker({ agentId, commentId, requestedByActorType, requestedByActorId, taskRetryRequestId, queuedCommentInterruptId }) {
+            async readBlocker({ agentId, commentId, requestedByActorType, requestedByActorId, taskRetryRequestId, queuedCommentInterruptId, interactionPayload }) {
               const issue = lockedIssue;
               const userComment = requestedByActorType === "user" ? commentId : null;
               const [wakeComment] = userComment && requestedByActorId
@@ -1392,6 +1395,11 @@ export function createPostgresIssueWakeAdmission(db: Db) {
                     sql`${agentWakeupRequests.payload}->'queuedCommentInterrupt'->>'actorId' = ${requestedByActorId}`,
                   )).limit(1)
                 : [];
+              const interactionResponse = requestedByActorType === "user" && requestedByActorId && interactionPayload
+                ? await readQueuedInteractionResponse(tx as unknown as Db, companyId, issueId, interactionPayload)
+                : null;
+              const verifiedInteraction = interactionResponse?.comment.authorType === "user" &&
+                interactionResponse.comment.authorUserId === requestedByActorId;
               const verifiedReset = Boolean(isConversation(issue) && wakeComment && isConversationReset(wakeComment.body));
               const preserveWorkspace = userComment && issue?.executionWorkspaceId;
               if (preserveWorkspace) await preserveTaskRemoteWorkspaceWriter(tx as unknown as Db, companyId, issueId);
@@ -1406,7 +1414,7 @@ export function createPostgresIssueWakeAdmission(db: Db) {
               const blocker = await getExecutionBlocker(tx as unknown as Db, companyId, issueId, {
                 conversationResetCommentId: verifiedReset ? userComment : null,
                 lockedIssue: preserveWorkspace ? undefined : issue ?? undefined,
-                userInitiated: Boolean(taskRetryRequestId) || Boolean(wakeComment) || Boolean(interruptWake),
+                userInitiated: Boolean(taskRetryRequestId) || Boolean(wakeComment) || Boolean(interruptWake) || verifiedInteraction,
               });
               return { blocker, verifiedReset };
             },
@@ -1544,6 +1552,45 @@ export function createPostgresWakeQueueAdapter(db: Db, deps: WakeQueuePostgresAd
               sql`${agentWakeupRequests.payload}->>'issueId' = ${issueRow.id}`,
             )).limit(1)
           : [];
+        if (run.status === "succeeded" && run.runtimeMode === "legacy" && issueRow?.assigneeAgentId === run.agentId) {
+          const superseded = await tx.select({ id: issueRecoveryActions.id, evidence: issueRecoveryActions.evidence })
+            .from(issueRecoveryActions).where(and(
+              eq(issueRecoveryActions.companyId, input.companyId), eq(issueRecoveryActions.sourceIssueId, issueRow.id),
+              eq(issueRecoveryActions.cause, "legacy_execution_requires_reconciliation"),
+              inArray(issueRecoveryActions.status, ["active", "escalated"]),
+              sql`${issueRecoveryActions.createdAt} <= ${run.createdAt.toISOString()}::timestamptz`,
+              sql`${issueRecoveryActions.evidence}->'executionReconciliation' is null`,
+              sql`${issueRecoveryActions.evidence}->'workspaceRestoreRecovery' is null`,
+              sql`coalesce(${issueRecoveryActions.evidence}->>'workspaceRestoreFailure', '') = ''`,
+              sql`exists (
+                select 1 from ${heartbeatRuns} source
+                where source.company_id = ${input.companyId}
+                  and source.id::text = coalesce(${issueRecoveryActions.evidence}->>'runId', ${issueRecoveryActions.evidence}->>'sourceRunId')
+                  and source.agent_id = ${run.agentId}
+                  and coalesce(source.native_issue_id::text, source.issue_id::text, source.context_snapshot->>'issueId') = ${issueRow.id}::text
+                  and source.status in ('failed', 'timed_out', 'interrupted', 'cancelled')
+                  and source.finished_at is not null and source.finished_at < ${run.createdAt.toISOString()}::timestamptz
+              )`,
+            )).for("update");
+          for (const action of superseded) {
+            const evidence = { ...action.evidence,
+              automaticRecovery: { ...(action.evidence?.automaticRecovery as Record<string, unknown> | undefined), replay: "allowed" },
+              supersededBySuccessfulRun: { runId: run.id, at: new Date().toISOString() },
+            };
+            await tx.update(issueRecoveryActions).set({
+              status: "resolved", outcome: "superseded_by_successful_run",
+              resolutionNote: "A later successful run by the same assignee superseded this execution hold.",
+              resolvedAt: new Date(), updatedAt: new Date(), evidence,
+            }).where(eq(issueRecoveryActions.id, action.id));
+            await logActivity(tx as unknown as Db, {
+              companyId: input.companyId, actorType: "system", actorId: "execution-recovery",
+              action: "issue.recovery_action_resolved", entityType: "issue_recovery_action", entityId: action.id,
+              agentId: run.agentId, runId: run.id, issueId: issueRow.id,
+              details: { reason: "superseded_by_successful_run", sourceRunId: action.evidence?.runId ?? action.evidence?.sourceRunId },
+            });
+          }
+        }
+
         const cancellation = readRunCancellation(run.resultJson);
         const queuedOperatorStop = run.runtimeMode === "legacy" && run.status === "cancelled" &&
           run.runtimeModeResolvedAt === null && run.startedAt === null && run.processStartedAt === null &&
@@ -1663,7 +1710,34 @@ export function createPostgresWakeQueueAdapter(db: Db, deps: WakeQueuePostgresAd
         if (isolatedReplacement && isolatedReplacement.continuationPending) {
           return { outcome: { kind: "released" }, postCommitEffects: [], run: runSnapshot };
         }
-        const executionBlocker = await getExecutionBlocker(tx, issueRow.companyId, issueRow.id);
+        const parkedPersonWakes = await tx.select({
+          id: agentWakeupRequests.id,
+          requestedByActorId: agentWakeupRequests.requestedByActorId,
+          payload: agentWakeupRequests.payload,
+        }).from(agentWakeupRequests).where(and(
+          eq(agentWakeupRequests.companyId, issueRow.companyId),
+          eq(agentWakeupRequests.agentId, run.agentId),
+          eq(agentWakeupRequests.status, DEFERRED_WAKE_STATUS),
+          eq(agentWakeupRequests.requestedByActorType, "user"),
+          sql`${agentWakeupRequests.payload}->>'issueId' = ${issueRow.id}::text`,
+          sql`${agentWakeupRequests.payload}->>'mutation' = 'interaction'`,
+        )).orderBy(asc(agentWakeupRequests.requestedAt), asc(agentWakeupRequests.id)).limit(10);
+        let verifiedParkedInteractionWakeId: string | null = null;
+        for (const wake of parkedPersonWakes) {
+          const response = wake.requestedByActorId
+            ? await readQueuedInteractionResponse(tx as unknown as Db, issueRow.companyId, issueRow.id, wake.payload)
+            : null;
+          if (response?.comment.authorType === "user" && response.comment.authorUserId === wake.requestedByActorId) {
+            verifiedParkedInteractionWakeId = wake.id;
+            break;
+          }
+        }
+        const executionBlockerWithoutPersonAuthority = await getExecutionBlocker(tx, issueRow.companyId, issueRow.id);
+        const executionBlocker = verifiedParkedInteractionWakeId
+          ? await getExecutionBlocker(tx, issueRow.companyId, issueRow.id, { userInitiated: true })
+          : executionBlockerWithoutPersonAuthority;
+        const personAuthorityClearedHold = Boolean(verifiedParkedInteractionWakeId &&
+          executionBlockerWithoutPersonAuthority && !executionBlocker);
         const recoveryOnly = Boolean(executionBlocker &&
           executionBlocker.cause === "execution_owner_active" && executionBlocker.runId === run.id &&
           runSnapshot.conversationContinuation && ["failed", "timed_out", "interrupted"].includes(run.status));
@@ -1672,7 +1746,8 @@ export function createPostgresWakeQueueAdapter(db: Db, deps: WakeQueuePostgresAd
         }
 
         const locked: LockedIssueExecution = { primaryIssue: toIssueSnapshot(issueRow), run: runSnapshot,
-          recoveryOnly: recoveryOnly && !handoffAssigneeAgentId, ...(handoffAssigneeAgentId ? { handoffAssigneeAgentId } : {}) };
+          recoveryOnly: recoveryOnly && !handoffAssigneeAgentId, ...(handoffAssigneeAgentId ? { handoffAssigneeAgentId } : {}),
+          ...(personAuthorityClearedHold ? { preferredDeferredWakeId: verifiedParkedInteractionWakeId! } : {}) };
         const result = await fn(locked, { host: buildHost(tx, deps), transaction: buildTransaction(tx, deps, db, run) });
         // Explicit retry admission requires the exact source's task claim.
         // Preserve it only when the existing queue-first recovery policy

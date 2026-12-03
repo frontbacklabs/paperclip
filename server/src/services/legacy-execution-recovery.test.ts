@@ -107,3 +107,54 @@ it("recognizes only an unclaimed pre-dispatch review wait receipt", () => {
     { resultJson: { ...run.resultJson, workspaceRestoreFailure: "restore_unsafe_archive" } },
   ]) expect(isPreDispatchReviewWait({ ...run, ...patch })).toBe(false);
 });
+
+it("does not reconcile a suppressed disposition repair that never reached provider dispatch", () => {
+  const historical = {
+    runtimeMode: "legacy", status: "cancelled", errorCode: "legacy_disposition_repair_suppressed",
+    processPid: null, processGroupId: null, processStartedAt: null,
+    nativeIssueId: null, nativeSessionId: null, sessionIdAfter: null,
+    executionStage: "settled", resultJson: { cancellation: { source: "control_plane" } },
+  };
+  expect(legacyExecutionNeedsReconciliation(historical)).toBe(false);
+
+  const proven = {
+    ...historical, id: "run-id", controllerBootId: "controller-boot", executionStage: "dispatching",
+    runnerProfileJson: { ["legacyDispositionDispatchSuppression"]: {
+      version: 1, runId: "run-id", controllerBootId: "controller-boot",
+      providerDispatchStarted: false, reason: "recorded_disposition",
+    } },
+  };
+  expect(legacyExecutionNeedsReconciliation(proven)).toBe(false);
+  expect(legacyExecutionNeedsReconciliation({ ...proven, processPid: 123 })).toBe(true);
+});
+
+it("reconciles a Hermes gateway create failure even when no remote run identity was saved", () => {
+  const failure = {
+    runtimeMode: "legacy", status: "failed", errorCode: "hermes_gateway_upstream_error",
+    processPid: null, processGroupId: null, processStartedAt: null,
+    nativeIssueId: null, nativeSessionId: null, sessionIdAfter: null,
+    resultJson: { connectionFailure: {
+      schemaVersion: 1, provider: "hermes_gateway", operation: "create_run", reason: "remote_unavailable",
+    } },
+  };
+  // A proxy can synthesize the 5xx after Hermes accepted the run, so the
+  // absent local run identity is not a negative acknowledgement.
+  expect(legacyExecutionNeedsReconciliation(failure)).toBe(true);
+  expect(legacyExecutionNeedsReconciliation({ ...failure, resultJson: {} })).toBe(true);
+  expect(legacyExecutionNeedsReconciliation({ ...failure, resultJson: {
+    ...failure.resultJson, run_id: "hermes-run",
+  } })).toBe(true);
+  expect(legacyExecutionNeedsReconciliation({ ...failure, resultJson: {
+    ...failure.resultJson, workspaceRestoreFailure: "restore_unsafe_archive",
+  } })).toBe(true);
+});
+
+it("still holds a legacy run whose provider outcome is unknown", () => {
+  expect(legacyExecutionNeedsReconciliation({
+    runtimeMode: "legacy", status: "failed", errorCode: "process_lost", resultJson: {},
+  })).toBe(true);
+  expect(legacyExecutionNeedsReconciliation({
+    runtimeMode: "legacy", status: "failed", errorCode: "process_lost",
+    resultJson: { executionRecovery: { kind: "bootstrap", providerWorkStarted: true } },
+  })).toBe(true);
+});
