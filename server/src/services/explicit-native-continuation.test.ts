@@ -746,6 +746,27 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
       summary: null, exposeLowTrustRaw: false })).resolves.toBeTruthy();
   });
 
+  it.each(["timed_out", "interrupted"] as const)("does not admit a queued interrupt solely on its receipt after a %s run", async status => {
+    const f = await seed(), queueId = randomUUID();
+    await db.delete(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
+    await db.update(heartbeatRuns).set({
+      status, errorCode: status === "timed_out" ? "timeout" : "process_lost",
+    }).where(eq(heartbeatRuns.id, f.sourceRunId));
+    await db.update(nativeRunFinalizations).set({ leaseOwner: null, phase: "terminal_failure" })
+      .where(eq(nativeRunFinalizations.runId, f.sourceRunId));
+    const lease = { id: randomUUID(), companyId: f.companyId, heartbeatRunId: f.sourceRunId, provider: "daytona", providerLeaseId: randomUUID() };
+    await db.insert(environmentLeases).values({ ...lease, status: "released", releasedAt: new Date(), cleanupStatus: "success",
+      metadata: { remoteExecutionTermination: remoteTerminationReceipt(lease, { providerLeaseId: lease.providerLeaseId, state: "destroyed" }) } });
+    await db.insert(agentWakeupRequests).values({ id: queueId, companyId: f.companyId, agentId: f.agentId,
+      source: "automation", reason: "issue_commented", status: "deferred_issue_execution", requestedByActorType: "system",
+      payload: { issueId: f.issueId, commentId: f.commentId, _paperclipWakeContext: { wakeCommentIds: [f.commentId] },
+        queuedCommentInterrupt: { actorId: f.actorId, requestedAt: new Date().toISOString(), targetRunId: f.sourceRunId } },
+    });
+    const admission = await db.transaction(tx => admitExplicitNativeContinuation({ ...f, db: tx as unknown as typeof db,
+      queuedCommentInterruptId: queueId, dryRun: true }));
+    expect(admission).toBeNull();
+  });
+
   it("does not reopen an older operator stop after a newer successful run", async () => {
     const f = await seed(), queueId = randomUUID(), successRunId = randomUUID();
     await db.delete(nativeRunFinalizations).where(eq(nativeRunFinalizations.runId, f.sourceRunId));
