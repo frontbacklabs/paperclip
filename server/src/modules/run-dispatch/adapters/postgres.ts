@@ -517,8 +517,8 @@ export function createPostgresRunDispatchAdapter(
     // A verified stall wake runs while its stalled dependency is unresolved,
     // including after a resource wait replaced it with a scheduled retry.
     const stallAdmitted = readiness && !readiness.isDependencyReady && input.contextSnapshot.blockerStall
-      ? await verifyBlockerStallWake(db, { companyId: input.companyId, issueId, contextSnapshot: input.contextSnapshot,
-          requestedByActorType: input.wakeupRequestId ? await db.select({ actor: agentWakeupRequests.requestedByActorType })
+      ? await verifyBlockerStallWake(dbOrTx as unknown as Db, { companyId: input.companyId, issueId, contextSnapshot: input.contextSnapshot,
+          requestedByActorType: input.wakeupRequestId ? await dbOrTx.select({ actor: agentWakeupRequests.requestedByActorType })
             .from(agentWakeupRequests).where(and(eq(agentWakeupRequests.companyId, input.companyId),
               eq(agentWakeupRequests.id, input.wakeupRequestId))).then(rows => rows[0]?.actor ?? null) : null })
       : false;
