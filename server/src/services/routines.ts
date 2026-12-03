@@ -1879,6 +1879,11 @@ export function routineService(
       if (input.trigger?.kind === "schedule" && input.nextRunAtOverride === undefined) {
         await notifyDeliveryWork(executor, DELIVERY_QUEUES.routineSchedules);
       }
+      // Keep the routine-before-trigger lock order used by trigger edits and
+      // deletion. Recording can run in its own post-wakeup transaction.
+      await executor.execute(
+        sql`select id from ${routines} where ${routines.id} = ${input.routine.id} and ${routines.companyId} = ${input.routine.companyId} for update`,
+      );
       const triggerId = input.trigger
         ? await executor.select({ id: routineTriggers.id }).from(routineTriggers)
           .where(eq(routineTriggers.id, input.trigger.id)).for("key share").then((rows) => rows[0]?.id ?? null)
@@ -2007,8 +2012,11 @@ export function routineService(
         : null;
       const responsibleUserId =
         manualRunnerUserId ?? latestRevisionResponsibleUserId ?? input.routine.responsibleUserId ?? null;
+      // The scheduler advances nextRunAt in its claim update before dispatching.
+      // Do not write that claimed value again after the wakeup window: a schedule
+      // edit can commit while issue creation runs outside the opening transaction.
       const nextRunAt = input.nextRunAtOverride !== undefined
-        ? input.nextRunAtOverride
+        ? undefined
         : input.trigger?.kind === "schedule" && input.trigger.cronExpression && input.trigger.timezone
           ? nextCronTickInTimeZone(input.trigger.cronExpression, input.trigger.timezone, triggeredAt)
           : undefined;
@@ -2058,7 +2066,7 @@ export function routineService(
           reason: "issue_assigned",
           mutation: "create",
           contextSource: "routine.dispatch",
-          responsibleUserId,
+          responsibleUserId: dispatch.responsibleUserId,
           requestedByActorType: interactionActorAgentId ? "agent" : input.actor?.userId ? "user" : input.source === "schedule" ? "system" : undefined,
           requestedByActorId: interactionActorAgentId ?? input.actor?.userId ?? null,
           requestedByActorCompanyId: interactionActorCompanyId,
