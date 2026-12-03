@@ -1721,7 +1721,7 @@ export function createPostgresWakeQueueAdapter(db: Db, deps: WakeQueuePostgresAd
           eq(agentWakeupRequests.requestedByActorType, "user"),
           sql`${agentWakeupRequests.payload}->>'issueId' = ${issueRow.id}::text`,
           sql`${agentWakeupRequests.payload}->>'mutation' = 'interaction'`,
-        )).limit(10);
+        )).orderBy(asc(agentWakeupRequests.requestedAt), asc(agentWakeupRequests.id)).limit(10);
         let verifiedParkedInteractionWakeId: string | null = null;
         for (const wake of parkedPersonWakes) {
           const response = wake.requestedByActorId
