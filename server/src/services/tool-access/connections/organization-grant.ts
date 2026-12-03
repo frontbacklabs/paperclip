@@ -20,8 +20,8 @@ export function createOrganizationGrantStore(db: Db) {
      * and no over-grant warning — while the connection record carries both.
      *
      * Scope provenance includes its consent timestamp. The shared grant takes its credential lifecycle from the
-     * connection, and writing `accessTokenExpiresAt` here would make an expired connection
-     * look fresh to the refresh-due check and skip the reconnect prompt.
+     * connection, so reconsent must not carry prior refresh lease or token-expiry bookkeeping forward; stale
+     * values would make the fresh connection token look expired or its refresh unfinished.
      */
     oauthProvenance?: {
       scopes: string[];
@@ -32,20 +32,24 @@ export function createOrganizationGrantStore(db: Db) {
   ) {
     const providerTenantWithOauth = (
       current: (typeof connectionGrants.$inferSelect)["providerTenant"],
-    ) =>
-      oauthProvenance
-        ? {
-            ...(current ?? {}),
-            oauth: {
-              ...(current?.oauth ?? {}),
-              scopes: oauthProvenance.scopes,
-              scopeSource: oauthProvenance.scopeSource,
-              unrequestedScopes: oauthProvenance.unrequestedScopes,
-              requestedScopes: oauthProvenance.requestedScopes,
-              consentedAt: new Date().toISOString(),
-            },
-          }
-        : current;
+    ) => {
+      if (!oauthProvenance) return current;
+      const carriedOauth = { ...(current?.oauth ?? {}) };
+      delete carriedOauth.refreshLease;
+      delete carriedOauth.accessTokenExpiresAt;
+      delete carriedOauth.refreshedAt;
+      return {
+        ...(current ?? {}),
+        oauth: {
+          ...carriedOauth,
+          scopes: oauthProvenance.scopes,
+          scopeSource: oauthProvenance.scopeSource,
+          unrequestedScopes: oauthProvenance.unrequestedScopes,
+          requestedScopes: oauthProvenance.requestedScopes,
+          consentedAt: new Date().toISOString(),
+        },
+      };
+    };
     const [existing] = await dbClient
       .select()
       .from(connectionGrants)
