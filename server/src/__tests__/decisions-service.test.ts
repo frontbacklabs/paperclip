@@ -389,6 +389,46 @@ describePg("decisionService", () => {
     expect((await db.select().from(issues).where(eq(issues.id, childId)))[0]?.status).toBe("todo");
   });
 
+  it("executes a create_issue effect without re-entering the connection pool", async () => {
+    const isolatedDb = createDb(externalUrl ?? tempDb!.connectionString, { maxConnections: 1, idleTimeoutSeconds: 0, maxLifetimeSeconds: 0 });
+    const isolatedService = decisionService(isolatedDb, { wakeOriginAgent: async (input) => { wakes.push(input); } });
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const created = await service().create({
+        companyId,
+        actor: agentActor(),
+        agentId,
+        runId,
+        title: "Create follow-up?",
+        body: "Body",
+        options: [{
+          id: "yes",
+          label: "Yes",
+          effects: [{
+            type: "create_issue",
+            targetIssueId,
+            staleness: "lenient",
+            draft: { title: "Follow-up" },
+          }],
+        }],
+      });
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("create_issue decision execution did not settle")), 5_000);
+      });
+      const result = await Promise.race([
+        isolatedService.decide({ id: created.id, optionId: "yes", decidedByUserId, userActor: boardActor() }),
+        timeout,
+      ]);
+      expect(result.executionStatus).toBe("succeeded");
+      const followUp = await db.select().from(issues).where(eq(issues.parentId, targetIssueId));
+      expect(followUp).toHaveLength(1);
+      expect(followUp[0]).toMatchObject({ companyId, title: "Follow-up" });
+    } finally {
+      if (timer) clearTimeout(timer);
+      await isolatedDb.$client.end({ timeout: 0 });
+    }
+  });
+
   it("never expands a lenient cancellation beyond the signed descendant scope", async () => {
     const reviewedChildId = randomUUID();
     await db.insert(issues).values({ id: reviewedChildId, companyId, title: "Reviewed child", status: "todo", priority: "medium",
