@@ -117,7 +117,23 @@ export async function hasPendingRunCleanup(db: Db, companyId: string, runId: str
 }
 
 /** Resolved recovery bookkeeping can still carry an effective no-replay hold. */
-export function executionBlockerPredicate() {
+export function executionBlockerPredicate(opts: { includeResolvedReplayHolds?: boolean; excludeOperatorStops?: boolean } = {}) {
+  const operatorStopArm = opts.excludeOperatorStops
+    ? sql`not (
+      exists (
+        select 1 from ${heartbeatRuns}
+        where ${heartbeatRuns.companyId} = ${issueRecoveryActions.companyId}
+          and ${heartbeatRuns.id} = ${canonicalExecutionUuid(sql`coalesce(${issueRecoveryActions.evidence}->>'runId', ${issueRecoveryActions.evidence}->>'sourceRunId')`)}
+          and ${heartbeatRuns.status} in ('cancelled', 'failed')
+          and ${heartbeatRuns.resultJson}#>>'{cancellation,initiator,type}' = 'user'
+          and ${heartbeatRuns.resultJson}#>>'{cancellation,source}' in ('operator', 'queued_message')
+          and coalesce(${heartbeatRuns.resultJson}->>'workspaceRestoreFailure', '') = ''
+          and ${heartbeatRuns.resultJson}->'workspaceRestoreRecovery' is null
+      )
+      and coalesce(${issueRecoveryActions.evidence}->>'workspaceRestoreFailure', '') = ''
+      and ${issueRecoveryActions.evidence}->'workspaceRestoreRecovery' is null
+    )`
+    : undefined;
   return and(
     not(conversationRecoveryActionPredicate()!),
     not(preDispatchExecutionWaitRecoveryActionPredicate()),
@@ -143,7 +159,10 @@ export function executionBlockerPredicate() {
         and coalesce(${issueRecoveryActions.evidence}->>'workspaceRestoreFailure', '') <> 'restore_unsafe_archive'
         and coalesce(${issueRecoveryActions.evidence}->'workspaceRestoreRecovery'->>'schema', '') <> ${LEGACY_WORKSPACE_RECOVERY_SCHEMA}
     ))`,
-    or(unreconciledNativeExportPredicate(), effectiveReconciliationHoldPredicate()),
+    or(unreconciledNativeExportPredicate(), and(
+      effectiveReconciliationHoldPredicate({ includeResolvedReplayHolds: opts.includeResolvedReplayHolds }),
+      operatorStopArm,
+    )),
   );
 }
 
@@ -337,7 +356,10 @@ export async function getExecutionBlocker(db: Db, companyId: string, issueId: st
   /** The native run being dispatched; its own scheduled resume does not block it. */
   resumingNativeRunId?: string | null;
   recoveryHoldOnly?: boolean;
+  userInitiated?: boolean;
+  excludeOperatorStops?: boolean;
 }): Promise<ExecutionBlocker | null> {
+  const excludeOperatorStops = options?.excludeOperatorStops ?? options?.userInitiated;
   const lockedIssue = options?.lockedIssue;
   const conversation = lockedIssue?.id === issueId && lockedIssue.companyId === companyId
     ? lockedIssue
@@ -349,7 +371,7 @@ export async function getExecutionBlocker(db: Db, companyId: string, issueId: st
   const [restoreHold] = await db.select().from(issueRecoveryActions).where(and(
     eq(issueRecoveryActions.companyId, companyId),
     eq(issueRecoveryActions.sourceIssueId, issueId),
-    executionBlockerPredicate(),
+    executionBlockerPredicate({ excludeOperatorStops }),
     not(restoreHoldReleasedForCurrentOwnerPredicate()),
     restoreHoldPredicate(),
   )).orderBy(desc(issueRecoveryActions.updatedAt)).limit(1);
@@ -373,7 +395,10 @@ export async function getExecutionBlocker(db: Db, companyId: string, issueId: st
   const [action] = restoreHold ? [restoreHold] : await db.select().from(issueRecoveryActions).where(and(
     eq(issueRecoveryActions.companyId, companyId),
     eq(issueRecoveryActions.sourceIssueId, issueId),
-    executionBlockerPredicate(),
+    executionBlockerPredicate({
+      includeResolvedReplayHolds: !options?.userInitiated,
+      excludeOperatorStops,
+    }),
     not(restoreHoldReleasedForCurrentOwnerPredicate()),
     boundary ? or(gt(issueRecoveryActions.createdAt, boundary.createdAt), nativeExecutionRecoveryActionPredicate()) : undefined,
     options?.resumingNativeRunId ? not(ownNativeResumePredicate(options.resumingNativeRunId)) : undefined,

@@ -1381,17 +1381,25 @@ export function createPostgresIssueWakeAdmission(db: Db) {
           lockedIssue,
           lockIssue,
           recovery: {
-            async readBlocker({ commentId, requestedByActorType, requestedByActorId }) {
+            async readBlocker({ agentId, commentId, requestedByActorType, requestedByActorId, taskRetryRequestId, queuedCommentInterruptId }) {
               const issue = lockedIssue;
               const userComment = requestedByActorType === "user" ? commentId : null;
-              const [resetComment] = isConversation(issue) && userComment && requestedByActorId
+              const [wakeComment] = userComment && requestedByActorId
                 ? await tx.select({ body: issueComments.body }).from(issueComments).where(and(
                     eq(issueComments.companyId, companyId), eq(issueComments.issueId, issueId),
                     eq(issueComments.id, userComment), eq(issueComments.authorUserId, requestedByActorId),
                     eq(issueComments.authorType, "user"), isNull(issueComments.deletedAt), isNull(issueComments.createdByRunId),
                   )).limit(1)
                 : [];
-              const verifiedReset = Boolean(resetComment && isConversationReset(resetComment.body));
+              const [interruptWake] = agentId && queuedCommentInterruptId && isUuidLike(queuedCommentInterruptId) && requestedByActorId
+                ? await tx.select({ id: agentWakeupRequests.id }).from(agentWakeupRequests).where(and(
+                    eq(agentWakeupRequests.id, queuedCommentInterruptId), eq(agentWakeupRequests.companyId, companyId),
+                    eq(agentWakeupRequests.agentId, agentId), eq(agentWakeupRequests.status, DEFERRED_WAKE_STATUS),
+                    sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
+                    sql`${agentWakeupRequests.payload}->'queuedCommentInterrupt'->>'actorId' = ${requestedByActorId}`,
+                  )).limit(1)
+                : [];
+              const verifiedReset = Boolean(isConversation(issue) && wakeComment && isConversationReset(wakeComment.body));
               const preserveWorkspace = userComment && issue?.executionWorkspaceId;
               if (preserveWorkspace) await preserveTaskRemoteWorkspaceWriter(tx as unknown as Db, companyId, issueId);
               if (!preserveWorkspace && issue?.conversationAgentId === null) {
@@ -1405,6 +1413,7 @@ export function createPostgresIssueWakeAdmission(db: Db) {
               const blocker = await getExecutionBlocker(tx as unknown as Db, companyId, issueId, {
                 conversationResetCommentId: verifiedReset ? userComment : null,
                 lockedIssue: preserveWorkspace ? undefined : issue ?? undefined,
+                userInitiated: Boolean(taskRetryRequestId) || Boolean(wakeComment) || Boolean(interruptWake),
               });
               return { blocker, verifiedReset };
             },
@@ -1736,11 +1745,15 @@ export function createFreshIssueRunStore(
             receiptScope.kind === "exact" ? eq(agentWakeupRequests.id, receiptScope.wakeId) : undefined,
           )).orderBy(asc(agentWakeupRequests.requestedAt))
         : [];
-      const blocked = candidates.length > 0 && checkExecutionBlocker && await (
-        conversationResetCommentId
-          ? getExecutionBlocker(tx, companyId, issueId, { conversationResetCommentId })
-          : getExecutionBlocker(tx, companyId, issueId)
-      );
+      // These candidates are saved person input being adopted into a run that
+      // admission already authorized. Use the person-wake read here too:
+      // resolved no-replay residue and deliberate operator stops must not make
+      // the fresh run drop the exact queue it was created to deliver.
+      const blocked = candidates.length > 0 && checkExecutionBlocker &&
+        await getExecutionBlocker(tx, companyId, issueId, {
+          ...(conversationResetCommentId ? { conversationResetCommentId } : {}),
+          userInitiated: true,
+        });
       return { handoffAgentId: handoff?.agentId ?? null, candidates: blocked ? [] : candidates };
     },
     readUndeliveredLegacyCommentIds(issueId, agentId, commentIds) {
