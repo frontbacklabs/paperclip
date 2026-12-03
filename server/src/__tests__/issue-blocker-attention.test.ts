@@ -814,6 +814,65 @@ describeEmbeddedPostgres("issue blocker attention", () => {
     await expect(svc.count(companyId, { attention: "blocked" })).resolves.toBe(1);
   });
 
+  it("excludes dismissed and terminal interactions from blocked inbox attention", async () => {
+    const { companyId, agentId } = await createCompany("BID");
+    const userId = "board-user";
+    const issueFor = async (identifier: string) => insertIssue({
+      companyId,
+      identifier,
+      title: identifier,
+      status: "todo",
+      assigneeAgentId: agentId,
+    });
+    const interactionOn = async (issueId: string, input: {
+      status?: string;
+      dismissedAt?: Date | null;
+      effectiveResolverPolicySource?: "requested" | "company_cap";
+    } = {}) => {
+      const id = randomUUID();
+      await db.insert(issueThreadInteractions).values({
+        id,
+        companyId,
+        issueId,
+        kind: "ask_user_questions",
+        status: input.status ?? "pending",
+        addresseeUserId: userId,
+        createdByAgentId: agentId,
+        effectiveResolverPolicySource: input.effectiveResolverPolicySource ?? "requested",
+        payload: { version: 1, questions: [{ id: "q", prompt: "Which option?", selectionMode: "single", options: [{ id: "a", label: "A" }] }] },
+        dismissedAt: input.dismissedAt ?? null,
+      });
+      return id;
+    };
+
+    const pendingIssue = await issueFor("BID-1");
+    const dismissedIssue = await issueFor("BID-2");
+    const governedDismissedIssue = await issueFor("BID-3");
+    const expiredIssue = await issueFor("BID-4");
+    const governedDismissedReviewIssue = await insertIssue({
+      companyId,
+      identifier: "BID-5",
+      title: "BID-5",
+      status: "in_review",
+      assigneeAgentId: agentId,
+    });
+    const pendingInteraction = await interactionOn(pendingIssue);
+    await interactionOn(dismissedIssue, { dismissedAt: new Date() });
+    await interactionOn(governedDismissedIssue, { dismissedAt: new Date(), effectiveResolverPolicySource: "company_cap" });
+    await interactionOn(expiredIssue, { status: "expired" });
+    await interactionOn(governedDismissedReviewIssue, { dismissedAt: new Date(), effectiveResolverPolicySource: "company_cap" });
+
+    const rows = await svc.list(companyId, { attention: "blocked" });
+
+    expect(rows.map((row) => row.id)).toEqual([pendingIssue]);
+    expect(rows[0]?.blockedInboxAttention).toMatchObject({
+      state: "awaiting_decision",
+      reason: "pending_board_decision",
+      interactionId: pendingInteraction,
+    });
+    await expect(svc.count(companyId, { attention: "blocked" })).resolves.toBe(1);
+  });
+
   it("surfaces cancelled-blocker attention on an assigned todo source", async () => {
     const { companyId, agentId } = await createCompany("BICX");
     const sourceId = await insertIssue({
