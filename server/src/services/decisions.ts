@@ -430,6 +430,7 @@ export function decisionService(db: Db, options: DecisionServiceOptions) {
       const postCommitActivityPublications: ActivityPublication[] = [];
       const postCommitIssueActions: IssuePostCommitAction[] = [];
       const executionResult = await db.transaction(async (tx) => {
+        const txAuthz = authorizationService(tx);
         await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
         let execution = await tx.select().from(decisionEffectExecutions).where(and(eq(decisionEffectExecutions.decisionId, decision.id), eq(decisionEffectExecutions.effectIndex, effectIndex)))
           .then((rows) => rows[0] ?? null);
@@ -459,14 +460,14 @@ export function decisionService(db: Db, options: DecisionServiceOptions) {
         const originActor: AuthorizationActor = { type: "agent", agentId: decision.originAgentId, companyId: decision.companyId,
           runId: decision.originRunId, onBehalfOfUserId: originResponsibleUserId, source: "agent_jwt" };
         const originAction = effect.type === "comment_on_issue" ? "issue:comment" : "issue:mutate";
-        const originAccess = await Promise.all(referencedIssues.map((item) => authz.decide({ actor: originActor, action: originAction, resource: resource(item) })));
+        const originAccess = await Promise.all(referencedIssues.map((item) => txAuthz.decide({ actor: originActor, action: originAction, resource: resource(item) })));
         let userAccess: { allowed: boolean; reason: string };
         if (effect.type === "assign_issue" || (effect.type === "create_issue" && (effect.draft.assigneeAgentId || effect.draft.assigneeUserId))) {
           const assigneeAgentId = effect.type === "assign_issue" ? effect.assigneeAgentId : effect.draft.assigneeAgentId;
           const assigneeUserId = effect.type === "assign_issue" ? effect.assigneeUserId : effect.draft.assigneeUserId;
           const parentIssueId = effect.type === "create_issue" ? effect.draft.parentId ?? target.id : target.parentId;
           const projectId = effect.type === "create_issue" ? effect.draft.projectId ?? target.projectId : target.projectId;
-          userAccess = await authz.decide({ actor: userActor, action: "tasks:assign", resource: { ...resource(target), parentIssueId, projectId },
+          userAccess = await txAuthz.decide({ actor: userActor, action: "tasks:assign", resource: { ...resource(target), parentIssueId, projectId },
             scope: { issueId: target.id, parentIssueId, projectId, assigneeAgentId, assigneeUserId } });
         } else {
           userAccess = boardCanActDirectly(userActor, decision.companyId)

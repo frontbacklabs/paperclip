@@ -390,11 +390,11 @@ describePg("decisionService", () => {
   });
 
   it("executes a create_issue effect without re-entering the connection pool", async () => {
-    const isolatedDb = createDb(externalUrl ?? tempDb!.connectionString, { maxConnections: 2, idleTimeoutSeconds: 0, maxLifetimeSeconds: 0 });
+    const isolatedDb = createDb(externalUrl ?? tempDb!.connectionString, { maxConnections: 1, idleTimeoutSeconds: 0, maxLifetimeSeconds: 0 });
     const isolatedService = decisionService(isolatedDb, { wakeOriginAgent: async (input) => { wakes.push(input); } });
     let timer: NodeJS.Timeout | undefined;
     try {
-      const created = await isolatedService.create({
+      const created = await service().create({
         companyId,
         actor: agentActor(),
         agentId,
