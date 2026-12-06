@@ -1,4 +1,5 @@
 import type {
+  AdapterBillingType,
   AdapterExecutionContext,
   AdapterExecutionResult,
   UsageSummary,
@@ -699,18 +700,79 @@ async function consumeEvents(input: {
   }
 }
 
+type RuntimeBillingIdentity = {
+  provider: "anthropic" | "openai";
+  biller: "anthropic" | "openai";
+  billingType: AdapterBillingType;
+};
+
+const CLAUDE_SUBSCRIPTION_BILLING: RuntimeBillingIdentity = {
+  provider: "anthropic",
+  biller: "anthropic",
+  billingType: "subscription_included",
+};
+
+const HERMES_RUNTIME_BILLING_ROUTES: Readonly<Record<string, RuntimeBillingIdentity>> = {
+  "claude-subscription-directsdk-experimental": CLAUDE_SUBSCRIPTION_BILLING,
+  anthropic: { provider: "anthropic", biller: "anthropic", billingType: "api" },
+  openai: { provider: "openai", biller: "openai", billingType: "api" },
+};
+
+function resolveRuntimeBilling(value: unknown): RuntimeBillingIdentity | null {
+  const route = nonEmpty(value)?.toLowerCase();
+  if (!route) return null;
+  if (Object.hasOwn(HERMES_RUNTIME_BILLING_ROUTES, route)) {
+    return HERMES_RUNTIME_BILLING_ROUTES[route]!;
+  }
+  const routeParts = route.split(/[-_]/);
+  if (
+    route.includes("subscription") &&
+    (routeParts.includes("claude") || routeParts.includes("anthropic"))
+  ) {
+    return CLAUDE_SUBSCRIPTION_BILLING;
+  }
+  return null;
+}
+
+function firstPresent(source: Record<string, unknown>, keys: string[]): unknown {
+  for (const key of keys) {
+    if (source[key] !== undefined && source[key] !== null) return source[key];
+  }
+  return undefined;
+}
+
+function tokenCount(value: unknown): number {
+  return Math.max(0, Math.floor(asNumber(value, 0)));
+}
+
 function parseUsage(value: unknown): UsageSummary | undefined {
   const record = asRecord(value);
   if (!record) return undefined;
   const source = asRecord(record.usage) ?? record;
-  const inputTokens = asNumber(source.input_tokens ?? source.inputTokens ?? source.input, 0);
-  const outputTokens = asNumber(source.output_tokens ?? source.outputTokens ?? source.output, 0);
-  const cachedInputTokens = asNumber(source.cached_input_tokens ?? source.cachedInputTokens, 0);
-  if (inputTokens <= 0 && outputTokens <= 0 && cachedInputTokens <= 0) return undefined;
+  const rawInputTokens = tokenCount(firstPresent(source, ["input_tokens", "inputTokens", "input"]));
+  const outputTokens = tokenCount(firstPresent(source, ["output_tokens", "outputTokens", "output"]));
+  const cacheReadValue = firstPresent(source, [
+    "cache_read_tokens",
+    "cached_input_tokens",
+    "cachedInputTokens",
+    "cacheReadTokens",
+  ]);
+  const cacheWriteValue = firstPresent(source, ["cache_write_tokens", "cacheWriteTokens"]);
+  const cachedInputTokens = cacheReadValue === undefined ? undefined : tokenCount(cacheReadValue);
+  const cacheWriteTokens = cacheWriteValue === undefined ? undefined : tokenCount(cacheWriteValue);
+  // Hermes input_tokens is the total prompt count and already includes cache
+  // reads and writes. Paperclip excludes reads and keeps writes inside input.
+  const inputTokens = cachedInputTokens === undefined
+    ? rawInputTokens
+    : Math.max(0, rawInputTokens - cachedInputTokens);
+  if (inputTokens <= 0 && outputTokens <= 0 && (cachedInputTokens ?? 0) <= 0 && (cacheWriteTokens ?? 0) <= 0) {
+    return undefined;
+  }
   return {
     inputTokens,
     outputTokens,
-    ...(cachedInputTokens > 0 ? { cachedInputTokens } : {}),
+    ...(cachedInputTokens === undefined ? {} : { cachedInputTokens }),
+    ...(cacheWriteTokens === undefined ? {} : { cacheWriteTokens }),
   };
 }
 
@@ -726,9 +788,20 @@ function extractSessionId(value: unknown): string | null {
   return nonEmpty(record?.session_id) ?? nonEmpty(record?.sessionId) ?? nonEmpty(asRecord(record?.data)?.session_id);
 }
 
-function extractModel(value: unknown): string | null {
+function normalizePricingModel(value: string): string {
+  return value.replace(/\[\d+(?:\.\d+)?[km]\]$/i, "");
+}
+
+function extractModel(value: unknown): { model: string; rawModel: string } | null {
   const record = asRecord(value);
-  return nonEmpty(record?.model) ?? nonEmpty(asRecord(record?.usage)?.model);
+  const runtime = asRecord(record?.runtime);
+  const usage = asRecord(record?.usage);
+  for (const candidate of [runtime?.model, record?.model, usage?.model]) {
+    const rawModel = nonEmpty(candidate);
+    if (!rawModel || rawModel.toLowerCase() === "hermes-agent") continue;
+    return { model: normalizePricingModel(rawModel), rawModel };
+  }
+  return null;
 }
 
 function extractErrorMessage(value: unknown): string | null {
@@ -760,6 +833,10 @@ export function mapFinalResultForTest(input: {
   const mapped = terminalResultCode(input.terminal.status);
   const usage = parseUsage(payload);
   const costUsd = parseCostUsd(payload);
+  const runtime = asRecord(payload.runtime);
+  const runtimeProvider = nonEmpty(runtime?.provider);
+  const billingIdentity = resolveRuntimeBilling(runtimeProvider);
+  const modelSelection = extractModel(payload);
   const errorMessage = mapped.errorCode
     ? redactText(extractErrorMessage(payload) ?? `Hermes run ${input.terminal.status}`)
     : null;
@@ -767,11 +844,12 @@ export function mapFinalResultForTest(input: {
     exitCode: mapped.exitCode,
     signal: mapped.signal,
     timedOut: false,
-    provider: "hermes_gateway",
-    model: extractModel(payload),
+    provider: billingIdentity?.provider ?? "hermes_gateway",
+    model: modelSelection?.model ?? null,
+    ...(billingIdentity ? { biller: billingIdentity.biller, billingType: billingIdentity.billingType } : {}),
     ...(mapped.errorCode ? { errorCode: mapped.errorCode } : {}),
     ...(errorMessage ? { errorMessage } : {}),
-    ...(usage ? { usage } : {}),
+    ...(usage ? { usage, usageBasis: "per_run" as const } : {}),
     ...(costUsd !== null ? { costUsd } : {}),
     ...(output ? { summary: output.slice(0, 2_000) } : {}),
     sessionId: sessionDisplayId,
@@ -789,6 +867,8 @@ export function mapFinalResultForTest(input: {
       output: output ?? "",
       usage: usage ?? null,
       cost_usd: costUsd,
+      ...(modelSelection ? { model_raw: modelSelection.rawModel } : {}),
+      ...(runtimeProvider ? { runtime_provider: runtimeProvider } : {}),
     },
   };
 }
