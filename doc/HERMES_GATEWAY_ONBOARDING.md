@@ -145,6 +145,29 @@ After Hermes submits the join request:
 Once the key is claimed, create an issue assigned to the new Hermes gateway
 agent and wake it through the normal Paperclip heartbeat path.
 
+## Run Usage Accounting Mapping
+
+The gateway adapter reads the terminal run payload's `usage` and `runtime`
+objects for cost accounting:
+
+- `usage.input_tokens` is Hermes' total prompt-token count. It already includes
+  cache reads and cache writes, so Paperclip subtracts cache reads:
+  `usage.inputTokens = max(0, input_tokens - cache_read_tokens)`. The result
+  contains fresh input plus cache-write tokens.
+- `usage.cache_read_tokens` (or the legacy `cached_input_tokens` /
+  `cachedInputTokens` aliases) becomes `usage.cachedInputTokens`.
+- `usage.cache_write_tokens` becomes `usage.cacheWriteTokens`.
+- `usage.output_tokens` becomes `usage.outputTokens`.
+- `runtime.model` becomes the pricing model after removing a trailing
+  context-window suffix such as `[1m]`; the exact string is retained in
+  `resultJson.model_raw`. The placeholder `hermes-agent` is ignored.
+- `runtime.provider` drives billing identity: Claude subscription routes such
+  as `claude-subscription-directsdk-experimental` are recorded as Anthropic
+  `subscription_included` usage; direct `anthropic` and `openai` routes are
+  recorded as `api` usage. Unrecognized routes keep the transport provider
+  `hermes_gateway` and unknown billing.
+- `cost_usd` is still passed through when Hermes reports it.
+
 ## Local Fresh-State Smoke
 
 For a fresh Docker-backed Hermes gateway and end-to-end Paperclip join/run
