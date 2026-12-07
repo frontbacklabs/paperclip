@@ -980,6 +980,39 @@ function sessionUsageUrl(baseUrl: URL, sessionId: string): string {
   return `${base}${apiPrefix}/sessions/${encodeURIComponent(sessionId)}`;
 }
 
+type TerminalSessionIdResolution =
+  | { sessionId: string; failure: null }
+  | { sessionId: null; failure: string };
+
+async function resolveTerminalSessionId(input: {
+  baseUrl: URL;
+  headers: Record<string, string>;
+  runId: string;
+  redactText: TextRedactor;
+}): Promise<TerminalSessionIdResolution> {
+  try {
+    const status = await fetchJson(apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.runId)}`), {
+      method: "GET",
+      headers: input.headers,
+      signal: AbortSignal.timeout(SESSION_USAGE_FETCH_TIMEOUT_MS),
+    });
+    const normalized = extractStatus(status);
+    if (!normalized || !TERMINAL_STATUSES.has(normalized)) {
+      return {
+        sessionId: null,
+        failure: `run status was ${normalized ?? "missing"} instead of terminal`,
+      };
+    }
+    const sessionId = extractSessionId(status);
+    if (!sessionId) {
+      return { sessionId: null, failure: "terminal run status did not include a session id" };
+    }
+    return { sessionId, failure: null };
+  } catch (err) {
+    return { sessionId: null, failure: redactErrorMessage(err, input.redactText) };
+  }
+}
+
 async function fetchSessionUsage(input: {
   ctx: AdapterExecutionContext;
   baseUrl: URL;
@@ -1255,13 +1288,31 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
 
   let sessionUsage: SessionUsageEnrichment | null = null;
   const terminalPayload = outcome.payload ?? {};
-  const payloadSessionId = extractSessionId(terminalPayload);
-  if (payloadSessionId && (!terminalRuntimeIsComplete(terminalPayload) || !terminalUsageHasCacheSplit(terminalPayload))) {
+  const sessionUsageWanted = !terminalRuntimeIsComplete(terminalPayload) || !terminalUsageHasCacheSplit(terminalPayload);
+  let sessionUsageSessionId = extractSessionId(terminalPayload);
+  if (sessionUsageWanted && !sessionUsageSessionId) {
+    const resolved = await resolveTerminalSessionId({
+      baseUrl,
+      headers: runHeaders,
+      runId,
+      redactText,
+    });
+    if (resolved.sessionId !== null) {
+      sessionUsageSessionId = resolved.sessionId;
+    } else {
+      const failure = redactText(resolved.failure);
+      await ctx.onLog(
+        "stderr",
+        `[hermes-gateway] terminal session id could not be resolved; session usage skipped: ${failure}\n`,
+      );
+    }
+  }
+  if (sessionUsageSessionId && sessionUsageWanted) {
     sessionUsage = await fetchSessionUsage({
       ctx,
       baseUrl,
       headers: runHeaders,
-      sessionId: payloadSessionId,
+      sessionId: sessionUsageSessionId,
       previousSnapshot: normalizeHermesSessionUsageSnapshot(ctx.runtime.sessionParams?.sessionUsageSnapshot),
       runTokenTotals: terminalRunTokenTotals(terminalPayload),
       runtimeProviderFallback: nonEmpty(ctx.config.runtimeProvider),
