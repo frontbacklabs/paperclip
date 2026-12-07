@@ -179,7 +179,12 @@ as this run's cache split:
 
 - input and output token totals always remain the terminal run payload's per-run
   values; cumulative session input/output/reasoning counters are used only to
-  detect broken continuity, never copied into run usage
+  validate continuity, never copied into run usage
+- Hermes cumulative input tokens exclude cache tokens while terminal run input
+  tokens are the whole prompt count. A follow-up delta is accepted only when
+  input+cache-read+cache-write and output deltas exactly match that run's
+  terminal totals; a mismatch means a shared session advanced through other
+  work or the counters are stale, so the split is unknown
 - the first observed run for a session has no baseline, so its cache split is
   unknown while the snapshot is stored
 - if Hermes compression rotates the session id, or any cumulative counter moves

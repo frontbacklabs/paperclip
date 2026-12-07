@@ -147,11 +147,15 @@ with `POST /v1/runs/{run_id}/stop`.
 
 When a terminal run omits runtime identity or the cache-token split, the adapter
 reads `GET /api/sessions/{session_id}` with the same gateway credentials. Hermes
-session token counters are cumulative, so only deltas from the prior adapter
-session snapshot become per-run cache usage; first runs, rotated sessions,
-negative deltas, and fetch failures leave that split unknown. `runtimeProvider`
-is optional and only supplies billing identity when the terminal run omits
-`runtime.provider`; the terminal runtime value wins when present.
+session token counters are cumulative, so only continuity-validated deltas from
+the prior adapter session snapshot become per-run cache usage. A delta is valid
+only for the same session id when its reconstructed prompt tokens
+(input+cache-read+cache-write) and output tokens exactly match the terminal
+run's per-run totals; first runs, rotated sessions, negative deltas,
+intervening work in a shared session, stale counters, and fetch failures leave
+that split unknown. `runtimeProvider` is optional and only supplies billing
+identity when the terminal run omits `runtime.provider`; the terminal runtime
+value wins when present.
 
 ### Compatibility with the old gateway package
 

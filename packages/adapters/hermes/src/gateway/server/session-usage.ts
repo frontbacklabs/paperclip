@@ -17,6 +17,11 @@ export type HermesSessionCacheDelta = {
   cacheWriteTokens: number;
 };
 
+export type HermesSessionRunTokenTotals = {
+  inputTokens: number;
+  outputTokens: number;
+};
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   return value as Record<string, unknown>;
@@ -116,8 +121,9 @@ export function parseHermesSessionStats(value: unknown, sessionId: string): Herm
 export function cacheDeltaForSession(
   previous: HermesSessionUsageSnapshot | null,
   current: HermesSessionUsageSnapshot | null,
+  expectedRunUsage: HermesSessionRunTokenTotals | null,
 ): HermesSessionCacheDelta | null {
-  if (!previous || !current || previous.sessionId !== current.sessionId) return null;
+  if (!previous || !current || previous.sessionId !== current.sessionId || !expectedRunUsage) return null;
   const deltas = {
     inputTokens: current.inputTokens - previous.inputTokens,
     outputTokens: current.outputTokens - previous.outputTokens,
@@ -126,6 +132,13 @@ export function cacheDeltaForSession(
     reasoningTokens: current.reasoningTokens - previous.reasoningTokens,
   };
   if (Object.values(deltas).some((delta) => delta < 0)) return null;
+  // Hermes stores input_tokens without cache tokens, while the terminal
+  // run's input_tokens is the whole prompt count. A mismatch means another
+  // consumer advanced a shared session between the two snapshots.
+  const promptDelta = deltas.inputTokens + deltas.cacheReadTokens + deltas.cacheWriteTokens;
+  if (promptDelta !== expectedRunUsage.inputTokens || deltas.outputTokens !== expectedRunUsage.outputTokens) {
+    return null;
+  }
   return {
     cachedInputTokens: deltas.cacheReadTokens,
     cacheWriteTokens: deltas.cacheWriteTokens,
