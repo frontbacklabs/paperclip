@@ -1274,6 +1274,24 @@ describe("mapFinalResultForTest", () => {
     expect(subscription.billingType).toBe("subscription_included");
   });
 
+  it.each(["anthropic-subscriptionless-route", "claude-subscriptionless-route"])(
+    "keeps non-subscription route %s unclassified",
+    (runtimeProvider) => {
+      const result = completedResult({
+        status: "completed",
+        output: "done",
+        cost_usd: 0.25,
+        usage: { input_tokens: 10, output_tokens: 1 },
+        runtime: { provider: runtimeProvider, model: "claude-opus-5-5" },
+      });
+
+      expect(result.provider).toBe("hermes_gateway");
+      expect(result.biller).toBeUndefined();
+      expect(result.billingType).toBeUndefined();
+      expect(result.costUsd).toBe(0.25);
+    },
+  );
+
   it("maps failed statuses into adapter errors", () => {
     const result = mapFinalResultForTest({
       terminal: {
