@@ -358,3 +358,23 @@ delete the rule instead of carrying a parallel fork divergence.
    (fork PR #9). Taking upstream's version reintroduces the permanent 422.
    Candidate for upstreaming; if upstream ships an equivalent reset of grant
    refresh state on reconsent, take upstream's version and drop this rule.
+7. **Hermes gateway session usage fallback uses cumulative-counter deltas.**
+   `packages/adapters/hermes/src/gateway/server/execute.ts` must best-effort
+   read `GET /api/sessions/{session_id}` after terminal runs whose payload lacks
+   complete runtime identity or cache tokens, and
+   `packages/adapters/hermes/src/gateway/server/session-usage.ts` must treat
+   Hermes session input/output/cache/reasoning counters as cumulative. Only a
+   nonnegative same-session delta may populate per-run `cachedInputTokens` and
+   `cacheWriteTokens`; the first snapshot, rotated session ids, negative deltas,
+   malformed responses, and fetch failures leave the split unknown while
+   preserving successful run results. The adapter `sessionCodec` in
+   `packages/adapters/hermes/src/gateway/server/index.ts` must persist the
+   normalized `sessionUsageSnapshot`; silently dropping it makes every later
+   run first-run-unknown. `runtimeProvider` is a fork-only optional config
+   field whose value feeds `resolveRuntimeBilling` only as fallback, while
+   terminal `runtime.provider` and `runtime.model` win when present. Taking
+   upstream's adapter shape drops model/billing/cache pricing for Hermes
+   authority-run sessions; copying cumulative counters directly would multiply
+   cost across every run in an issue-scoped Hermes session. Regression coverage:
+   `packages/adapters/hermes/src/gateway/server/execute.test.ts` session usage
+   fallback tests. Candidate for upstreaming.
