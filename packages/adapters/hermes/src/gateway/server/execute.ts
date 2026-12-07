@@ -28,6 +28,12 @@ import {
   isRemotePlainHttp,
   remotePlainHttpDeniedMessage,
 } from "./transport-security.js";
+import {
+  cacheDeltaForSession,
+  normalizeHermesSessionUsageSnapshot,
+  parseHermesSessionStats,
+  type HermesSessionUsageSnapshot,
+} from "./session-usage.js";
 
 type SessionKeyStrategy = "issue" | "agent" | "run" | "none";
 
@@ -158,6 +164,7 @@ const FAILURE_STATUSES = new Set(["failed", "error"]);
 const CANCELLED_STATUSES = new Set(["cancelled", "canceled", "stopped", "interrupted"]);
 const DEFAULT_HERMES_DASHBOARD_PORT = "9119";
 const HERMES_DASHBOARD_API_PATHS = new Set(["", "/", "/chat"]);
+const SESSION_USAGE_FETCH_TIMEOUT_MS = 2_000;
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
@@ -706,6 +713,13 @@ type RuntimeBillingIdentity = {
   billingType: AdapterBillingType;
 };
 
+type SessionUsageEnrichment = {
+  model: string | null;
+  cache: { cachedInputTokens: number; cacheWriteTokens: number } | null;
+  snapshot: HermesSessionUsageSnapshot | null;
+  runtimeProvider: string | null;
+};
+
 const CLAUDE_SUBSCRIPTION_BILLING: RuntimeBillingIdentity = {
   provider: "anthropic",
   biller: "anthropic",
@@ -745,7 +759,10 @@ function tokenCount(value: unknown): number {
   return Math.max(0, Math.floor(asNumber(value, 0)));
 }
 
-function parseUsage(value: unknown): UsageSummary | undefined {
+function parseUsage(
+  value: unknown,
+  cacheFallback?: { cachedInputTokens: number; cacheWriteTokens: number } | null,
+): UsageSummary | undefined {
   const record = asRecord(value);
   if (!record) return undefined;
   const source = asRecord(record.usage) ?? record;
@@ -758,8 +775,12 @@ function parseUsage(value: unknown): UsageSummary | undefined {
     "cacheReadTokens",
   ]);
   const cacheWriteValue = firstPresent(source, ["cache_write_tokens", "cacheWriteTokens"]);
-  const cachedInputTokens = cacheReadValue === undefined ? undefined : tokenCount(cacheReadValue);
-  const cacheWriteTokens = cacheWriteValue === undefined ? undefined : tokenCount(cacheWriteValue);
+  const cachedInputTokens = cacheReadValue === undefined
+    ? cacheFallback?.cachedInputTokens
+    : tokenCount(cacheReadValue);
+  const cacheWriteTokens = cacheWriteValue === undefined
+    ? cacheFallback?.cacheWriteTokens
+    : tokenCount(cacheWriteValue);
   // Hermes input_tokens is the total prompt count and already includes cache
   // reads and writes. Paperclip excludes reads and keeps writes inside input.
   const inputTokens = cachedInputTokens === undefined
@@ -822,6 +843,7 @@ export function mapFinalResultForTest(input: {
   sessionKey: string | null;
   strategy: SessionKeyStrategy;
   redactText?: TextRedactor;
+  sessionUsage?: SessionUsageEnrichment | null;
 }): AdapterExecutionResult {
   const redactText = input.redactText ?? sanitizeSensitiveText;
   const payload = input.terminal.payload ?? {};
@@ -831,12 +853,17 @@ export function mapFinalResultForTest(input: {
   const sessionId = extractSessionId(payload) ?? input.sessionKey;
   const sessionDisplayId = sessionId ? redactText(sessionId) : null;
   const mapped = terminalResultCode(input.terminal.status);
-  const usage = parseUsage(payload);
+  const usage = parseUsage(payload, input.sessionUsage?.cache);
   const costUsd = parseCostUsd(payload);
   const runtime = asRecord(payload.runtime);
-  const runtimeProvider = nonEmpty(runtime?.provider);
+  const runtimeProvider = nonEmpty(runtime?.provider) ?? input.sessionUsage?.runtimeProvider ?? null;
   const billingIdentity = resolveRuntimeBilling(runtimeProvider);
-  const modelSelection = extractModel(payload);
+  const sessionModel = nonEmpty(input.sessionUsage?.model);
+  const modelSelection = extractModel(payload) ?? (
+    sessionModel && sessionModel.toLowerCase() !== "hermes-agent"
+      ? { model: normalizePricingModel(sessionModel), rawModel: sessionModel }
+      : null
+  );
   const errorMessage = mapped.errorCode
     ? redactText(extractErrorMessage(payload) ?? `Hermes run ${input.terminal.status}`)
     : null;
@@ -856,6 +883,7 @@ export function mapFinalResultForTest(input: {
     sessionParams: {
       hermesRunId: input.terminal.runId,
       ...(sessionId && sessionDisplayId === sessionId ? { hermesSessionId: sessionId } : {}),
+      ...(input.sessionUsage?.snapshot ? { sessionUsageSnapshot: input.sessionUsage.snapshot } : {}),
       strategy: input.strategy,
     },
     sessionDisplayId,
@@ -915,6 +943,68 @@ async function fetchFinalStatus(input: {
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
   return null;
+}
+
+function terminalRuntimeIsComplete(payload: unknown): boolean {
+  const runtime = asRecord(asRecord(payload)?.runtime);
+  return Boolean(nonEmpty(runtime?.provider) && nonEmpty(runtime?.model));
+}
+
+function terminalUsageHasCacheSplit(payload: unknown): boolean {
+  const record = asRecord(payload);
+  if (!record) return false;
+  const source = asRecord(record.usage) ?? record;
+  return firstPresent(source, [
+    "cache_read_tokens",
+    "cached_input_tokens",
+    "cachedInputTokens",
+    "cacheReadTokens",
+  ]) !== undefined && firstPresent(source, ["cache_write_tokens", "cacheWriteTokens"]) !== undefined;
+}
+
+function sessionUsageUrl(baseUrl: URL, sessionId: string): string {
+  const base = baseUrl.toString().replace(/\/+$/, "");
+  const normalizedPath = baseUrl.pathname.replace(/\/+$/, "");
+  const apiPrefix = normalizedPath.endsWith("/api") ? "" : "/api";
+  return `${base}${apiPrefix}/sessions/${encodeURIComponent(sessionId)}`;
+}
+
+async function fetchSessionUsage(input: {
+  ctx: AdapterExecutionContext;
+  baseUrl: URL;
+  headers: Record<string, string>;
+  sessionId: string;
+  previousSnapshot: HermesSessionUsageSnapshot | null;
+  runtimeProviderFallback: string | null;
+  redactText: TextRedactor;
+}): Promise<SessionUsageEnrichment | null> {
+  try {
+    const body = await fetchJson(sessionUsageUrl(input.baseUrl, input.sessionId), {
+      method: "GET",
+      headers: input.headers,
+      signal: AbortSignal.timeout(SESSION_USAGE_FETCH_TIMEOUT_MS),
+    });
+    const stats = parseHermesSessionStats(body, input.sessionId);
+    if (!stats.model && !stats.snapshot) {
+      await input.ctx.onLog(
+        "stderr",
+        "[hermes-gateway] session usage fetch failed: response did not include a usable model or cumulative token counters; continuing without session usage enrichment\n",
+      );
+      return null;
+    }
+    return {
+      model: stats.model,
+      cache: cacheDeltaForSession(input.previousSnapshot, stats.snapshot),
+      snapshot: stats.snapshot,
+      runtimeProvider: input.runtimeProviderFallback,
+    };
+  } catch (err) {
+    await input.ctx.onLog(
+      "stderr",
+      `[hermes-gateway] session usage fetch failed: ${redactErrorMessage(err, input.redactText)}; continuing without session usage enrichment\n`,
+    );
+    return null;
+  }
 }
 
 function redactErrorMessage(err: unknown, redactText: TextRedactor = sanitizeSensitiveText): string {
@@ -1151,11 +1241,27 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     };
   }
 
+  let sessionUsage: SessionUsageEnrichment | null = null;
+  const terminalPayload = outcome.payload ?? {};
+  const payloadSessionId = extractSessionId(terminalPayload);
+  if (payloadSessionId && (!terminalRuntimeIsComplete(terminalPayload) || !terminalUsageHasCacheSplit(terminalPayload))) {
+    sessionUsage = await fetchSessionUsage({
+      ctx,
+      baseUrl,
+      headers: runHeaders,
+      sessionId: payloadSessionId,
+      previousSnapshot: normalizeHermesSessionUsageSnapshot(ctx.runtime.sessionParams?.sessionUsageSnapshot),
+      runtimeProviderFallback: nonEmpty(ctx.config.runtimeProvider),
+      redactText,
+    });
+  }
+
   return mapFinalResultForTest({
     terminal: outcome,
     outputChunks: state.outputChunks,
     sessionKey,
     strategy,
     redactText,
+    sessionUsage,
   });
 }
