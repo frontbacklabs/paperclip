@@ -934,8 +934,8 @@ describe("execute", () => {
     const sessionResponses = [
       cumulativeSessionStats(),
       cumulativeSessionStats({
-        input_tokens: 1_800,
-        output_tokens: 150,
+        input_tokens: 1_610,
+        output_tokens: 130,
         cache_read_tokens: 650,
         cache_write_tokens: 90,
         reasoning_tokens: 20,
@@ -1001,11 +1001,68 @@ describe("execute", () => {
     expect(second.usageBasis).toBe("per_run");
     expect(second.sessionParams?.sessionUsageSnapshot).toMatchObject({
       sessionId: "hermes-session-1",
-      inputTokens: 1_800,
-      outputTokens: 150,
+      inputTokens: 1_610,
+      outputTokens: 130,
       cacheReadTokens: 650,
       cacheWriteTokens: 90,
       reasoningTokens: 20,
+    });
+  });
+
+  it("keeps the cache split unknown when a shared session includes intervening work", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        return new Response(JSON.stringify({ run_id: "run-hermes-1", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) {
+        return new Response(terminalEventStream({
+          status: "completed",
+          output: "done",
+          session_id: "hermes-session-1",
+          usage: { input_tokens: 800, output_tokens: 30 },
+        }), { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
+      if (url.includes("/api/sessions/")) {
+        return new Response(JSON.stringify(cumulativeSessionStats({
+          input_tokens: 1_760,
+          output_tokens: 140,
+          cache_read_tokens: 690,
+          cache_write_tokens: 100,
+          reasoning_tokens: 20,
+        })), { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: "completed" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const ctx = makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      runtimeProvider: "claude-subscription-directsdk-experimental",
+      sessionKeyStrategy: "agent",
+      timeoutSec: 5,
+    });
+    ctx.runtime.sessionParams = {
+      sessionUsageSnapshot: {
+        sessionId: "hermes-session-1",
+        inputTokens: 1_000,
+        outputTokens: 100,
+        cacheReadTokens: 500,
+        cacheWriteTokens: 50,
+        reasoningTokens: 10,
+      },
+    };
+
+    const result = await execute(ctx);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.usage).toEqual({ inputTokens: 800, outputTokens: 30 });
+    expect(result.sessionParams?.sessionUsageSnapshot).toMatchObject({
+      sessionId: "hermes-session-1",
+      inputTokens: 1_760,
+      outputTokens: 140,
+      cacheReadTokens: 690,
+      cacheWriteTokens: 100,
     });
   });
 
