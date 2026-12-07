@@ -792,7 +792,8 @@ describe("execute", () => {
     expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith("/stop"))).toBe(true);
   });
 
-  it("does not fetch session stats when terminal runtime and cache tokens are complete", async () => {
+  it("does not fetch run status or session stats when terminal runtime and cache tokens are complete", async () => {
+    let runStatusGets = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.endsWith("/v1/runs")) {
@@ -802,7 +803,6 @@ describe("execute", () => {
         return new Response(terminalEventStream({
           status: "completed",
           output: "done",
-          session_id: "hermes-session-1",
           usage: {
             input_tokens: 1_000,
             output_tokens: 100,
@@ -815,6 +815,9 @@ describe("execute", () => {
           },
         }), { status: 200, headers: { "content-type": "text/event-stream" } });
       }
+      if (url.endsWith("/v1/runs/run-hermes-1")) {
+        runStatusGets += 1;
+      }
       return new Response(JSON.stringify({ status: "completed" }), { status: 200 });
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -824,6 +827,7 @@ describe("execute", () => {
       apiKey: "secret-key",
       runtimeProvider: "claude-subscription-directsdk-experimental",
       timeoutSec: 5,
+      pollIntervalMs: 10_000,
     }));
 
     expect(result.exitCode).toBe(0);
@@ -835,6 +839,7 @@ describe("execute", () => {
       cachedInputTokens: 700,
       cacheWriteTokens: 80,
     });
+    expect(runStatusGets).toBe(0);
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/api/sessions/"))).toBe(false);
   });
 
@@ -929,6 +934,172 @@ describe("execute", () => {
       reasoningTokens: 10,
     });
   });
+
+  it("resolves the session id from run status when the SSE terminal omits it", async () => {
+    let runStatusGets = 0;
+    let sessionStatsGets = 0;
+    let runStatusSignal: AbortSignal | null | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        return new Response(JSON.stringify({ run_id: "run-hermes-1", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) {
+        return new Response(terminalEventStream({
+          status: "completed",
+          output: "done",
+          usage: { input_tokens: 600, output_tokens: 20 },
+          runtime: { provider: "", model: "", route_source: "global" },
+        }), { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
+      if (url.endsWith("/v1/runs/run-hermes-1")) {
+        runStatusGets += 1;
+        runStatusSignal = init?.signal;
+        return new Response(JSON.stringify({
+          status: "completed",
+          session_id: "hermes-session-1",
+        }), { status: 200 });
+      }
+      if (url === "http://127.0.0.1:8642/api/sessions/hermes-session-1") {
+        sessionStatsGets += 1;
+        return new Response(JSON.stringify(cumulativeSessionStats()), { status: 200 });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await execute(makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      runtimeProvider: "claude-subscription-directsdk-experimental",
+      timeoutSec: 5,
+      pollIntervalMs: 10_000,
+    }));
+
+    expect(result.exitCode).toBe(0);
+    expect(runStatusGets).toBe(1);
+    expect(runStatusSignal).toBeInstanceOf(AbortSignal);
+    expect(sessionStatsGets).toBe(1);
+    expect(result.provider).toBe("anthropic");
+    expect(result.biller).toBe("anthropic");
+    expect(result.billingType).toBe("subscription_included");
+    expect(result.model).toBe("claude-opus-5-5");
+    expect(result.resultJson).toMatchObject({
+      model_raw: "claude-opus-5-5[1m]",
+      runtime_provider: "claude-subscription-directsdk-experimental",
+    });
+  });
+
+  it("uses a polled terminal session id without another run-status lookup", async () => {
+    let runStatusGets = 0;
+    let sessionStatsGets = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        return new Response(JSON.stringify({ run_id: "run-hermes-1", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) {
+        return new Response("no stream", { status: 503 });
+      }
+      if (url.endsWith("/v1/runs/run-hermes-1")) {
+        runStatusGets += 1;
+        return new Response(JSON.stringify({
+          status: "completed",
+          output: "polled done",
+          session_id: "hermes-session-1",
+          usage: { input_tokens: 600, output_tokens: 20 },
+        }), { status: 200 });
+      }
+      if (url === "http://127.0.0.1:8642/api/sessions/hermes-session-1") {
+        sessionStatsGets += 1;
+        return new Response(JSON.stringify(cumulativeSessionStats()), { status: 200 });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await execute(makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      runtimeProvider: "claude-subscription-directsdk-experimental",
+      timeoutSec: 5,
+      pollIntervalMs: 250,
+    }));
+
+    expect(result.exitCode).toBe(0);
+    expect(result.summary).toBe("polled done");
+    expect(runStatusGets).toBe(1);
+    expect(sessionStatsGets).toBe(1);
+    expect(result.billingType).toBe("subscription_included");
+    expect(result.model).toBe("claude-opus-5-5");
+  });
+
+  const terminalSessionIdResolutionFailures: Array<[string, () => Promise<Response>]> = [
+    ["the run status fetch fails", async () => {
+      throw new Error("connect failed with secret-key");
+    }],
+    ["the run status is not terminal", async () => new Response(
+      JSON.stringify({ status: "running" }),
+      { status: 200 },
+    )],
+    ["the terminal run status omits the session id", async () => new Response(
+      JSON.stringify({ status: "completed" }),
+      { status: 200 },
+    )],
+  ];
+
+  it.each(terminalSessionIdResolutionFailures)(
+    "logs once and keeps the run unenriched when terminal session id resolution fails because %s",
+    async (_failureKind, failResolution) => {
+      let sessionStatsGets = 0;
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/v1/runs")) {
+          return new Response(JSON.stringify({ run_id: "run-hermes-1", status: "started" }), { status: 200 });
+        }
+        if (url.endsWith("/events")) {
+          return new Response(terminalEventStream({
+            status: "completed",
+            output: "done",
+            usage: { input_tokens: 600, output_tokens: 20 },
+          }), { status: 200, headers: { "content-type": "text/event-stream" } });
+        }
+        if (url.endsWith("/v1/runs/run-hermes-1")) {
+          return failResolution();
+        }
+        if (url.includes("/api/sessions/")) {
+          sessionStatsGets += 1;
+          return new Response(JSON.stringify(cumulativeSessionStats()), { status: 200 });
+        }
+        throw new Error(`unexpected fetch ${url}`);
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      const ctx = makeCtx({
+        apiBaseUrl: "http://127.0.0.1:8642",
+        apiKey: "secret-key",
+        runtimeProvider: "claude-subscription-directsdk-experimental",
+        timeoutSec: 5,
+        pollIntervalMs: 10_000,
+      });
+
+      const result = await execute(ctx);
+
+      const stderrLines = (ctx.onLog as ReturnType<typeof vi.fn>).mock.calls
+        .filter(([stream]) => stream === "stderr")
+        .map(([, chunk]) => String(chunk));
+      expect(result.exitCode).toBe(0);
+      expect(result.errorCode).toBeUndefined();
+      expect(result.model).toBeNull();
+      expect(result.billingType).toBeUndefined();
+      expect(sessionStatsGets).toBe(0);
+      expect(stderrLines).toHaveLength(1);
+      expect(stderrLines[0]).toContain("[hermes-gateway]");
+      expect(stderrLines[0]).toContain("session id");
+      expect(stderrLines[0]).toContain("could not be resolved");
+      expect(stderrLines[0]).toContain("session usage");
+      expect(stderrLines[0]).not.toContain("secret-key");
+    },
+  );
 
   it("keeps the first cache split unknown, stores a snapshot, then reports the follow-up delta", async () => {
     const sessionResponses = [
