@@ -370,14 +370,23 @@ delete the rule instead of carrying a parallel fork divergence.
    `cacheWriteTokens`; the first snapshot, rotated session ids, negative deltas,
    intervening shared-session work, stale counters, malformed responses, and
    fetch failures leave the split unknown while preserving successful run
-   results. The adapter `sessionCodec` in
+   results. When that terminal payload lacks `session_id` but still needs this
+   fallback, `execute.ts` must make one bounded `GET /v1/runs/{run_id}` with an
+   abort timeout and use only the returned run-status record's `session_id` for
+   the session-stats fetch. Hermes builds SSE `run.completed` from the terminal
+   output/usage/runtime fields only, while the pollable run-status record
+   receives `session_id` at queue time, so SSE-ended runs otherwise skip the
+   fallback silently. Resolution failure must preserve the terminal result and
+   emit exactly one redacted stderr line. The adapter `sessionCodec` in
    `packages/adapters/hermes/src/gateway/server/index.ts` must persist the
    normalized `sessionUsageSnapshot`; silently dropping it makes every later
    run first-run-unknown. `runtimeProvider` is a fork-only optional config
    field whose value feeds `resolveRuntimeBilling` only as fallback, while
    terminal `runtime.provider` and `runtime.model` win when present. Taking
    upstream's adapter shape drops model/billing/cache pricing for Hermes
-   authority-run sessions; copying cumulative counters directly would multiply
-   cost across every run in an issue-scoped Hermes session. Regression coverage:
-   `packages/adapters/hermes/src/gateway/server/execute.test.ts` session usage
-   fallback tests. Candidate for upstreaming.
+   authority-run sessions, leaves SSE-ended runs unknown when their terminal
+   event omits `session_id`, and copying cumulative counters directly would
+   multiply cost across every run in an issue-scoped Hermes session. Regression
+   coverage: `packages/adapters/hermes/src/gateway/server/execute.test.ts`
+   session usage fallback tests, including "resolves the session id from run
+   status when the SSE terminal omits it". Candidate for upstreaming.
