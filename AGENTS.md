@@ -364,10 +364,13 @@ delete the rule instead of carrying a parallel fork divergence.
    complete runtime identity or cache tokens, and
    `packages/adapters/hermes/src/gateway/server/session-usage.ts` must treat
    Hermes session input/output/cache/reasoning counters as cumulative. Only a
-   nonnegative same-session delta may populate per-run `cachedInputTokens` and
+   nonnegative same-session delta whose reconstructed prompt tokens
+   (input+cache-read+cache-write) and output tokens exactly match the terminal
+   run's per-run totals may populate per-run `cachedInputTokens` and
    `cacheWriteTokens`; the first snapshot, rotated session ids, negative deltas,
-   malformed responses, and fetch failures leave the split unknown while
-   preserving successful run results. The adapter `sessionCodec` in
+   intervening shared-session work, stale counters, malformed responses, and
+   fetch failures leave the split unknown while preserving successful run
+   results. The adapter `sessionCodec` in
    `packages/adapters/hermes/src/gateway/server/index.ts` must persist the
    normalized `sessionUsageSnapshot`; silently dropping it makes every later
    run first-run-unknown. `runtimeProvider` is a fork-only optional config

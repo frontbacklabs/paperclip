@@ -50,7 +50,7 @@ Runtime mapping:
 - Sends Idempotency-Key equal to the Paperclip run id for correlation only; Hermes v0.16.0 did not dedupe duplicate creates.
 - Streams GET /v1/runs/{run_id}/events and polls GET /v1/runs/{run_id} as fallback.
 - Calls POST /v1/runs/{run_id}/stop on timeout.
-- When terminal run usage omits the cache-token split or runtime identity, reads GET /api/sessions/{session_id}. Hermes session token counters are cumulative, so Paperclip records cache tokens only as deltas against the prior snapshot stored in adapter session params; first runs, rotated sessions, negative deltas, and fetch failures leave the split unknown rather than copying cumulative counters.
+- When terminal run usage omits the cache-token split or runtime identity, reads GET /api/sessions/{session_id}. Hermes session token counters are cumulative, so Paperclip records cache tokens only when the same-session delta exactly accounts for the terminal run's prompt and output totals; first runs, rotated sessions, negative deltas, intervening shared-session work, stale counters, and fetch failures leave the split unknown rather than copying cumulative counters.
 
 Security guidance:
 - Prefer HTTPS or a private overlay network for non-loopback hosts.
