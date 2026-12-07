@@ -41,6 +41,12 @@ export function getConfigSchema(): AdapterConfigSchema {
         hint: "Controls X-Hermes-Session-Key. Issue scoped prevents cross-task memory bleed by default.",
       },
       {
+        key: "runtimeProvider",
+        label: "Runtime provider",
+        type: "text",
+        hint: "Optional Hermes model route/provider used only as a billing fallback when terminal runs omit runtime.provider, for example claude-subscription-directsdk-experimental.",
+      },
+      {
         key: "timeoutSec",
         label: "Timeout seconds",
         type: "number",

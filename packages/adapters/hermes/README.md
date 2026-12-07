@@ -128,6 +128,7 @@ Then create an agent with adapter type `hermes_gateway`:
     "apiKey": "<same-value-as-API_SERVER_KEY>",
     "paperclipApiUrl": "http://127.0.0.1:3100",
     "sessionKeyStrategy": "issue",
+    "runtimeProvider": "claude-subscription-directsdk-experimental",
     "timeoutSec": 600
   }
 }
@@ -143,6 +144,14 @@ runs with `/api/v1/runs` after mapping them to the API base.
 This mode does not start Hermes. It creates runs with `POST /v1/runs`, streams
 Hermes events with SSE, polls run status as a fallback, and stops timed-out runs
 with `POST /v1/runs/{run_id}/stop`.
+
+When a terminal run omits runtime identity or the cache-token split, the adapter
+reads `GET /api/sessions/{session_id}` with the same gateway credentials. Hermes
+session token counters are cumulative, so only deltas from the prior adapter
+session snapshot become per-run cache usage; first runs, rotated sessions,
+negative deltas, and fetch failures leave that split unknown. `runtimeProvider`
+is optional and only supplies billing identity when the terminal run omits
+`runtime.provider`; the terminal runtime value wins when present.
 
 ### Compatibility with the old gateway package
 
