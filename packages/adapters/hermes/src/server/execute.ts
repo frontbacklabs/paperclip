@@ -47,6 +47,7 @@ import {
   DEFAULT_MODEL,
   VALID_PROVIDERS,
 } from "../shared/constants.js";
+import { sliceHermesRunSummary } from "../shared/run-summary.js";
 
 import {
   detectModel,
@@ -627,7 +628,7 @@ export async function execute(
 
   // Summary from agent response
   if (parsed.response) {
-    executionResult.summary = parsed.response.slice(0, 2000);
+    executionResult.summary = sliceHermesRunSummary(parsed.response);
   }
 
   // Set resultJson so Paperclip can persist run metadata (used for UI display + auto-comments)
