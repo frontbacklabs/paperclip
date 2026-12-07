@@ -1,0 +1,1 @@
+export const HERMES_RUN_SUMMARY_MAX_CHARS = 20_000;

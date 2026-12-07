@@ -1765,6 +1765,20 @@ describe("mapFinalResultForTest", () => {
     });
   }
 
+  it.each([
+    [5_000, 5_000],
+    [25_000, 20_000],
+  ])("keeps a %d-character completed output summary at %d characters", (outputLength, expectedLength) => {
+    const output = "x".repeat(outputLength);
+    const result = completedResult({
+      status: "completed",
+      output,
+    });
+
+    expect(result.summary).toBe(output.slice(0, expectedLength));
+    expect(result.summary).toHaveLength(expectedLength);
+  });
+
   it("maps Hermes subscription runtime usage into Paperclip cache and billing fields", () => {
     const result = completedResult({
       status: "completed",
