@@ -2,6 +2,7 @@ import { describe, expect, it, vi, afterEach } from "vitest";
 import type { AdapterExecutionContext } from "@paperclipai/adapter-utils";
 import { createPromptContextFixture } from "@paperclipai/adapter-utils/test-fixtures/prompt-context";
 import { execute, mapFinalResultForTest, parseSseFramesForTest, resolveSessionKey } from "./execute.js";
+import { sessionCodec } from "./index.js";
 import { testEnvironment } from "./test.js";
 import { parseHermesGatewayStdoutLine } from "../ui/parse-stdout.js";
 
@@ -41,6 +42,24 @@ function sseStream(text: string): ReadableStream<Uint8Array> {
       controller.close();
     },
   });
+}
+
+function terminalEventStream(payload: Record<string, unknown>): ReadableStream<Uint8Array> {
+  return sseStream(["event: run.completed", `data: ${JSON.stringify(payload)}`, ""].join("\n"));
+}
+
+function cumulativeSessionStats(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: "hermes-session-1",
+    model: "claude-opus-5-5[1m]",
+    input_tokens: 1_000,
+    output_tokens: 100,
+    cache_read_tokens: 500,
+    cache_write_tokens: 50,
+    reasoning_tokens: 10,
+    estimated_cost_usd: 0,
+    ...overrides,
+  };
 }
 
 afterEach(() => {
@@ -771,6 +790,447 @@ describe("execute", () => {
     expect(result.timedOut).toBe(true);
     expect(result.errorCode).toBe("hermes_gateway_timeout");
     expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith("/stop"))).toBe(true);
+  });
+
+  it("does not fetch session stats when terminal runtime and cache tokens are complete", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        return new Response(JSON.stringify({ run_id: "run-hermes-1", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) {
+        return new Response(terminalEventStream({
+          status: "completed",
+          output: "done",
+          session_id: "hermes-session-1",
+          usage: {
+            input_tokens: 1_000,
+            output_tokens: 100,
+            cache_read_tokens: 700,
+            cache_write_tokens: 80,
+          },
+          runtime: {
+            provider: "claude-subscription-directsdk-experimental",
+            model: "claude-opus-5-5[1m]",
+          },
+        }), { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
+      return new Response(JSON.stringify({ status: "completed" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await execute(makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      runtimeProvider: "claude-subscription-directsdk-experimental",
+      timeoutSec: 5,
+    }));
+
+    expect(result.exitCode).toBe(0);
+    expect(result.model).toBe("claude-opus-5-5");
+    expect(result.billingType).toBe("subscription_included");
+    expect(result.usage).toEqual({
+      inputTokens: 300,
+      outputTokens: 100,
+      cachedInputTokens: 700,
+      cacheWriteTokens: 80,
+    });
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/api/sessions/"))).toBe(false);
+  });
+
+  it("keeps terminal runtime identity authoritative when session stats are fetched for missing cache tokens", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        return new Response(JSON.stringify({ run_id: "run-hermes-1", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) {
+        return new Response(terminalEventStream({
+          status: "completed",
+          output: "done",
+          session_id: "hermes-session-1",
+          usage: { input_tokens: 600, output_tokens: 20 },
+          runtime: { provider: "openai", model: "gpt-5" },
+        }), { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
+      if (url === "http://127.0.0.1:9119/api/sessions/hermes-session-1") {
+        return new Response(JSON.stringify(cumulativeSessionStats({ model: "claude-opus-5-5[1m]" })), { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: "completed" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await execute(makeCtx({
+      apiBaseUrl: "http://127.0.0.1:9119/chat",
+      apiKey: "secret-key",
+      runtimeProvider: "claude-subscription-directsdk-experimental",
+      timeoutSec: 5,
+    }));
+
+    expect(result.provider).toBe("openai");
+    expect(result.biller).toBe("openai");
+    expect(result.billingType).toBe("api");
+    expect(result.model).toBe("gpt-5");
+    expect(result.resultJson).toMatchObject({
+      model_raw: "gpt-5",
+      runtime_provider: "openai",
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://127.0.0.1:9119/api/sessions/hermes-session-1",
+      expect.objectContaining({ method: "GET" }),
+    );
+  });
+
+  it("fills model and billing from session stats and runtimeProvider when runtime is absent", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        return new Response(JSON.stringify({ run_id: "run-hermes-1", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) {
+        return new Response(terminalEventStream({
+          status: "completed",
+          output: "done",
+          session_id: "hermes-session-1",
+          usage: { input_tokens: 600, output_tokens: 20 },
+        }), { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
+      if (url === "http://127.0.0.1:8642/api/sessions/hermes-session-1") {
+        expect(init?.headers).toMatchObject({ Authorization: "Bearer secret-key" });
+        return new Response(JSON.stringify({ session: cumulativeSessionStats() }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: "completed" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await execute(makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      runtimeProvider: "claude-subscription-directsdk-experimental",
+      timeoutSec: 5,
+    }));
+
+    expect(result.exitCode).toBe(0);
+    expect(result.provider).toBe("anthropic");
+    expect(result.biller).toBe("anthropic");
+    expect(result.billingType).toBe("subscription_included");
+    expect(result.model).toBe("claude-opus-5-5");
+    expect(result.resultJson).toMatchObject({
+      model_raw: "claude-opus-5-5[1m]",
+      runtime_provider: "claude-subscription-directsdk-experimental",
+    });
+    expect(result.usage).toEqual({ inputTokens: 600, outputTokens: 20 });
+    expect(result.sessionParams?.sessionUsageSnapshot).toEqual({
+      sessionId: "hermes-session-1",
+      inputTokens: 1_000,
+      outputTokens: 100,
+      cacheReadTokens: 500,
+      cacheWriteTokens: 50,
+      reasoningTokens: 10,
+    });
+  });
+
+  it("keeps the first cache split unknown, stores a snapshot, then reports the follow-up delta", async () => {
+    const sessionResponses = [
+      cumulativeSessionStats(),
+      cumulativeSessionStats({
+        input_tokens: 1_610,
+        output_tokens: 130,
+        cache_read_tokens: 650,
+        cache_write_tokens: 90,
+        reasoning_tokens: 20,
+      }),
+    ];
+    const terminalPayloads = [
+      {
+        status: "completed",
+        output: "first done",
+        session_id: "hermes-session-1",
+        usage: { input_tokens: 600, output_tokens: 20 },
+      },
+      {
+        status: "completed",
+        output: "second done",
+        session_id: "hermes-session-1",
+        usage: { input_tokens: 800, output_tokens: 30 },
+      },
+    ];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        return new Response(JSON.stringify({ run_id: "run-hermes-1", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) {
+        return new Response(terminalEventStream(terminalPayloads.shift()!), {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      }
+      if (url.includes("/api/sessions/")) {
+        return new Response(JSON.stringify(sessionResponses.shift()), { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: "completed" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const config = {
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      runtimeProvider: "claude-subscription-directsdk-experimental",
+      timeoutSec: 5,
+    };
+    const first = await execute(makeCtx(config));
+    expect(first.usage).toEqual({ inputTokens: 600, outputTokens: 20 });
+    expect(first.sessionParams?.sessionUsageSnapshot).toMatchObject({
+      sessionId: "hermes-session-1",
+      cacheReadTokens: 500,
+      cacheWriteTokens: 50,
+    });
+
+    const resumedParams = sessionCodec.deserialize(sessionCodec.serialize(first.sessionParams ?? null));
+    const secondCtx = makeCtx(config);
+    secondCtx.runtime.sessionParams = resumedParams;
+    const second = await execute(secondCtx);
+
+    expect(second.usage).toEqual({
+      inputTokens: 650,
+      outputTokens: 30,
+      cachedInputTokens: 150,
+      cacheWriteTokens: 40,
+    });
+    expect(second.usageBasis).toBe("per_run");
+    expect(second.sessionParams?.sessionUsageSnapshot).toMatchObject({
+      sessionId: "hermes-session-1",
+      inputTokens: 1_610,
+      outputTokens: 130,
+      cacheReadTokens: 650,
+      cacheWriteTokens: 90,
+      reasoningTokens: 20,
+    });
+  });
+
+  it("keeps the cache split unknown when a shared session includes intervening work", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        return new Response(JSON.stringify({ run_id: "run-hermes-1", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) {
+        return new Response(terminalEventStream({
+          status: "completed",
+          output: "done",
+          session_id: "hermes-session-1",
+          usage: { input_tokens: 800, output_tokens: 30 },
+        }), { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
+      if (url.includes("/api/sessions/")) {
+        return new Response(JSON.stringify(cumulativeSessionStats({
+          input_tokens: 1_760,
+          output_tokens: 140,
+          cache_read_tokens: 690,
+          cache_write_tokens: 100,
+          reasoning_tokens: 20,
+        })), { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: "completed" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const ctx = makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      runtimeProvider: "claude-subscription-directsdk-experimental",
+      sessionKeyStrategy: "agent",
+      timeoutSec: 5,
+    });
+    ctx.runtime.sessionParams = {
+      sessionUsageSnapshot: {
+        sessionId: "hermes-session-1",
+        inputTokens: 1_000,
+        outputTokens: 100,
+        cacheReadTokens: 500,
+        cacheWriteTokens: 50,
+        reasoningTokens: 10,
+      },
+    };
+
+    const result = await execute(ctx);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.usage).toEqual({ inputTokens: 800, outputTokens: 30 });
+    expect(result.sessionParams?.sessionUsageSnapshot).toMatchObject({
+      sessionId: "hermes-session-1",
+      inputTokens: 1_760,
+      outputTokens: 140,
+      cacheReadTokens: 690,
+      cacheWriteTokens: 100,
+    });
+  });
+
+  it("keeps the cache split unknown when Hermes rotates the session id", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        return new Response(JSON.stringify({ run_id: "run-hermes-1", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) {
+        return new Response(terminalEventStream({
+          status: "completed",
+          output: "done",
+          session_id: "hermes-session-new",
+          usage: { input_tokens: 800, output_tokens: 30 },
+        }), { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
+      if (url.includes("/api/sessions/")) {
+        return new Response(JSON.stringify(cumulativeSessionStats({ id: "hermes-session-new" })), { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: "completed" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const ctx = makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      runtimeProvider: "claude-subscription-directsdk-experimental",
+      timeoutSec: 5,
+    });
+    ctx.runtime.sessionParams = {
+      sessionUsageSnapshot: {
+        sessionId: "hermes-session-old",
+        inputTokens: 900,
+        outputTokens: 90,
+        cacheReadTokens: 450,
+        cacheWriteTokens: 40,
+        reasoningTokens: 8,
+      },
+    };
+
+    const result = await execute(ctx);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.usage).toEqual({ inputTokens: 800, outputTokens: 30 });
+    expect(result.sessionParams?.sessionUsageSnapshot).toMatchObject({
+      sessionId: "hermes-session-new",
+      cacheReadTokens: 500,
+    });
+  });
+
+  it("keeps the cache split unknown when any cumulative delta is negative", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        return new Response(JSON.stringify({ run_id: "run-hermes-1", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) {
+        return new Response(terminalEventStream({
+          status: "completed",
+          output: "done",
+          session_id: "hermes-session-1",
+          usage: { input_tokens: 800, output_tokens: 30 },
+        }), { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
+      if (url.includes("/api/sessions/")) {
+        return new Response(JSON.stringify(cumulativeSessionStats({ cache_read_tokens: 450 })), { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: "completed" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const ctx = makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      runtimeProvider: "claude-subscription-directsdk-experimental",
+      timeoutSec: 5,
+    });
+    ctx.runtime.sessionParams = {
+      sessionUsageSnapshot: {
+        sessionId: "hermes-session-1",
+        inputTokens: 900,
+        outputTokens: 90,
+        cacheReadTokens: 500,
+        cacheWriteTokens: 40,
+        reasoningTokens: 8,
+      },
+    };
+
+    const result = await execute(ctx);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.usage).toEqual({ inputTokens: 800, outputTokens: 30 });
+    expect(result.sessionParams?.sessionUsageSnapshot).toMatchObject({
+      sessionId: "hermes-session-1",
+      cacheReadTokens: 450,
+    });
+  });
+
+  it("treats malformed session stats JSON as unenriched without failing the run", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        return new Response(JSON.stringify({ run_id: "run-hermes-1", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) {
+        return new Response(terminalEventStream({
+          status: "completed",
+          output: "done",
+          session_id: "hermes-session-1",
+          usage: { input_tokens: 600, output_tokens: 20 },
+        }), { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
+      if (url.includes("/api/sessions/")) {
+        return new Response("not-json", { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: "completed" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const ctx = makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      runtimeProvider: "claude-subscription-directsdk-experimental",
+      timeoutSec: 5,
+    });
+
+    const result = await execute(ctx);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.model).toBeNull();
+    expect(result.usage).toEqual({ inputTokens: 600, outputTokens: 20 });
+    expect(result.sessionParams?.sessionUsageSnapshot).toBeUndefined();
+    expect(ctx.onLog).toHaveBeenCalledWith("stderr", expect.stringContaining("did not include a usable model"));
+  });
+
+  it("keeps the run successful and unenriched when the session stats fetch fails", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        return new Response(JSON.stringify({ run_id: "run-hermes-1", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) {
+        return new Response(terminalEventStream({
+          status: "completed",
+          output: "done",
+          session_id: "hermes-session-1",
+          usage: { input_tokens: 600, output_tokens: 20 },
+        }), { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
+      if (url.includes("/api/sessions/")) {
+        return new Response(JSON.stringify({ error: "unavailable" }), { status: 503 });
+      }
+      return new Response(JSON.stringify({ status: "completed" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const ctx = makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      runtimeProvider: "claude-subscription-directsdk-experimental",
+      timeoutSec: 5,
+    });
+
+    const result = await execute(ctx);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.model).toBeNull();
+    expect(result.billingType).toBeUndefined();
+    expect(result.usage).toEqual({ inputTokens: 600, outputTokens: 20 });
+    expect(result.sessionParams?.sessionUsageSnapshot).toBeUndefined();
+    expect(ctx.onLog).toHaveBeenCalledWith("stderr", expect.stringContaining("session usage fetch failed"));
   });
 });
 

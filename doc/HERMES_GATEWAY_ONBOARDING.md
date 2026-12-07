@@ -106,7 +106,8 @@ Hermes should submit a join request with `requestType: "agent"` and
     "apiBaseUrl": "http://127.0.0.1:8642",
     "apiKey": "<same-value-as-API_SERVER_KEY>",
     "paperclipApiUrl": "http://127.0.0.1:3100",
-    "sessionKeyStrategy": "issue"
+    "sessionKeyStrategy": "issue",
+    "runtimeProvider": "claude-subscription-directsdk-experimental"
   }
 }
 ```
@@ -167,6 +168,36 @@ objects for cost accounting:
   recorded as `api` usage. Unrecognized routes keep the transport provider
   `hermes_gateway` and unknown billing.
 - `cost_usd` is still passed through when Hermes reports it.
+
+When the terminal payload lacks `runtime.provider` / `runtime.model` or either
+cache-token field, the adapter makes a short best-effort
+`GET /api/sessions/{session_id}` call with the same gateway authorization. That
+endpoint's token counters are cumulative for the whole Hermes session, not
+per-run values. The adapter therefore stores the latest cumulative snapshot in
+its persisted session params and uses only the delta from the previous snapshot
+as this run's cache split:
+
+- input and output token totals always remain the terminal run payload's per-run
+  values; cumulative session input/output/reasoning counters are used only to
+  validate continuity, never copied into run usage
+- Hermes cumulative input tokens exclude cache tokens while terminal run input
+  tokens are the whole prompt count. A follow-up delta is accepted only when
+  input+cache-read+cache-write and output deltas exactly match that run's
+  terminal totals; a mismatch means a shared session advanced through other
+  work or the counters are stale, so the split is unknown
+- the first observed run for a session has no baseline, so its cache split is
+  unknown while the snapshot is stored
+- if Hermes compression rotates the session id, or any cumulative counter moves
+  backward, the run's cache split is unknown and the new snapshot is stored
+- a valid follow-up run records `cache_read_tokens` delta as
+  `usage.cachedInputTokens` and `cache_write_tokens` delta as
+  `usage.cacheWriteTokens`; because Paperclip input excludes cache reads, the
+  cache-read delta is also subtracted from the run payload's total prompt count
+- the session detail `model` supplies the pricing-model fallback, while
+  `agentDefaultsPayload.runtimeProvider` supplies the billing-route fallback;
+  terminal `runtime.model` and `runtime.provider` always win when present
+- session fetch network, non-2xx, malformed-response, and timeout errors only
+  log a warning and preserve the pre-existing unenriched behavior
 
 ## Local Fresh-State Smoke
 

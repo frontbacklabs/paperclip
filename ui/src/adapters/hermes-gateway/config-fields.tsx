@@ -132,6 +132,7 @@ export function HermesGatewayConfigFields({
   const apiBaseUrl = String(readValue("apiBaseUrl", "") ?? "");
   const paperclipApiUrl = String(readValue("paperclipApiUrl", "") ?? "");
   const sessionKeyStrategy = String(readValue("sessionKeyStrategy", DEFAULT_SESSION_KEY_STRATEGY) ?? DEFAULT_SESSION_KEY_STRATEGY);
+  const runtimeProvider = String(readValue("runtimeProvider", "") ?? "");
   const timeoutSec = Number(readValue("timeoutSec", DEFAULT_TIMEOUT_SEC) ?? DEFAULT_TIMEOUT_SEC);
   const eventReconnectMs = Number(readValue("eventReconnectMs", DEFAULT_EVENT_RECONNECT_MS) ?? DEFAULT_EVENT_RECONNECT_MS);
   const allowInsecureRemoteHttp = Boolean(readValue("dangerouslyAllowInsecureRemoteHttp", false));
@@ -190,6 +191,20 @@ export function HermesGatewayConfigFields({
           <option value="run">Run scoped</option>
           <option value="none">None</option>
         </select>
+      </Field>
+
+      <Field
+        configSection="runPolicy"
+        label="Runtime provider"
+        hint="Optional Hermes model route/provider used only as a billing fallback when terminal runs omit runtime.provider, for example claude-subscription-directsdk-experimental."
+      >
+        <DraftInput
+          value={runtimeProvider}
+          onCommit={(v) => writeValue("runtimeProvider", v || undefined)}
+          immediate
+          className={inputClass}
+          placeholder="claude-subscription-directsdk-experimental"
+        />
       </Field>
 
       <Field configSection="runPolicy" label="Timeout seconds">
