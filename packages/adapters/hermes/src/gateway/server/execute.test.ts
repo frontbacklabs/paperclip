@@ -1126,6 +1126,155 @@ describe("testEnvironment", () => {
 });
 
 describe("mapFinalResultForTest", () => {
+  function completedResult(payload: Record<string, unknown>) {
+    return mapFinalResultForTest({
+      terminal: { runId: "run-usage", status: "completed", payload },
+      outputChunks: [],
+      sessionKey: "session-key",
+      strategy: "issue",
+    });
+  }
+
+  it("maps Hermes subscription runtime usage into Paperclip cache and billing fields", () => {
+    const result = completedResult({
+      status: "completed",
+      output: "done",
+      model: "hermes-agent",
+      usage: {
+        input_tokens: 10_000,
+        output_tokens: 250,
+        total_tokens: 10_250,
+        cache_read_tokens: 9_500,
+        cache_write_tokens: 450,
+      },
+      runtime: {
+        provider: "claude-subscription-directsdk-experimental",
+        model: "claude-opus-5-5[1m]",
+        route_source: "configured",
+        requested: {
+          provider: "claude-subscription-directsdk-experimental",
+          model: "claude-opus-5-5[1m]",
+        },
+      },
+    });
+
+    expect(result.usage).toEqual({
+      inputTokens: 500,
+      outputTokens: 250,
+      cachedInputTokens: 9_500,
+      cacheWriteTokens: 450,
+    });
+    expect(result.usageBasis).toBe("per_run");
+    expect(result.provider).toBe("anthropic");
+    expect(result.biller).toBe("anthropic");
+    expect(result.billingType).toBe("subscription_included");
+    expect(result.model).toBe("claude-opus-5-5");
+    expect(result.resultJson).toMatchObject({
+      model_raw: "claude-opus-5-5[1m]",
+      runtime_provider: "claude-subscription-directsdk-experimental",
+      usage: {
+        inputTokens: 500,
+        cachedInputTokens: 9_500,
+        cacheWriteTokens: 450,
+        outputTokens: 250,
+      },
+    });
+  });
+
+  it("prefers the runtime model over the hermes-agent placeholder", () => {
+    const result = completedResult({
+      status: "completed",
+      output: "done",
+      model: "hermes-agent",
+      usage: { input_tokens: 12, output_tokens: 4 },
+      runtime: {
+        provider: "anthropic",
+        model: "claude-sonnet-5-5[1m]",
+      },
+    });
+
+    expect(result.model).toBe("claude-sonnet-5-5");
+    expect(result.resultJson?.model_raw).toBe("claude-sonnet-5-5[1m]");
+  });
+
+  it("keeps legacy payloads without runtime or cache fields on the existing usage path", () => {
+    const result = completedResult({
+      status: "completed",
+      output: "done",
+      model: "claude-opus-5-5",
+      usage: { input_tokens: 12, output_tokens: 4 },
+    });
+
+    expect(result.usage).toEqual({ inputTokens: 12, outputTokens: 4 });
+    expect(result.provider).toBe("hermes_gateway");
+    expect(result.biller).toBeUndefined();
+    expect(result.billingType).toBeUndefined();
+    expect(result.model).toBe("claude-opus-5-5");
+    expect(result.resultJson?.usage).toEqual({ inputTokens: 12, outputTokens: 4 });
+  });
+
+  it.each([
+    ["anthropic", "claude-opus-5-5[1m]", "claude-opus-5-5"],
+    ["openai", "gpt-6-sol", "gpt-6-sol"],
+  ])("maps direct metered provider %s to api billing", (runtimeProvider, rawModel, pricedModel) => {
+    const result = completedResult({
+      status: "completed",
+      output: "done",
+      usage: {
+        input_tokens: 1_000,
+        output_tokens: 100,
+        cache_read_tokens: 900,
+        cache_write_tokens: 80,
+      },
+      runtime: { provider: runtimeProvider, model: rawModel },
+    });
+
+    expect(result.provider).toBe(runtimeProvider);
+    expect(result.biller).toBe(runtimeProvider);
+    expect(result.billingType).toBe("api");
+    expect(result.model).toBe(pricedModel);
+    expect(result.usage).toEqual({
+      inputTokens: 100,
+      outputTokens: 100,
+      cachedInputTokens: 900,
+      cacheWriteTokens: 80,
+    });
+  });
+
+  it("accepts cache aliases, clamps negative input at zero, and keeps unknown routes unclassified", () => {
+    const aliased = completedResult({
+      status: "completed",
+      output: "done",
+      usage: {
+        input_tokens: 100,
+        output_tokens: 5,
+        cached_input_tokens: 150,
+        cache_write_tokens: 20,
+      },
+      runtime: { provider: "custom-subscriptionless-route", model: "custom-model" },
+    });
+    expect(aliased.usage).toEqual({
+      inputTokens: 0,
+      outputTokens: 5,
+      cachedInputTokens: 150,
+      cacheWriteTokens: 20,
+    });
+    expect(aliased.provider).toBe("hermes_gateway");
+    expect(aliased.biller).toBeUndefined();
+    expect(aliased.billingType).toBeUndefined();
+
+    const subscription = completedResult({
+      status: "completed",
+      output: "done",
+      usage: { input_tokens: 10, output_tokens: 1, cacheReadTokens: 2, cacheWriteTokens: 3 },
+      runtime: { provider: "anthropic-subscription-seat", model: "claude-opus-5-5" },
+    });
+    expect(subscription.usage?.inputTokens).toBe(8);
+    expect(subscription.provider).toBe("anthropic");
+    expect(subscription.biller).toBe("anthropic");
+    expect(subscription.billingType).toBe("subscription_included");
+  });
+
   it("maps failed statuses into adapter errors", () => {
     const result = mapFinalResultForTest({
       terminal: {
