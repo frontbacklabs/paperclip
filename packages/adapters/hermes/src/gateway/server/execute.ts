@@ -33,6 +33,7 @@ import {
   cacheDeltaForSession,
   normalizeHermesSessionUsageSnapshot,
   parseHermesSessionStats,
+  type HermesSessionRunTokenTotals,
   type HermesSessionUsageSnapshot,
 } from "./session-usage.js";
 
@@ -979,6 +980,16 @@ function terminalUsageHasCacheSplit(payload: unknown): boolean {
   ]) !== undefined && firstPresent(source, ["cache_write_tokens", "cacheWriteTokens"]) !== undefined;
 }
 
+function terminalRunTokenTotals(payload: unknown): HermesSessionRunTokenTotals | null {
+  const record = asRecord(payload);
+  if (!record) return null;
+  const source = asRecord(record.usage) ?? record;
+  const inputValue = firstPresent(source, ["input_tokens", "inputTokens", "input"]);
+  const outputValue = firstPresent(source, ["output_tokens", "outputTokens", "output"]);
+  if (inputValue === undefined || outputValue === undefined) return null;
+  return { inputTokens: tokenCount(inputValue), outputTokens: tokenCount(outputValue) };
+}
+
 function sessionUsageUrl(baseUrl: URL, sessionId: string): string {
   const base = baseUrl.toString().replace(/\/+$/, "");
   const normalizedPath = baseUrl.pathname.replace(/\/+$/, "");
@@ -992,6 +1003,7 @@ async function fetchSessionUsage(input: {
   headers: Record<string, string>;
   sessionId: string;
   previousSnapshot: HermesSessionUsageSnapshot | null;
+  runTokenTotals: HermesSessionRunTokenTotals | null;
   runtimeProviderFallback: string | null;
   redactText: TextRedactor;
 }): Promise<SessionUsageEnrichment | null> {
@@ -1011,7 +1023,7 @@ async function fetchSessionUsage(input: {
     }
     return {
       model: stats.model,
-      cache: cacheDeltaForSession(input.previousSnapshot, stats.snapshot),
+      cache: cacheDeltaForSession(input.previousSnapshot, stats.snapshot, input.runTokenTotals),
       snapshot: stats.snapshot,
       runtimeProvider: input.runtimeProviderFallback,
     };
@@ -1268,6 +1280,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       headers: runHeaders,
       sessionId: payloadSessionId,
       previousSnapshot: normalizeHermesSessionUsageSnapshot(ctx.runtime.sessionParams?.sessionUsageSnapshot),
+      runTokenTotals: terminalRunTokenTotals(terminalPayload),
       runtimeProviderFallback: nonEmpty(ctx.config.runtimeProvider),
       redactText,
     });
