@@ -22,6 +22,7 @@ import {
   DEFAULT_TIMEOUT_SEC,
   STOP_GRACE_MS,
 } from "../shared/constants.js";
+import { sliceHermesRunSummary } from "../../shared/run-summary.js";
 import {
   allowsInsecureRemoteHttp,
   isLoopbackHostname,
@@ -895,7 +896,7 @@ export function mapFinalResultForTest(input: {
     ...(errorMessage ? { errorMessage } : {}),
     ...(usage ? { usage, usageBasis: "per_run" as const } : {}),
     ...(costUsd !== null ? { costUsd } : {}),
-    ...(output ? { summary: output.slice(0, 2_000) } : {}),
+    ...(output ? { summary: sliceHermesRunSummary(output) } : {}),
     sessionId: sessionDisplayId,
     sessionParams: {
       hermesRunId: input.terminal.runId,

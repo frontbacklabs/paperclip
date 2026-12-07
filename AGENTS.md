@@ -390,3 +390,19 @@ delete the rule instead of carrying a parallel fork divergence.
    coverage: `packages/adapters/hermes/src/gateway/server/execute.test.ts`
    session usage fallback tests, including "resolves the session id from run
    status when the SSE terminal omits it". Candidate for upstreaming.
+8. **Hermes run replies keep up to 20,000 characters.**
+   `HERMES_RUN_SUMMARY_MAX_CHARS` and `sliceHermesRunSummary` in
+   `packages/adapters/hermes/src/shared/run-summary.ts` are shared by
+   `packages/adapters/hermes/src/gateway/server/execute.ts` and
+   `packages/adapters/hermes/src/server/execute.ts`; both adapters must use the
+   helper for final Hermes output/response summaries rather than upstream's
+   2,000 character literal. Upstream slices run summaries to 2,000 characters,
+   which cuts agent replies mid-sentence in the issue thread because the
+   summary becomes the reply comment. Taking upstream's version restores those
+   truncated replies. Regression coverage: the summary-length tests in
+   `packages/adapters/hermes/src/gateway/server/execute.test.ts` and
+   `packages/adapters/hermes/src/server/execute.onspawn.test.ts`, covering a
+   5,000-character reply preserved at 5,000 characters, a 25,000-character
+   reply capped at exactly 20,000 characters, and an emoji kept whole at the
+   cutoff. Candidate for upstreaming; if upstream ships an equivalent shared
+   cap, take upstream's version and drop this rule.
