@@ -1779,6 +1779,17 @@ describe("mapFinalResultForTest", () => {
     expect(result.summary).toHaveLength(expectedLength);
   });
 
+  it("does not split a surrogate pair at the summary cutoff", () => {
+    const output = `${"x".repeat(19_999)}😀tail`;
+    const result = completedResult({
+      status: "completed",
+      output,
+    });
+
+    expect(result.summary).toBe("x".repeat(19_999));
+    expect(result.summary).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  });
+
   it("maps Hermes subscription runtime usage into Paperclip cache and billing fields", () => {
     const result = completedResult({
       status: "completed",

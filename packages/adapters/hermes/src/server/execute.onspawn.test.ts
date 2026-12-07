@@ -162,6 +162,25 @@ describe("hermes-local adapter onSpawn forwarding", () => {
     expect(result.summary).toHaveLength(expectedLength);
   });
 
+  it("does not split a surrogate pair at the summary cutoff", async () => {
+    const output = `${"x".repeat(19_999)}😀tail`;
+    vi.mocked(serverUtils.runChildProcess).mockResolvedValueOnce({
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      stdout: `${output}\nsession_id: session-1\n`,
+      stderr: "",
+      pid: null,
+      startedAt: null,
+    });
+
+    const { ctx } = makeCtx();
+    const result = await execute(ctx as any);
+
+    expect(result.summary).toBe("x".repeat(19_999));
+    expect(result.summary).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  });
+
   it("preserves a specific stderr diagnostic for a nonzero exit", async () => {
     vi.mocked(serverUtils.runChildProcess).mockResolvedValueOnce({
       exitCode: 1,
