@@ -727,7 +727,7 @@ function resolveRuntimeBilling(value: unknown): RuntimeBillingIdentity | null {
   }
   const routeParts = route.split(/[-_]/);
   if (
-    route.includes("subscription") &&
+    routeParts.includes("subscription") &&
     (routeParts.includes("claude") || routeParts.includes("anthropic"))
   ) {
     return CLAUDE_SUBSCRIPTION_BILLING;
