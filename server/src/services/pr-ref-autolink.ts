@@ -19,6 +19,10 @@ const PR_REF_PATTERN = new RegExp(
   String.raw`(^|[^\w[/])((?:frontbacklabs\/)?${PR_REF_REPO_PATTERN}#(\d+))(?!(?:frontbacklabs\/)?${PR_REF_REPO_PATTERN}#\d)`,
   "gi",
 );
+const POSSIBLE_PR_REF_PATTERN = new RegExp(
+  String.raw`(?:frontbacklabs\/)?${PR_REF_REPO_PATTERN}#\d`,
+  "i",
+);
 const PROTECTED_MARKDOWN_NODE_TYPES = new Set([
   "code",
   "definition",
@@ -78,12 +82,6 @@ function mergeRanges(ranges: TextRange[]) {
   return merged;
 }
 
-function protectedMarkdownRanges(text: string) {
-  const ranges: TextRange[] = [];
-  collectProtectedMarkdownRanges(parseMarkdown(text) as unknown as MarkdownNode, ranges);
-  return mergeRanges(ranges);
-}
-
 function isAsciiLetter(character: string | undefined) {
   return character !== undefined && /[A-Za-z]/.test(character);
 }
@@ -116,19 +114,14 @@ function bareUrlLengthAt(text: string, start: number, end: number) {
   return position > firstUrlCharacter ? position - start : 0;
 }
 
-function rewriteOutsideUrls(text: string) {
-  let rewritten = "";
-  let cursor = 0;
+function collectBareUrlRanges(text: string, ranges: TextRange[]) {
   let position = 0;
   while (position < text.length) {
-    const character = text[position];
-    if (isAsciiLetter(character)) {
+    if (isAsciiLetter(text[position])) {
       const urlLength = bareUrlLengthAt(text, position, text.length);
       if (urlLength > 0) {
-        rewritten += rewriteBarePrRefs(text.slice(cursor, position));
-        rewritten += text.slice(position, position + urlLength);
+        pushRange(ranges, position, position + urlLength);
         position += urlLength;
-        cursor = position;
         continue;
       }
       while (position < text.length && isSchemeCharacter(text[position])) position += 1;
@@ -136,23 +129,28 @@ function rewriteOutsideUrls(text: string) {
     }
     position += 1;
   }
-  rewritten += rewriteBarePrRefs(text.slice(cursor));
-  return rewritten;
+}
+
+function protectedMarkdownRanges(text: string) {
+  const ranges: TextRange[] = [];
+  collectProtectedMarkdownRanges(parseMarkdown(text) as unknown as MarkdownNode, ranges);
+  collectBareUrlRanges(text, ranges);
+  return mergeRanges(ranges);
 }
 
 export function autolinkPrRefs(text: string): string {
-  if (!text) return text;
+  if (!text || !POSSIBLE_PR_REF_PATTERN.test(text)) return text;
   const ranges = protectedMarkdownRanges(text);
-  if (ranges.length === 0) return rewriteOutsideUrls(text);
+  if (ranges.length === 0) return rewriteBarePrRefs(text);
 
   let rewritten = "";
   let cursor = 0;
   for (const range of ranges) {
-    rewritten += rewriteOutsideUrls(text.slice(cursor, range.start));
+    rewritten += rewriteBarePrRefs(text.slice(cursor, range.start));
     rewritten += text.slice(range.start, range.end);
     cursor = range.end;
   }
-  rewritten += rewriteOutsideUrls(text.slice(cursor));
+  rewritten += rewriteBarePrRefs(text.slice(cursor));
   return rewritten;
 }
 

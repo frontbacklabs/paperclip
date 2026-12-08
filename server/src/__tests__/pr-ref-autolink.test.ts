@@ -103,6 +103,9 @@ describe("autolinkPrRefs", () => {
 
   it("leaves refs inside inline code spans untouched", () => {
     expect(autolinkPrRefs("use `ren-web#7` here")).toBe("use `ren-web#7` here");
+    expect(autolinkPrRefs("😀 `ren-web#7` ren-web#8")).toBe(
+      `😀 \`ren-web#7\` ${linked("ren-web#8", "ren-web", 8)}`,
+    );
     expect(autolinkPrRefs("use ``ren-web#7`` here")).toBe("use ``ren-web#7`` here");
     expect(autolinkPrRefs("use `` `ren-web#7` `` here")).toBe("use `` `ren-web#7` `` here");
     expect(autolinkPrRefs("use `ren-web#7\\` here")).toBe("use `ren-web#7\\` here");
