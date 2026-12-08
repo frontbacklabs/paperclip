@@ -237,7 +237,7 @@ describeEmbeddedPostgres("wake-queue postgres adapter", () => {
 
         await expect(fresh.readCommentCandidates({ ...input, receiptScope }))
           .resolves.toEqual({ handoffAgentId: formerAgentId, candidates: [] });
-        expect(blocker).toHaveBeenCalledExactlyOnceWith(tx, companyId, issueId);
+        expect(blocker).toHaveBeenCalledExactlyOnceWith(tx, companyId, issueId, { userInitiated: true });
 
         await expect(fresh.readCommentCandidates({ ...input, receiptScope, checkExecutionBlocker: false }))
           .resolves.toMatchObject({ handoffAgentId: formerAgentId, candidates: [{ id: wakeId }] });
@@ -272,7 +272,7 @@ describeEmbeddedPostgres("wake-queue postgres adapter", () => {
         });
         expect(blockedInterruptRun).toBeUndefined();
         expect(blocker).toHaveBeenCalledTimes(2);
-        expect(blocker).toHaveBeenLastCalledWith(tx, companyId, issueId);
+        expect(blocker).toHaveBeenLastCalledWith(tx, companyId, issueId, { userInitiated: true });
         const insertedInterruptWakes = await tx.select({ id: agentWakeupRequests.id }).from(agentWakeupRequests)
           .where(and(eq(agentWakeupRequests.companyId, companyId), eq(agentWakeupRequests.idempotencyKey, `queued-comment-interrupt:${interruptWakeId}`)));
         expect(insertedInterruptWakes).toEqual([]);

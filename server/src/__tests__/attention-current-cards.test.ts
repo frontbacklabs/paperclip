@@ -439,7 +439,7 @@ describeEmbeddedPostgres("attention current cards (PAP-749 task 2a)", () => {
     return items.find((item) => item.subject.id === sourceId) ?? null;
   }
 
-  it("lists only current interactions, with the same active-request predicate as Mine", async () => {
+  it("lists only current interactions under fork dismissed-reminder visibility", async () => {
     const { companyId, workerId } = await seedCompany();
     const task = await insertIssue({ companyId, createdByUserId: SCOTT, assigneeAgentId: workerId });
 
@@ -450,7 +450,9 @@ describeEmbeddedPostgres("attention current cards (PAP-749 task 2a)", () => {
       payload: { version: 1, prompt: "Pick some", options: [{ id: "a", label: "A" }] },
       dismissedAt: new Date(),
     });
-    // A governed request keeps its gate even after a dismiss.
+    // Upstream keeps this governed reminder visible because its execution gate
+    // stays active. Fork-wins rule 5 intentionally removes every dismissed
+    // reminder from inbox surfaces while leaving that execution gate intact.
     const governed = await insertInteraction({
       companyId, issueId: task, workerId, addresseeUserId: SCOTT, kind: "request_confirmation",
       payload: { version: 1, prompt: "Allow the tool?", toolAction: TOOL_ACTION },
@@ -467,8 +469,9 @@ describeEmbeddedPostgres("attention current cards (PAP-749 task 2a)", () => {
       .filter((item) => item.sourceKind === "issue_thread_interaction")
       .map((item) => item.subject.id)
       .sort();
-    expect(listed).toEqual([current, governed].sort());
+    expect(listed).toEqual([current]);
     expect(listed).not.toContain(deferred);
+    expect(listed).not.toContain(governed);
     expect(listed).not.toContain(historical);
 
     // Mine (`pendingUserRequestRowCondition`) selects exactly the same cards.
@@ -540,7 +543,7 @@ describeEmbeddedPostgres("attention current cards (PAP-749 task 2a)", () => {
     expect(find(await list(companyId, SCOTT, "mine"), sourceId)).toBeNull();
   });
 
-  it("labels cards on closed tasks stale", async () => {
+  it("labels approvals on closed tasks stale and hides leftover interaction reminders", async () => {
     const { companyId, workerId } = await seedCompany();
     const doneTask = await insertIssue({ companyId, status: "done", createdByUserId: SCOTT });
     const cancelledTask = await insertIssue({ companyId, status: "cancelled", createdByUserId: SCOTT });
@@ -550,12 +553,13 @@ describeEmbeddedPostgres("attention current cards (PAP-749 task 2a)", () => {
       requestedByUserId: SCOTT, payload: { title: "Approve the launch" },
     });
     await db.insert(issueApprovals).values({ companyId, issueId: doneTask, approvalId });
-    // Older code left this card pending when the task was cancelled.
+    // Upstream labels this closed-task leftover stale. Fork-wins rule 5 keeps
+    // interaction reminders off attention surfaces while the sweep expires them.
     const leftover = await insertInteraction({ companyId, issueId: cancelledTask, workerId });
 
     const items = await list(companyId, SCOTT);
     expect(find(items, approvalId)?.stale).toEqual({ reason: "issue_closed" });
-    expect(find(items, leftover)?.stale).toEqual({ reason: "issue_closed" });
+    expect(find(items, leftover)).toBeNull();
   });
 
   it("moves an Unassigned card with no owner for 7 days to Company", async () => {

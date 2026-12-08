@@ -15,10 +15,11 @@ import { readClaimedNativeStopRecovery } from "../../../services/native-runtime/
 import { hasConversationContinuationPolicy } from "../../../services/conversation-continuation.js";
 import { recordedUserStop, userStopBoundaryAt } from "../../../services/run-cancellation.js";
 import { getExecutionBlocker } from "../../../services/execution-blocker.js";
+import { readTaskRetryIntent } from "../../../services/task-retry.js";
 import { continueFreshInTransaction, recordFreshContinuationCheck } from "../../../services/fresh-continuation-fallback.js";
 import { validateReconstructedWorkspaceDispatch } from "../../../services/native-runtime/native-workspace-reconstruction.js";
 import { getNativeReviewAssignment } from "../../../services/native-runtime/native-review-participant.js";
-import { and, asc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   agentWakeupRequests,
@@ -1099,11 +1100,14 @@ export function createPostgresRunDispatchAdapter(
       eq(issueRecoveryActions.companyId, run.companyId), eq(issueRecoveryActions.sourceIssueId, issueId),
       sql`${issueRecoveryActions.id}::text = ${wait.recoveryActionId}`,
     )).for("update");
+    const preservationEvidence = preservation ? parseObject(preservation.evidence) : {};
+    const preservationRunId = readNonEmptyString(preservationEvidence.runId)
+      ?? readNonEmptyString(preservationEvidence.sourceRunId);
     const [source] = preservation ? await tx.select().from(heartbeatRuns).where(and(
       eq(heartbeatRuns.companyId, run.companyId), eq(heartbeatRuns.agentId, run.agentId),
       eq(heartbeatRuns.nativeIssueId, issueId), eq(heartbeatRuns.runtimeMode, "native"), inArray(heartbeatRuns.status, ["cancelled", "failed"]),
-      sql`${heartbeatRuns.id}::text = ${preservation.evidence.runId}`,
-    )) : [];
+      preservationRunId ? sql`${heartbeatRuns.id}::text = ${preservationRunId}` : undefined,
+    )).orderBy(sql`${heartbeatRuns.finishedAt} desc nulls last`, desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id)).limit(1) : [];
     // A user-stopped run can settle as failed when its unreachable runner's
     // transport fails closed. Only that recorded Stop makes a failed source eligible.
     if (!preservation || !source || (source.status === "failed" && !recordedUserStop(source))) return null;
@@ -1308,6 +1312,76 @@ export function createPostgresRunDispatchAdapter(
       };
   }
 
+  async function verifiedPersonWake(tx: Db, run: HeartbeatRun, issueId: string,
+    contextSnapshot: Record<string, unknown>): Promise<boolean> {
+    const selectWake = () => tx.select({
+      id: agentWakeupRequests.id,
+      requestedByActorType: agentWakeupRequests.requestedByActorType,
+      requestedByActorId: agentWakeupRequests.requestedByActorId,
+      payload: agentWakeupRequests.payload,
+    }).from(agentWakeupRequests);
+    const [dispatchWake] = run.wakeupRequestId ? await selectWake().where(and(
+      eq(agentWakeupRequests.companyId, run.companyId),
+      eq(agentWakeupRequests.agentId, run.agentId),
+      eq(agentWakeupRequests.id, run.wakeupRequestId),
+      eq(agentWakeupRequests.runId, run.id),
+    )).limit(1) : [];
+    // A deferred person Retry resumes through a fresh receipt wake whose own
+    // payload stays minimal; its signed intent remains on the wake recorded as
+    // contextSnapshot.taskRetryRequestId (resumeTaskRetry).
+    const retryReceiptId = readNonEmptyString(contextSnapshot.taskRetryRequestId);
+    const [retryReceipt] = retryReceiptId && isUuidLike(retryReceiptId) && retryReceiptId !== run.wakeupRequestId
+      ? await selectWake().where(and(
+          eq(agentWakeupRequests.companyId, run.companyId),
+          eq(agentWakeupRequests.agentId, run.agentId),
+          eq(agentWakeupRequests.id, retryReceiptId),
+          eq(agentWakeupRequests.reason, "task_retry"),
+          eq(agentWakeupRequests.requestedByActorType, "user"),
+          eq(agentWakeupRequests.status, "coalesced"),
+          eq(agentWakeupRequests.runId, run.id),
+          sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
+        )).limit(1)
+      : [];
+    for (const wake of [dispatchWake, retryReceipt]) {
+      if (!wake || wake.requestedByActorType !== "user" || !wake.requestedByActorId) continue;
+      const retry = readTaskRetryIntent(wake.payload);
+      if (retry && retry.generationId === wake.id && retry.actorId === wake.requestedByActorId
+          && !retry.canonicalIntentId && !retry.queuedChatRequestId) return true;
+    }
+    const actorId = [dispatchWake, retryReceipt]
+      .find(wake => wake?.requestedByActorType === "user" && wake.requestedByActorId)?.requestedByActorId;
+    if (!actorId) return false;
+    const explicitContinuation = parseObject(contextSnapshot.explicitUserContinuation);
+    const sourceWakeIds = Array.isArray(contextSnapshot.queuedCommentSourceWakeIds)
+      ? contextSnapshot.queuedCommentSourceWakeIds.filter((id): id is string => typeof id === "string" && isUuidLike(id))
+      : [];
+    const interruptQueueIds = [...new Set([
+      readNonEmptyString(explicitContinuation.queuedCommentInterruptId),
+      ...sourceWakeIds,
+    ].filter((id): id is string => typeof id === "string" && isUuidLike(id)))];
+    if (interruptQueueIds.length) {
+      const [interruptReceipt] = await selectWake().where(and(
+        eq(agentWakeupRequests.companyId, run.companyId),
+        eq(agentWakeupRequests.agentId, run.agentId),
+        inArray(agentWakeupRequests.id, interruptQueueIds),
+        eq(agentWakeupRequests.status, "coalesced"),
+        eq(agentWakeupRequests.runId, run.id),
+        sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
+        sql`${agentWakeupRequests.payload}->'queuedCommentInterrupt'->>'actorId' = ${actorId}`,
+      )).limit(1);
+      if (interruptReceipt) return true;
+    }
+    const commentIds = [...new Set([deriveCommentId(contextSnapshot), ...queuedCommentIdsFromRunContext(contextSnapshot)]
+      .filter((id): id is string => typeof id === "string" && id.length > 0))];
+    if (!commentIds.length) return false;
+    const [authored] = await tx.select({ id: issueComments.id }).from(issueComments).where(and(
+      eq(issueComments.companyId, run.companyId), eq(issueComments.issueId, issueId),
+      inArray(issueComments.id, commentIds), eq(issueComments.authorUserId, actorId),
+      eq(issueComments.authorType, "user"), isNull(issueComments.deletedAt), isNull(issueComments.createdByRunId),
+    )).limit(1);
+    return Boolean(authored);
+  }
+
   async function decideCurrentRunStaleness(tx: Db, run: HeartbeatRun, now: Date, publications?: ActivityPublication[]) {
     const contextSnapshot = parseObject(run.contextSnapshot);
     const issueId = readNonEmptyString(contextSnapshot.issueId);
@@ -1334,6 +1408,7 @@ export function createPostgresRunDispatchAdapter(
     const recovery = await getExecutionBlocker(tx, run.companyId, issueId, {
       conversationResetCommentId: deriveCommentId(contextSnapshot),
       resumingNativeRunId: run.runtimeMode === "native" ? run.id : null,
+      userInitiated: await verifiedPersonWake(tx, run, issueId, contextSnapshot),
     });
     if (recovery) return { issueId, facts: null, executionBlocker: recovery, decision: { stale: true as const,
       errorCode: "execution_reconciliation_required" as const, reason: recovery.nextAction,

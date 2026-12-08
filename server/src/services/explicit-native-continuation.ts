@@ -15,7 +15,7 @@ import { readNativeWorkspaceSyncReference } from "./native-runtime/native-worksp
 import { preserveNativeFailedWorkspace, preserveTaskRemoteWorkspaceWriter } from "./native-runtime/native-failed-workspace-recovery.js";
 import { createHash } from "node:crypto";
 import { appendHeartbeatRunEvent } from "./heartbeat-run-events.js";
-import { canContinueCancelledRun, userStopBoundaryAt } from "./run-cancellation.js";
+import { canContinueCancelledRun, recordedUserStop, userStopBoundaryAt } from "./run-cancellation.js";
 import { readQueuedInteractionResponse } from "./queued-interaction-response.js";
 import { isCancelledNativeStartup, isFailedNativePreparation, isFailedNativePreparationRetryAncestor } from "./cancelled-native-startup.js";
 import { hasNativeLocalProcessStop, hasHistoricalSuspendedNativeSession, nativeGatedRunNeverLaunched, nativeRunNeverLaunched, recordedLocalExecutionStopped, recordUnidentifiedLocalRunnerStop } from "./native-local-process-stop.js";
@@ -286,11 +286,13 @@ export async function admitExplicitNativeContinuation(input: {
   const authorizedAt = nativeQueuedSend ? interruptRequestedAt!
     : response?.comment.createdAt ?? comment?.createdAt ?? retryWake?.requestedAt ?? new Date();
   if (!input.dryRun) await preserveTaskRemoteWorkspaceWriter(db, companyId, issueId);
-  blocker = await getExecutionBlocker(db, companyId, issueId);
+  blocker = await getExecutionBlocker(db, companyId, issueId, { excludeOperatorStops: true });
   const [boundary] = await db.select({ createdAt: issueComments.createdAt }).from(issues).innerJoin(issueComments, and(
     eq(issueComments.companyId, issues.companyId), eq(issueComments.issueId, issues.id),
     eq(issueComments.id, issues.conversationBoundaryCommentId),
   )).where(and(eq(issues.companyId, companyId), eq(issues.id, issueId), sql`${issues.conversationAgentId} is not null`)).limit(1);
+  // Operator-stop rows do not fence person input as recovery bookkeeping, but
+  // their source runs still supply the physical stop proofs checked below.
   const actions = await db.select().from(issueRecoveryActions).where(and(
     eq(issueRecoveryActions.companyId, companyId), eq(issueRecoveryActions.sourceIssueId, issueId),
     boundary ? or(gt(issueRecoveryActions.createdAt, boundary.createdAt), nativeExecutionRecoveryActionPredicate(),
@@ -346,6 +348,23 @@ export async function admitExplicitNativeContinuation(input: {
         !sourceChecks.some(source => (source.evidence.runId ?? source.evidence.sourceRunId) === latest.id)) {
       sourceChecks.push({ cause: "native_continuation_requires_reconciliation", evidence: { runId: latest.id } });
     }
+  }
+  // Native queued sends need continuation evidence dispatch can re-verify;
+  // other chat interrupts may start fresh when no recovery hold exists.
+  if (nativeQueuedSend && !sourceChecks.length) {
+    const targetRunId = z.string().guid().safeParse(interruptIntent?.targetRunId);
+    const [stopped] = await db.select({ id: heartbeatRuns.id, status: heartbeatRuns.status, runtimeMode: heartbeatRuns.runtimeMode })
+      .from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.agentId, agentId),
+        or(eq(heartbeatRuns.nativeIssueId, issueId), eq(heartbeatRuns.issueId, issueId),
+          sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${issueId}`),
+        targetRunId.success ? eq(heartbeatRuns.id, targetRunId.data) : undefined,
+        inArray(heartbeatRuns.status, [...terminal, "succeeded"]),
+      )).orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id)).limit(1);
+    // Receipt-only continuation is valid only where dispatch can re-verify it.
+    if (stopped && ["cancelled", "failed"].includes(stopped.status)) sourceChecks.push({
+      cause: stopped.runtimeMode === "native" ? "native_continuation_requires_reconciliation" : "legacy_execution_requires_reconciliation",
+      evidence: { runId: stopped.id },
+    });
   }
   if (taskRetry && !sourceChecks.some(source => (source.evidence.runId ?? source.evidence.sourceRunId) === taskRetry.sourceRunId)) {
     const [coordinator] = await db.select().from(nativeRunFinalizations).where(and(
@@ -449,6 +468,7 @@ export async function admitExplicitNativeContinuation(input: {
       run.resultJson?.interruptionSource === "issue_comment_interrupt" && run.resultJson?.interruptedIssueId === issueId &&
       run.resultJson?.interruptedByActorType === "user" && run.resultJson?.interruptedByActorId === actorId &&
       run.resultJson?.queuedCommentInterruptQueueId === input.queuedCommentInterruptId;
+    const exactQueuedInterrupt = nativeQueuedSend && interruptedByThisClick;
     if (nativeQueuedSend && authorizedAt <= run.finishedAt! && !interruptedByThisClick)
       return blocked("send_predates_stop", "Send the saved message again now that the previous run has stopped.");
     if (coordinator && coordinator.phase !== "committed" && coordinator.resultId &&
@@ -520,6 +540,7 @@ export async function admitExplicitNativeContinuation(input: {
         !(queuedRequest && cancelledStartup && authorizedAt > run.finishedAt!) &&
         !(nativeQueuedSend && (run.runtimeMode === "native" || cancelledStartup) &&
           (authorizedAt > run.finishedAt! || interruptedByThisClick)) &&
+        !exactQueuedInterrupt &&
         !(queuedInterrupt && response?.source.requiresFreshSession && run.runtimeMode === "native")) return null;
     // A saved native message sent after Stop is a new user direction. Older
     // input cannot restart a cancelled run merely because it is still queued.
@@ -529,7 +550,10 @@ export async function admitExplicitNativeContinuation(input: {
     if (retry && run.status === "cancelled" && !canContinueCancelledRun(run) && !cancelledStartup)
       return blocked("cancelled_by_operator", "Inspect the stopped run and send a new message to continue.");
     if (cancelledStartup) cancelledStartupIds.add(run.id);
-    if (run.runtimeMode !== "native" && !unusedAdmission && !legacyUserTurn && !cancelledStartup) return refused("previous_execution_unverified", PREVIOUS_EXECUTION_UNVERIFIED);
+    // An exact Interrupt receipt may authorize a new turn only when the
+    // physical stop-proof gates below accept its source run.
+    if (run.runtimeMode !== "native" && !unusedAdmission && !legacyUserTurn && !cancelledStartup && !exactQueuedInterrupt)
+      return refused("previous_execution_unverified", PREVIOUS_EXECUTION_UNVERIFIED);
     // A provider failure can finish the normal result/assessment commit path.
     // Its accepted failed result is immutable history, not a live controller.
     // Only a new user turn may pass this gate; the process/lease stop proofs
@@ -557,7 +581,8 @@ export async function admitExplicitNativeContinuation(input: {
     // ownership checks below still apply.
     const preservedFailure = migratedSource?.issueId === issueId
       && migratedSource.unresolvedFinalization?.phase === coordinator?.phase;
-    if (!cancelledStartup && coordinator && (
+    const operatorUserStop = recordedUserStop(run) !== null;
+    if (!cancelledStartup && !operatorUserStop && coordinator && (
         (coordinator.phase !== "terminal_failure" && !committedFailure && !preservedFailure) || coordinator.leaseOwner ||
         coordinator.failureDetail?.successorRunId)) return blocked("controller_settling",
           run.status === "cancelled" && !coordinator.leaseOwner

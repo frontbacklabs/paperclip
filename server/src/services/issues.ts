@@ -281,6 +281,7 @@ import {
   visibleIssueCondition,
 } from "./issue-visibility.js";
 export { parseScopeFilter };
+import { inboxVisibleIssueInteractionCondition } from "./issue-question-context.js";
 import { finalizeStatusCardsForStalledGeneration } from "./status-card-finalization.js";
 import { finalizeSummarySlotsForTerminalIssue } from "./summary-slot-finalization.js";
 import {
@@ -5680,6 +5681,7 @@ type BlockedInboxInteractionRow = {
   issueId: string;
   kind: string;
   createdAt: Date;
+  inboxVisible: boolean;
 };
 type BlockedInboxApprovalRow = {
   approvalId: string;
@@ -6238,6 +6240,7 @@ async function listIssueBlockedInboxAttentionMap(
             issueId: issueThreadInteractions.issueId,
             kind: issueThreadInteractions.kind,
             createdAt: issueThreadInteractions.createdAt,
+            inboxVisible: sql<boolean>`${inboxVisibleIssueInteractionCondition()}`,
           })
           .from(issueThreadInteractions)
           .where(
@@ -6414,6 +6417,7 @@ async function listIssueBlockedInboxAttentionMap(
 
   const interactionByIssueId = new Map<string, BlockedInboxInteractionRow>();
   for (const row of interactionRows as BlockedInboxInteractionRow[]) {
+    if (!row.inboxVisible) continue;
     if (!interactionByIssueId.has(row.issueId))
       interactionByIssueId.set(row.issueId, row);
   }
@@ -7758,8 +7762,8 @@ export function issueService(db: Db) {
     });
   }
 
-  async function assertAssignableUser(companyId: string, userId: string) {
-    const membership = await db
+  async function assertAssignableUser(companyId: string, userId: string, dbOrTx: DbReader = db) {
+    const membership = await dbOrTx
       .select({ id: companyMemberships.id })
       .from(companyMemberships)
       .where(
@@ -10743,7 +10747,7 @@ export function issueService(db: Db) {
       const deduplicateByTitle = allowDuplicate === false && !titleNeedsGeneration;
       issueData.title = resolvedTitle;
       const isolatedWorkspacesEnabled = (
-        await instanceSettings.getExperimental()
+        await instanceSettings.getExperimental(dbOrTx)
       ).enableIsolatedWorkspaces;
       if (!isolatedWorkspacesEnabled) {
         delete issueData.executionWorkspaceId;
@@ -10760,12 +10764,12 @@ export function issueService(db: Db) {
         throw unprocessable("Non-conversation issues cannot have scope 'chat'");
       }
       if (data.assigneeAgentId) {
-        await assertAssignableAgent(db, companyId, data.assigneeAgentId, {
+        await assertAssignableAgent(dbOrTx, companyId, data.assigneeAgentId, {
           kind: "work",
         });
       }
       if (data.assigneeUserId) {
-        await assertAssignableUser(companyId, data.assigneeUserId);
+        await assertAssignableUser(companyId, data.assigneeUserId, dbOrTx);
       }
       if (
         data.status === "in_progress" &&

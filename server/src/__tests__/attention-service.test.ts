@@ -127,6 +127,69 @@ describeAttentionEmbeddedPostgres("attention service", () => {
     expect(history.items).toEqual([expect.objectContaining({ sourceId: questionId, issueId, outcome: "answered", label: "Answers recorded" })]);
   });
 
+  it("excludes dismissed, terminal, and closed-task interaction reminders", async () => {
+    const { companyId, workerId } = await seedCompany("ATX");
+    const openIssueId = await insertIssue({ companyId, identifier: "ATX-1", title: "Open work", status: "in_progress", assigneeAgentId: workerId });
+    const doneIssueId = await insertIssue({ companyId, identifier: "ATX-2", title: "Done work", status: "done", assigneeAgentId: workerId });
+    const cancelledIssueId = await insertIssue({ companyId, identifier: "ATX-3", title: "Cancelled work", status: "cancelled", assigneeAgentId: workerId });
+    const currentId = randomUUID(), dismissedId = randomUUID(), governedDismissedId = randomUUID(), terminalId = randomUUID();
+    const closedId = randomUUID(), cancelledId = randomUUID();
+    const questionPayload = { version: 1, questions: [{ id: "q", prompt: "Which option?", selectionMode: "single", options: [{ id: "a", label: "A" }] }] };
+    await db.insert(issueThreadInteractions).values([
+      { id: currentId, companyId, issueId: openIssueId, kind: "ask_user_questions", status: "pending", title: "Current", createdByAgentId: workerId, addresseeUserId: "board-user", payload: questionPayload },
+      { id: dismissedId, companyId, issueId: openIssueId, kind: "ask_user_questions", status: "pending", title: "Dismissed", createdByAgentId: workerId, addresseeUserId: "board-user", payload: questionPayload, dismissedAt: new Date() },
+      { id: governedDismissedId, companyId, issueId: openIssueId, kind: "request_confirmation", status: "pending", title: "Dismissed governed", createdByAgentId: workerId, addresseeUserId: "board-user", effectiveResolverPolicySource: "company_cap", payload: { version: 1, prompt: "Allow?", toolAction: { tool: "bash" } }, dismissedAt: new Date() },
+      { id: terminalId, companyId, issueId: openIssueId, kind: "ask_user_questions", status: "answered", title: "Answered", createdByAgentId: workerId, addresseeUserId: "board-user", payload: questionPayload },
+      { id: closedId, companyId, issueId: doneIssueId, kind: "ask_user_questions", status: "pending", title: "Closed leftover", createdByAgentId: workerId, addresseeUserId: "board-user", payload: questionPayload },
+      { id: cancelledId, companyId, issueId: cancelledIssueId, kind: "ask_user_questions", status: "pending", title: "Cancelled leftover", createdByAgentId: workerId, addresseeUserId: "board-user", payload: questionPayload },
+    ] as typeof issueThreadInteractions.$inferInsert[]);
+
+    const feed = await attentionService(db).list(companyId, { userId: "board-user" });
+    const ids = feed.items.filter((item) => item.sourceKind === "issue_thread_interaction").map((item) => item.subject.id);
+    expect(ids).toEqual([currentId]);
+  });
+
+  it("does not revive an older confirmation after the newest one is dismissed", async () => {
+    const { companyId, workerId } = await seedCompany("ATD");
+    const issueId = await insertIssue({ companyId, identifier: "ATD-1", title: "Confirm once", status: "in_progress", assigneeAgentId: workerId });
+    const olderId = randomUUID(), dismissedNewerId = randomUUID();
+    const payload = { version: 1, prompt: "Continue?" };
+    await db.insert(issueThreadInteractions).values([
+      { id: olderId, companyId, issueId, kind: "request_confirmation", status: "pending", title: "Older", createdByAgentId: workerId,
+        addresseeUserId: "board-user", payload, createdAt: new Date("2026-01-01T00:00:00Z") },
+      { id: dismissedNewerId, companyId, issueId, kind: "request_confirmation", status: "pending", title: "Newer dismissed", createdByAgentId: workerId,
+        addresseeUserId: "board-user", payload, createdAt: new Date("2026-01-02T00:00:00Z"), dismissedAt: new Date("2026-01-02T00:01:00Z") },
+    ] as typeof issueThreadInteractions.$inferInsert[]);
+
+    const feed = await attentionService(db).list(companyId, { userId: "board-user" });
+    const ids = feed.items.filter((item) => item.sourceKind === "issue_thread_interaction").map((item) => item.subject.id);
+    expect(ids).not.toContain(olderId);
+    expect(ids).not.toContain(dismissedNewerId);
+  });
+
+  it("keeps an older governed approval visible when a separate newer one is dismissed", async () => {
+    const { companyId, workerId } = await seedCompany("ATG");
+    const issueId = await insertIssue({ companyId, identifier: "ATG-1", title: "Approve tools", status: "in_progress", assigneeAgentId: workerId });
+    const olderId = randomUUID(), dismissedNewerId = randomUUID();
+    const payload = (tool: string) => ({ version: 1, prompt: `Allow ${tool}?`, toolAction: {
+      version: 1 as const, actionRequestId: randomUUID(), invocationId: randomUUID(), toolName: tool,
+      toolDisplayName: tool, connectionId: null, applicationId: null, appDisplayName: null, risk: "write" as const,
+      previewMarkdown: `Run ${tool}`, argumentsSummaryJson: "{}", argumentsHash: `${tool}-args`,
+      expiresAt: "2026-01-03T00:00:00.000Z",
+    } });
+    await db.insert(issueThreadInteractions).values([
+      { id: olderId, companyId, issueId, kind: "request_confirmation", status: "pending", title: "Older governed", createdByAgentId: workerId,
+        addresseeUserId: "board-user", effectiveResolverPolicySource: "company_cap", payload: payload("bash"), createdAt: new Date("2026-01-01T00:00:00Z") },
+      { id: dismissedNewerId, companyId, issueId, kind: "request_confirmation", status: "pending", title: "Newer governed dismissed", createdByAgentId: workerId,
+        addresseeUserId: "board-user", effectiveResolverPolicySource: "company_cap", payload: payload("write"), createdAt: new Date("2026-01-02T00:00:00Z"), dismissedAt: new Date("2026-01-02T00:01:00Z") },
+    ] as typeof issueThreadInteractions.$inferInsert[]);
+
+    const feed = await attentionService(db).list(companyId, { userId: "board-user" });
+    const ids = feed.items.filter((item) => item.sourceKind === "issue_thread_interaction").map((item) => item.subject.id);
+    expect(ids).toContain(olderId);
+    expect(ids).not.toContain(dismissedNewerId);
+  });
+
   it("keeps chat attention company, issue visibility, and addressee filters while ignoring idle chats without requests", async () => {
     const { companyId, workerId, reviewerId } = await seedCompany("CHA");
     const other = await seedCompany("CHB");

@@ -5,6 +5,7 @@ import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   activityLog,
+  agentWakeupRequests,
   agents,
   approvals,
   budgetIncidents,
@@ -21,6 +22,7 @@ import {
   heartbeatRunEvents,
   heartbeatRuns,
   issueApprovals,
+  issueComments,
   issueDocuments,
   issueRelations,
   issueRecoveryActions,
@@ -85,6 +87,7 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
     await db.delete(issues);
     await db.delete(heartbeatRunEvents);
     await db.delete(heartbeatRuns);
+    await db.delete(agentWakeupRequests);
     await db.delete(projects);
     await db.delete(agents);
     await db.delete(companies);
@@ -1574,6 +1577,107 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
     await expect(adapter.cancelStaleQueuedRun({ companyId, runId, expectedStatus: "queued", now: new Date() })).resolves.toMatchObject({ outcome: "cancelled", errorCode: "execution_reconciliation_required" });
   });
 
+  it("defers a queued user comment when the blocking preservation action's evidence has no runId", async () => {
+    const { companyId, agentId } = await seedCompanyAndAgent();
+    const issueId = randomUUID(), sourceRunId = randomUUID(), wakeId = randomUUID(), runId = randomUUID();
+    const commentId = randomUUID();
+    const now = new Date();
+    await seedIssue({ companyId, issueId, status: "in_progress", assigneeAgentId: agentId });
+    await db.insert(heartbeatRuns).values({ id: sourceRunId, companyId, agentId,
+      status: "cancelled", runtimeMode: "native", nativeIssueId: issueId,
+      finishedAt: new Date(now.getTime() - 60_000), contextSnapshot: { issueId } });
+    await db.insert(issueRecoveryActions).values({ companyId, sourceIssueId: issueId,
+      kind: "active_run_watchdog", ownerType: "board", cause: "uncertain_external_action", status: "active",
+      evidence: {}, fingerprint: randomUUID(), nextAction: "Verify the external action before continuing." });
+    await db.insert(issueComments).values({ id: commentId, companyId, issueId,
+      authorType: "user", authorUserId: "board-user", body: "Please continue.", createdAt: now, updatedAt: now });
+    await db.insert(agentWakeupRequests).values({ id: wakeId, companyId, agentId,
+      source: "issue_comment", reason: "issue_commented", status: "queued", runId,
+      requestedByActorType: "user", requestedByActorId: "board-user",
+      payload: { issueId, commentId } });
+    await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId, status: "queued",
+      runtimeMode: "legacy", wakeupRequestId: wakeId,
+      contextSnapshot: { issueId, wakeReason: "issue_commented", wakeCommentId: commentId,
+        wakeCommentIds: [commentId], commentId } });
+
+    const adapter = createPostgresRunDispatchAdapter(db);
+    await expect(adapter.cancelStaleQueuedRun({ companyId, runId, expectedStatus: "queued", now }))
+      .resolves.toMatchObject({ outcome: "cancelled", errorCode: "execution_reconciliation_required" });
+    const [wake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wakeId));
+    expect(wake).toMatchObject({ status: "deferred_issue_execution", runId: null });
+    expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId)))[0])
+      .toMatchObject({ status: "cancelled", errorCode: "execution_reconciliation_required" });
+  });
+
+  it("bounds a queued user comment by the most recently finished matching run when evidence has no runId", async () => {
+    const { companyId, agentId } = await seedCompanyAndAgent();
+    const issueId = randomUUID(), olderRunId = randomUUID(), newerRunId = randomUUID(), wakeId = randomUUID(), runId = randomUUID();
+    const commentId = randomUUID();
+    const now = new Date();
+    await seedIssue({ companyId, issueId, status: "in_progress", assigneeAgentId: agentId });
+    await db.insert(heartbeatRuns).values([
+      { id: olderRunId, companyId, agentId, status: "cancelled", runtimeMode: "native", nativeIssueId: issueId,
+        finishedAt: new Date(now.getTime() - 10_800_000), contextSnapshot: { issueId } },
+      { id: newerRunId, companyId, agentId, status: "cancelled", runtimeMode: "native", nativeIssueId: issueId,
+        finishedAt: new Date(now.getTime() - 3_600_000), contextSnapshot: { issueId } },
+    ]);
+    await db.insert(issueRecoveryActions).values({ companyId, sourceIssueId: issueId,
+      kind: "active_run_watchdog", ownerType: "board", cause: "uncertain_external_action", status: "active",
+      evidence: {}, fingerprint: randomUUID(), nextAction: "Verify the external action before continuing." });
+    await db.insert(issueComments).values({ id: commentId, companyId, issueId,
+      authorType: "user", authorUserId: "board-user", body: "Please continue.",
+      createdAt: new Date(now.getTime() - 5_400_000), updatedAt: new Date(now.getTime() - 5_400_000) });
+    await db.insert(agentWakeupRequests).values({ id: wakeId, companyId, agentId,
+      source: "issue_comment", reason: "issue_commented", status: "queued", runId,
+      requestedByActorType: "user", requestedByActorId: "board-user",
+      payload: { issueId, commentId } });
+    await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId, status: "queued",
+      runtimeMode: "legacy", wakeupRequestId: wakeId,
+      contextSnapshot: { issueId, wakeReason: "issue_commented", wakeCommentId: commentId,
+        wakeCommentIds: [commentId], commentId } });
+
+    const adapter = createPostgresRunDispatchAdapter(db);
+    await expect(adapter.cancelStaleQueuedRun({ companyId, runId, expectedStatus: "queued", now }))
+      .resolves.toMatchObject({ outcome: "cancelled", errorCode: "execution_reconciliation_required" });
+    const [wake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wakeId));
+    expect(wake).toMatchObject({ status: "skipped" });
+    expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId)))[0])
+      .toMatchObject({ status: "cancelled", errorCode: "execution_reconciliation_required" });
+  });
+
+  it("accepts the exact queued-message Interrupt receipt as person authority for another author's saved comments", async () => {
+    const { companyId, agentId } = await seedCompanyAndAgent();
+    const issueId = randomUUID(), sourceRunId = randomUUID(), queueId = randomUUID(), wakeId = randomUUID(), runId = randomUUID();
+    const commentId = randomUUID();
+    const operatorId = "board-operator";
+    await seedIssue({ companyId, issueId, status: "in_progress", assigneeAgentId: agentId });
+    await db.insert(heartbeatRuns).values({ id: sourceRunId, companyId, agentId, status: "cancelled", runtimeMode: "native",
+      nativeIssueId: issueId, contextSnapshot: { issueId }, finishedAt: new Date("2020-01-01T00:01:00Z"),
+      resultJson: { cancellation: { source: "queued_message", expected: true, initiator: { type: "user", id: operatorId },
+        reason: "Interrupted to send queued messages", recordedAt: "2020-01-01T00:00:30Z" } } });
+    await db.insert(issueRecoveryActions).values({ companyId, sourceIssueId: issueId, kind: "active_run_watchdog", ownerType: "board",
+      cause: "uncertain_external_action", status: "active", evidence: { runId: sourceRunId }, fingerprint: sourceRunId,
+      nextAction: "Verify the stopped execution before continuing." });
+    await db.insert(issueComments).values({ id: commentId, companyId, issueId, authorType: "user", authorUserId: "comment-author",
+      body: "Please continue.", createdAt: new Date("2020-01-01T00:02:00Z") });
+    await db.insert(agentWakeupRequests).values([
+      { id: queueId, companyId, agentId, source: "automation", reason: "issue_commented", status: "coalesced", runId,
+        requestedByActorType: "system", payload: { issueId, commentId,
+          _paperclipWakeContext: { wakeCommentIds: [commentId] },
+          queuedCommentInterrupt: { actorId: operatorId, requestedAt: "2020-01-01T00:03:00Z", targetRunId: sourceRunId } } },
+      { id: wakeId, companyId, agentId, source: "on_demand", triggerDetail: "manual", reason: "issue_commented", status: "coalesced", runId,
+        requestedByActorType: "user", requestedByActorId: operatorId, payload: { issueId, commentId } },
+    ]);
+    await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId, status: "queued", runtimeMode: "native", wakeupRequestId: wakeId,
+      contextSnapshot: { issueId, wakeReason: "issue_commented", wakeCommentId: commentId, wakeCommentIds: [commentId], commentId,
+        queuedCommentSourceWakeIds: [queueId] } });
+
+    expect(await getExecutionBlocker(db, companyId, issueId)).toMatchObject({ recoveryActionId: expect.any(String) });
+    const adapter = createPostgresRunDispatchAdapter(db);
+    expect(await adapter.cancelStaleQueuedRun({ companyId, runId, expectedStatus: "queued", now: new Date() }))
+      .toMatchObject({ outcome: "not_stale" });
+  });
+
   it.each(["active", "resolved"])("allows a new message through a historical %s interruption hold", async status => {
     const { companyId, agentId } = await seedCompanyAndAgent();
     await db.update(agents).set({ adapterType: "process" }).where(eq(agents.id, agentId));
@@ -1625,6 +1729,36 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
     expect(await getExecutionBlocker(db, companyId, issueId)).toMatchObject({ recoveryActionId: action!.id });
     const [retained] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action!.id));
     expect(retained.evidence.automaticRecovery).toMatchObject({ replay: "blocked", actionOutcome: "unknown" });
+  });
+
+  it("verifies a resumed person Retry through its receipt wake behind a resolved no-replay hold", async () => {
+    const { companyId, agentId } = await seedCompanyAndAgent();
+    const issueId = randomUUID(), sourceRunId = randomUUID(), runId = randomUUID();
+    const receiptWakeId = randomUUID(), dispatchWakeId = randomUUID();
+    await seedIssue({ companyId, issueId, status: "in_progress", assigneeAgentId: agentId });
+    await db.insert(agentWakeupRequests).values([
+      { id: receiptWakeId, companyId, agentId, source: "on_demand", reason: "task_retry",
+        status: "coalesced", runId, requestedByActorType: "user", requestedByActorId: "board-user",
+        payload: { issueId, taskRetry: { schema: "paperclip.task-retry.v1", generationId: receiptWakeId,
+          sourceRunId, actorId: "board-user", actorSource: "session", strategy: "evaluate" } } },
+      { id: dispatchWakeId, companyId, agentId, source: "on_demand", reason: "task_retry",
+        status: "skipped", runId, requestedByActorType: "user", requestedByActorId: "board-user",
+        payload: { issueId } },
+    ]);
+    await db.insert(heartbeatRuns).values([
+      { id: sourceRunId, companyId, agentId, status: "cancelled", errorCode: "operator_interrupted",
+        finishedAt: new Date(), contextSnapshot: { issueId } },
+      { id: runId, companyId, agentId, status: "queued", wakeupRequestId: dispatchWakeId,
+        contextSnapshot: { issueId, wakeReason: "task_retry", taskRetryRequestId: receiptWakeId } },
+    ]);
+    await db.insert(issueRecoveryActions).values({ companyId, sourceIssueId: issueId,
+      kind: "active_run_watchdog", ownerType: "board", cause: "uncertain_external_action", status: "resolved",
+      evidence: { runId: sourceRunId, automaticRecovery: { replay: "blocked" } }, fingerprint: sourceRunId,
+      nextAction: "Verify the external action before continuing." });
+    expect(await getExecutionBlocker(db, companyId, issueId)).not.toBeNull();
+    const adapter = createPostgresRunDispatchAdapter(db);
+    await expect(adapter.cancelStaleQueuedRun({ companyId, runId, expectedStatus: "queued", now: new Date() }))
+      .resolves.toMatchObject({ outcome: "not_stale" });
   });
 
   it("links the stopped run's agent instead of its return owner, within the same company", async () => {

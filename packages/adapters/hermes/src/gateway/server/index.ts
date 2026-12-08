@@ -1,4 +1,5 @@
 import type { AdapterSessionCodec } from "@paperclipai/adapter-utils";
+import { normalizeHermesSessionUsageSnapshot } from "./session-usage.js";
 
 export { execute, resolveSessionKey, parseSseFramesForTest, mapFinalResultForTest } from "./execute.js";
 export { hasHermesGatewayTerminalStopProof } from "./terminal-failure.js";
@@ -17,12 +18,14 @@ export const sessionCodec: AdapterSessionCodec = {
     const sessionKey = readString(record.sessionKey);
     const hermesRunId = readString(record.hermesRunId);
     const strategy = readString(record.strategy);
-    if (!hermesSessionId && !sessionKey && !hermesRunId) return null;
+    const sessionUsageSnapshot = normalizeHermesSessionUsageSnapshot(record.sessionUsageSnapshot);
+    if (!hermesSessionId && !sessionKey && !hermesRunId && !sessionUsageSnapshot) return null;
     return {
       ...(hermesRunId ? { hermesRunId } : {}),
       ...(hermesSessionId ? { hermesSessionId } : {}),
       ...(sessionKey ? { sessionKey } : {}),
       ...(strategy ? { strategy } : {}),
+      ...(sessionUsageSnapshot ? { sessionUsageSnapshot } : {}),
     };
   },
   serialize(params) {
@@ -31,12 +34,14 @@ export const sessionCodec: AdapterSessionCodec = {
     const sessionKey = readString(params.sessionKey);
     const hermesRunId = readString(params.hermesRunId);
     const strategy = readString(params.strategy);
-    if (!hermesSessionId && !sessionKey && !hermesRunId) return null;
+    const sessionUsageSnapshot = normalizeHermesSessionUsageSnapshot(params.sessionUsageSnapshot);
+    if (!hermesSessionId && !sessionKey && !hermesRunId && !sessionUsageSnapshot) return null;
     return {
       ...(hermesRunId ? { hermesRunId } : {}),
       ...(hermesSessionId ? { hermesSessionId } : {}),
       ...(sessionKey ? { sessionKey } : {}),
       ...(strategy ? { strategy } : {}),
+      ...(sessionUsageSnapshot ? { sessionUsageSnapshot } : {}),
     };
   },
   getDisplayId(params) {

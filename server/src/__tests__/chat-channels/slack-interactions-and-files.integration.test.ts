@@ -256,6 +256,254 @@ describeEmbeddedPostgres("chat channels: slack interactions and files", () => {
     return { ...fixture, storage, runtime, service, lanes, enqueue, cleanup };
   }
 
+  describe("Slack publication commit lock order", () => {
+    async function commitWhileWakeupAuthorizationHoldsEndpoint(input: {
+      conversationId: string;
+      endpointId: string;
+      service: ChatChannelService;
+      setProviderHook: (hook: () => Promise<void>) => void;
+    }) {
+      let held!: (pid: number) => void;
+      const endpointHeld = new Promise<number>((resolve) => {
+        held = resolve;
+      });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let authorization: Promise<void> | undefined;
+      input.setProviderHook(async () => {
+        authorization = db.transaction(async (tx) => {
+          await tx.execute(
+            sql`select id from chat_endpoints where id = ${input.endpointId} for no key update`,
+          );
+          const [row] = (await tx.execute(
+            sql`select pg_backend_pid() as pid`,
+          )) as unknown as Array<{ pid: number }>;
+          held(row!.pid);
+          await gate;
+          await tx.execute(
+            sql`select id from chat_conversations where id = ${input.conversationId} for update`,
+          );
+        });
+        await endpointHeld;
+      });
+      const publishing = input.service.processPendingPublications();
+      try {
+        const pid = await endpointHeld;
+        await vi.waitFor(async () => {
+          const rows = (await db.execute(sql`
+            select query from pg_stat_activity
+            where datname = current_database()
+              and ${pid} = any(pg_blocking_pids(pid))
+              and query like 'update "chat_endpoints"%'
+          `)) as unknown as Array<{ query: string }>;
+          expect(rows).toHaveLength(1);
+        });
+        release();
+        await Promise.all([authorization, publishing]);
+      } finally {
+        release();
+        await Promise.allSettled([authorization, publishing]);
+      }
+    }
+
+    it("commits a run progress message while inbound wakeup authorization holds the endpoint", async () => {
+      const fixture = await seedCompany();
+      const { callbacks, endpoint, runtime, service } =
+        await configuredSlackEndpoint(fixture);
+      const thread = makeThread({
+        channelId: "C-LOCK-ORDER",
+        id: "slack:C-LOCK-ORDER:4061.1",
+        name: "lock-order",
+      });
+      await deliverMessage({
+        callbacks,
+        endpointId: endpoint.id,
+        thread: thread.thread,
+        message: makeMessage({
+          id: "4061.1",
+          text: "@maya start a run",
+          mentioned: true,
+        }),
+        trigger: "mention",
+      });
+      const [conversation] = await db
+        .select()
+        .from(chatConversations)
+        .where(eq(chatConversations.endpointId, endpoint.id));
+      const runId = randomUUID();
+      await db.insert(heartbeatRuns).values({
+        id: runId,
+        companyId: fixture.companyId,
+        agentId: fixture.assignedAgentId,
+        status: "running",
+        contextSnapshot: await chatWakeContext({
+          endpointId: endpoint.id,
+          issueId: conversation.issueId,
+          provider: "slack",
+          providerMessageId: "4061.1",
+        }),
+      });
+      const [working] = await db
+        .insert(chatPublications)
+        .values({
+          companyId: fixture.companyId,
+          endpointId: endpoint.id,
+          conversationId: conversation.id,
+          issueId: conversation.issueId,
+          idempotencyKey: `run:${runId}:working:${endpoint.id}`,
+          payload: { text: "Maya is working…", progressState: "working" },
+          state: "pending",
+        })
+        .returning();
+      const providerRuntime = runtime.endpoints.get(endpoint.id);
+      if (!providerRuntime) throw new Error("Expected Slack provider runtime");
+      await commitWhileWakeupAuthorizationHoldsEndpoint({
+        conversationId: conversation.id,
+        endpointId: endpoint.id,
+        service,
+        setProviderHook: (hook) => {
+          providerRuntime.postHook = async () => {
+            providerRuntime.postHook = undefined;
+            await hook();
+          };
+        },
+      });
+      await expect(
+        db
+          .select({ state: chatPublications.state })
+          .from(chatPublications)
+          .where(eq(chatPublications.id, working!.id)),
+      ).resolves.toEqual([{ state: "published" }]);
+    });
+
+    it("commits a Slack file while inbound wakeup authorization holds the endpoint", async () => {
+      const fixture = await seedCompany();
+      const storage = createStorageService();
+      const { callbacks, endpoint, runtime, service } =
+        await configuredSlackEndpoint(fixture, { storage: storage.storage });
+      try {
+        const channel = makeThread({
+          channelId: "C-LOCK-ORDER-FILE",
+          id: "slack:C-LOCK-ORDER-FILE:4062.1",
+          name: "lock-order-file",
+        });
+        await deliverMessage({
+          callbacks,
+          endpointId: endpoint.id,
+          thread: channel.thread,
+          message: makeMessage({
+            id: "4062.1",
+            text: "@maya send the file",
+            mentioned: true,
+          }),
+          trigger: "mention",
+        });
+        await qualifySetupRoundTrip(service, endpoint.id);
+        await service.test(endpoint.id);
+        const [conversation] = await service.listConversations(endpoint.id);
+        if (!conversation) throw new Error("Expected Slack file conversation");
+        const comment = await issueService(db).addComment(
+          conversation.issueId,
+          "Slack file lock order fixture",
+          { userId: "owner-user" },
+        );
+        const stored = await storage.storage.putFile({
+          companyId: fixture.companyId,
+          namespace: `issues/${conversation.issueId}`,
+          originalFilename: "lock-order.txt",
+          contentType: "text/plain",
+          body: Buffer.from("lock order", "utf8"),
+        });
+        const attachment = await issueService(db).createAttachment({
+          issueId: conversation.issueId,
+          issueCommentId: comment.id,
+          provider: stored.provider,
+          objectKey: stored.objectKey,
+          contentType: stored.contentType,
+          byteSize: stored.byteSize,
+          sha256: stored.sha256,
+          originalFilename: stored.originalFilename,
+          createdByUserId: "owner-user",
+        });
+        const [publication] = await db
+          .insert(chatPublications)
+          .values({
+            companyId: fixture.companyId,
+            endpointId: endpoint.id,
+            conversationId: conversation.id,
+            issueId: conversation.issueId,
+            commentId: comment.id,
+            idempotencyKey: `slack-file-lock-order:${randomUUID()}`,
+            payload: { text: "", attachmentIds: [attachment.id] },
+            state: "pending",
+          })
+          .returning();
+        const providerRuntime = runtime.endpoints.get(endpoint.id);
+        if (!providerRuntime) throw new Error("Expected Slack provider runtime");
+        await commitWhileWakeupAuthorizationHoldsEndpoint({
+          conversationId: conversation.id,
+          endpointId: endpoint.id,
+          service,
+          setProviderHook: (hook) => {
+            providerRuntime.slackFilePostAcceptanceHook = async () => {
+              providerRuntime.slackFilePostAcceptanceHook = undefined;
+              await hook();
+            };
+          },
+        });
+        await expect(
+          db
+            .select({ state: chatPublications.state })
+            .from(chatPublications)
+            .where(eq(chatPublications.id, publication!.id)),
+        ).resolves.toEqual([{ state: "published" }]);
+      } finally {
+        await retirePublicationFixture(service, endpoint.id);
+      }
+    });
+  });
+
+
+  it.each([
+    { name: "publishes after one deadlock", errcode: "40P01", conflicts: 1, commits: 2, state: "published" },
+    { name: "falls back to delivery_unknown while a serialization failure persists", errcode: "40001", conflicts: 100, commits: 4, state: "delivery_unknown" },
+    { name: "does not retry another database error", errcode: "P0001", conflicts: 100, commits: 1, state: "delivery_unknown" },
+  ] as const)("retries the post-send commit of a provider-accepted publication: $name", async ({ errcode, conflicts, commits, state }) => {
+    const fixture = await publicationLaneFixture(1);
+    const { service, lanes, enqueue } = fixture;
+    const publication = await enqueue(0, "Accepted during a commit conflict");
+    const suffix = publication.id.replaceAll("-", "");
+    await db.execute(sql.raw(`create sequence post_send_conflicts_${suffix}`));
+    await db.execute(sql.raw(`create function fail_post_send_${suffix}() returns trigger language plpgsql as $fn$ begin if nextval('post_send_conflicts_${suffix}') <= ${conflicts} then raise exception 'post-send commit conflict' using errcode = '${errcode}'; end if; return new; end $fn$`));
+    await db.execute(sql.raw(`create trigger fail_post_send_${suffix} before insert on chat_message_links for each row when (new.publication_id = '${publication.id}') execute function fail_post_send_${suffix}()`));
+    try {
+      await service.processPendingPublications();
+      expect(lanes[0]!.providerRuntime.posts).toHaveLength(1);
+      expect(
+        await db
+          .select({ state: chatPublications.state, attempts: chatPublications.attempts })
+          .from(chatPublications)
+          .where(eq(chatPublications.id, publication.id)),
+      ).toEqual([{ state, attempts: 1 }]);
+      expect(
+        await db
+          .select()
+          .from(chatMessageLinks)
+          .where(eq(chatMessageLinks.publicationId, publication.id)),
+      ).toHaveLength(state === "published" ? 1 : 0);
+      const [counter] = (await db.execute(sql.raw(`select last_value from post_send_conflicts_${suffix}`))) as unknown as Array<{ last_value: string }>;
+      expect(Number(counter!.last_value)).toBe(commits);
+    } finally {
+      await db.execute(sql.raw(`drop trigger fail_post_send_${suffix} on chat_message_links`));
+      await db.execute(sql.raw(`drop function fail_post_send_${suffix}()`));
+      await db.execute(sql.raw(`drop sequence post_send_conflicts_${suffix}`));
+      await fixture.cleanup();
+    }
+  });
+
+
   it("refreshes Slack tool guidance without restoring disabled catalog policies", async () => {
     const { SLACK_TOOLS } = await import("@paperclipai/shared");
     const { slackBotCatalogIsCurrent, syncSlackBotTools } = await import("../../services/connectors/slack-catalog.js");

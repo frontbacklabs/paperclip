@@ -175,6 +175,10 @@ export async function deleteCompany(db: Db, id: string) {
         await tx.delete(companyMemberships).where(eq(companyMemberships.companyId, id));
         await tx.delete(companySkills).where(eq(companySkills.companyId, id));
         await tx.delete(routineRuns).where(eq(routineRuns.companyId, id));
+        // Keep the routine-before-trigger lock order used by routine dispatch,
+        // trigger edits, and trigger deletion while these rows still exist.
+        await tx.select({ id: routines.id }).from(routines)
+          .where(eq(routines.companyId, id)).orderBy(routines.id).for("update");
         await tx.delete(routineTriggers).where(eq(routineTriggers.companyId, id));
         await tx.delete(routineRevisions).where(eq(routineRevisions.companyId, id));
         await tx.delete(routines).where(eq(routines.companyId, id));

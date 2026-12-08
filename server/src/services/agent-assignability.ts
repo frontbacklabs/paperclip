@@ -11,6 +11,7 @@ import { conflict, notFound, unprocessable } from "../errors.js";
 type AgentAssignmentKind = "work" | "routine";
 
 type AssignabilityAgent = AgentEligibilityAgent;
+type AssignabilityDb = Pick<Db, "select">;
 
 type AgentAssignmentConflictReason =
   | "pending_approval"
@@ -67,7 +68,7 @@ function conflictDetails(input: {
   };
 }
 
-async function getAgent(db: Db, agentId: string): Promise<AssignabilityAgent | null> {
+async function getAgent(db: AssignabilityDb, agentId: string): Promise<AssignabilityAgent | null> {
   return db
     .select({
       id: agents.id,
@@ -81,7 +82,7 @@ async function getAgent(db: Db, agentId: string): Promise<AssignabilityAgent | n
     .then((rows) => rows[0] ?? null);
 }
 
-async function listCompanyAgents(db: Db, companyId: string): Promise<AssignabilityAgent[]> {
+async function listCompanyAgents(db: AssignabilityDb, companyId: string): Promise<AssignabilityAgent[]> {
   return db
     .select({
       id: agents.id,
@@ -102,7 +103,7 @@ function assignmentReasonFromHealth(health: AgentOrgChainHealth): AgentAssignmen
 }
 
 export async function assertAssignableAgent(
-  db: Db,
+  db: AssignabilityDb,
   companyId: string,
   agentId: string | null | undefined,
   options: { kind?: AgentAssignmentKind } = {},

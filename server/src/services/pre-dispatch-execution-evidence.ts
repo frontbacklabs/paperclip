@@ -71,11 +71,14 @@ export function settledRetryPredecessorPredicate() {
 
 /** A reconciliation hold that still blocks execution: open, or resolved with
  * automatic replay blocked. Shared by the task blocker and the retry-chain proof. */
-export function effectiveReconciliationHoldPredicate() {
+export function effectiveReconciliationHoldPredicate(opts: { includeResolvedReplayHolds?: boolean } = {}) {
+  const replayArm = opts.includeResolvedReplayHolds === false
+    ? inArray(issueRecoveryActions.status, ["active", "escalated"])
+    : or(inArray(issueRecoveryActions.status, ["active", "escalated"]),
+      sql`${issueRecoveryActions.evidence}->'automaticRecovery'->>'replay' = 'blocked'`);
   return and(
     inArray(issueRecoveryActions.cause, [...EXECUTION_RECONCILIATION_CAUSES]),
-    or(inArray(issueRecoveryActions.status, ["active", "escalated"]),
-      sql`${issueRecoveryActions.evidence}->'automaticRecovery'->>'replay' = 'blocked'`),
+    replayArm,
   )!;
 }
 
