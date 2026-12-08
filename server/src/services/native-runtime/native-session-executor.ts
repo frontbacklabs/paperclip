@@ -1706,6 +1706,7 @@ export async function materializeRuntimeQuestionFallback(input: {
       runId: input.binding.runId,
       systemId: "native-runtime-question-handoff",
     },
+    { enforceCardBluf: true },
   );
   return { fallback, interaction };
 }

@@ -399,3 +399,33 @@ delete the rule instead of carrying a parallel fork divergence.
    reply capped at exactly 20,000 characters, and an emoji kept whole at the
    cutoff. Candidate for upstreaming; if upstream ships an equivalent shared
    cap, take upstream's version and drop this rule.
+8. **Agent-authored person-addressed interaction cards must open with the BLUF.**
+   `server/src/services/card-bluf.ts` owns the pure `hasCardBluf` /
+   `hasRequiredCardBluf` gate and the `card_bluf_required` message. The
+   `POST /issues/:id/interactions` call site in `server/src/routes/issues.ts`
+   rejects agent-created `request_confirmation`, `request_checkbox_confirmation`,
+   `ask_user_questions`, and `request_item_verdicts` cards whose effective
+   `addresseeUserId` is non-empty unless `detailsMarkdown` (or
+   `questionSet.description` for questions) opens with LOE, Task, Need from you,
+   and Why. Agent-controlled service ingresses opt into the same gate through
+   `enforceCardBluf` in `server/src/services/issue-thread-interactions.ts`:
+   the same POST route's service call,
+   `server/src/services/plugin-host-services.ts` when `authorAgentId` is set,
+   `server/src/services/native-runtime/paperclip-runner-tool-authority.ts`
+   (`request_human_input`), `server/src/services/native-runtime/native-question-bridge.ts`,
+   and the runtime-question fallback in
+   `server/src/services/native-runtime/native-session-executor.ts`. The gate
+   includes the service's server-owned chat-recipient default. Agents must open
+   human inbox cards with the BLUF, and clients kept skipping it, so the fork
+   enforces it server-side. Board users, agent-addressed or unaddressed cards,
+   non-card kinds, and server-owned card builders (tool/secret/OAuth/plan/
+   onboarding/status-decision cards) stay outside the gate. Taking upstream's
+   versions of these files removes the 422 `card_bluf_required` rejection and
+   lets agents post non-BLUF cards into a person's Inbox again. Regression
+   coverage: `server/src/services/card-bluf.test.ts`,
+   `server/src/__tests__/issue-thread-interaction-routes.test.ts`,
+   `server/src/__tests__/issue-thread-interactions-service.test.ts`,
+   `server/src/__tests__/agent-interaction-mutations.test.ts`, and
+   `server/src/services/native-runtime/paperclip-runner-tool-authority.test.ts`.
+   Not an upstreaming candidate in this exact form because the remediation names
+   the fork's card.py BLUF contract.

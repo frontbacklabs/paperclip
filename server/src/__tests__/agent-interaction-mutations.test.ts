@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { agents, companies, createDb, documents, heartbeatRuns, issueComments, issueThreadInteractions, issueWorkProducts, issues,
+import { agents, authUsers, companies, companyMemberships, createDb, documents, heartbeatRuns, issueComments, issueThreadInteractions, issueWorkProducts, issues,
   EMBEDDED_POSTGRES_TEST_TIMEOUT_MS } from "@paperclipai/db";
 import { buildAgentMentionHref } from "@paperclipai/shared";
 import { startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
@@ -12,6 +12,7 @@ import { buildHostServices } from "../services/plugin-host-services.js";
 import { withPluginInteractionOrigin } from "../services/plugin-interaction-context.js";
 import { issueThreadInteractionService } from "../services/issue-thread-interactions.js";
 import { PaperclipRunnerToolAuthority } from "../services/native-runtime/paperclip-runner-tool-authority.js";
+import { CARD_BLUF_ERROR_CODE } from "../services/card-bluf.js";
 
 describe("agent interaction mutation boundaries", () => {
   let database: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
@@ -57,6 +58,61 @@ describe("agent interaction mutation boundaries", () => {
       await expect(services.issues.createComment({ companyId: f.companyId, issueId: f.issueId,
         body: "Blocked plugin reply", authorAgentId: f.sender })).rejects.toMatchObject(denied("canReceiveCommentsFromAgents"));
       expect(await db.select().from(issueComments).where(eq(issueComments.issueId, f.issueId))).toEqual([]);
+    } finally { services.dispose(); }
+  });
+
+  it("enforces the BLUF for plugin-created person cards authored by an agent", async () => {
+    const f = await seed();
+    const userId = randomUUID();
+    await db.update(issues).set({ assigneeAgentId: f.sender }).where(eq(issues.id, f.issueId));
+    await db.insert(authUsers).values({
+      id: userId,
+      name: "Card recipient",
+      email: `${randomUUID()}@example.test`,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    await db.insert(companyMemberships).values({
+      companyId: f.companyId,
+      principalType: "user",
+      principalId: userId,
+      membershipRole: "member",
+      status: "active",
+    });
+    const services = buildHostServices(db, "interaction-test", "interaction-test", {
+      forPlugin: () => ({ emit: vi.fn(), subscribe: vi.fn(), clear: vi.fn() }),
+    } as any);
+    const interaction = (detailsMarkdown?: string) => ({
+      kind: "request_confirmation" as const,
+      addresseeUserId: userId,
+      payload: {
+        version: 1 as const,
+        prompt: "Proceed?",
+        ...(detailsMarkdown === undefined ? {} : { detailsMarkdown }),
+      },
+    });
+    try {
+      await expect(services.issues.createInteraction({
+        companyId: f.companyId,
+        issueId: f.issueId,
+        authorAgentId: f.sender,
+        interaction: interaction(),
+      })).rejects.toMatchObject({
+        status: 422,
+        details: { code: CARD_BLUF_ERROR_CODE },
+      });
+      expect(await db.select().from(issueThreadInteractions).where(eq(issueThreadInteractions.issueId, f.issueId))).toEqual([]);
+
+      const created = await services.issues.createInteraction({
+        companyId: f.companyId,
+        issueId: f.issueId,
+        authorAgentId: f.sender,
+        interaction: interaction("- **LOE:** x\n- **Task:** y\n- **Need from you:** z\n- **Why:** w\n\nDetails..."),
+      });
+      expect(created).toMatchObject({
+        kind: "request_confirmation",
+        addresseeUserId: userId,
+      });
     } finally { services.dispose(); }
   });
 
