@@ -84,8 +84,20 @@ describe("autolinkPrRefs", () => {
     expect(autolinkPrRefs("https://example.com/a/ren-web#7")).toBe(
       "https://example.com/a/ren-web#7",
     );
+    expect(autolinkPrRefs("https://example.com/a?x=ren-web#7")).toBe(
+      "https://example.com/a?x=ren-web#7",
+    );
+    expect(autolinkPrRefs("ftp://example.com/a?x=ren-web#7")).toBe(
+      "ftp://example.com/a?x=ren-web#7",
+    );
     expect(autolinkPrRefs("<https://example.com/a/ren-web#7>")).toBe(
       "<https://example.com/a/ren-web#7>",
+    );
+  });
+
+  it("leaves refs inside reference link text, labels, and targets untouched", () => {
+    expect(autolinkPrRefs("[ren-web#7]: https://example.com/ren-web#8\n\n[ren-web#7]")).toBe(
+      "[ren-web#7]: https://example.com/ren-web#8\n\n[ren-web#7]",
     );
   });
 

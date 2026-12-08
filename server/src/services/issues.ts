@@ -11414,9 +11414,6 @@ export function issueService(db: Db) {
         for (const companyId of new Set(rows.map(row => row.companyId))) await notifyStatusCardIssueChange(tx, companyId);
         const commentRows = rows.map((row) => {
           const createdAt = row.createdAt ? new Date(row.createdAt) : null;
-          const redactedBody = redactCurrentUserText(row.body, {
-            enabled: censorUsernameInLogs,
-          });
           return {
             id: row.id,
             companyId: row.companyId,
@@ -11425,11 +11422,9 @@ export function issueService(db: Db) {
             authorUserId: row.authorUserId ?? null,
             authorType: row.authorType,
             createdByRunId: null,
-            body: autolinkPrRefsForAgent(
-              redactedBody,
-              row.authorAgentId,
-              row.authorUserId,
-            ),
+            body: redactCurrentUserText(row.body, {
+              enabled: censorUsernameInLogs,
+            }),
             presentation: row.presentation ?? null,
             metadata: row.metadata ?? null,
             sourceTrust: null,

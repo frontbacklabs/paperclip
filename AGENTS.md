@@ -413,16 +413,12 @@ delete the rule instead of carrying a parallel fork divergence.
    `server/src/services/headless-task-dependencies.ts`,
    `server/src/services/headless-task-queue.ts`, and
    `server/src/services/headless-task-workflows.ts` must apply the same helper.
-   The batched company-import comment writer `addImportedComments` in
-   `server/src/services/issues.ts` must apply it to imported rows carrying
-   agent-only authorship. `sendAgentChatMessage` in
-   `server/src/services/agent-chat-messages.ts` supplies its 20,000-character
-   validator cap so the expanded form falls back
+   `sendAgentChatMessage` in `server/src/services/agent-chat-messages.ts`
+   supplies its 20,000-character validator cap so the expanded form falls back
    to the original text instead of crossing that limit. `issueService.create`
-   and `issueService.update` in
-   `server/src/services/issues.ts` apply it to agent-attributed descriptions,
-   with the same rule in the direct headless issue writers
-   `server/src/services/headless-post-group-commit.ts`,
+   and `issueService.update` in `server/src/services/issues.ts` apply it to
+   agent-attributed descriptions. The same rule applies in the direct headless
+   issue writers `server/src/services/headless-post-group-commit.ts`,
    `server/src/services/headless-labels-batch.ts`,
    `server/src/services/headless-events-schedules-interactions.ts`, and the
    headless issue-update route. `issueThreadInteractionService.create` in
@@ -438,8 +434,6 @@ delete the rule instead of carrying a parallel fork divergence.
    reference rewrite test in
    `server/src/__tests__/canonical-issue-structured-parity.test.ts`, the
    autolinking tests in
-   `server/src/__tests__/issue-thread-interactions-service.test.ts`, and the
-   imported-comment autolinking test in
-   `server/src/__tests__/company-portability-import-batching.test.ts`.
+   `server/src/__tests__/issue-thread-interactions-service.test.ts`.
    This divergence is frontbacklabs-specific and is not a candidate for
    upstreaming.
