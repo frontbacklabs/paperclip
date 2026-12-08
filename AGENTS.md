@@ -294,14 +294,7 @@ delete the rule instead of carrying a parallel fork divergence.
    admit-then-cancel. Candidate for upstreaming (upstream PR #22344); until
    upstream lands an equivalent covering both gates, keep all three pieces
    through merges.
-3. **Claude Haiku 5.5 in the claude-local model catalog.**
-   `claude-haiku-5-5` is a first-class `claude-local` model option: static
-   fallback catalog entry ordered with current releases, `2.1.293` minimum
-   CLI version, and capability/ordering/preflight/model-list coverage
-   (fork PR #1, commit `1fb215fca7`). Upstream shipped Haiku 5.5 only in the
-   OpenCode catalog. If upstream adds `claude-haiku-5-5` to the same catalog
-   entry points, take upstream's version and drop this rule.
-4. **RunId-less preservation evidence cannot crash the stale-queued-run cancel.**
+3. **RunId-less preservation evidence cannot crash the stale-queued-run cancel.**
    `deferUnstartedUserComment` in
    `server/src/modules/run-dispatch/adapters/postgres.ts` resolves the
    run-scoped `heartbeatRuns` arm from `issueRecoveryActions.evidence`
@@ -318,10 +311,10 @@ delete the rule instead of carrying a parallel fork divergence.
    still interpolates `evidence.runId` unguarded.
    Candidate for upstreaming; if upstream ships an equivalent guard, take
    upstream's version and drop this rule.
-5. **Human-dismissed interaction reminders stay out of inbox and needs-you surfaces.**
+4. **Human-dismissed interaction reminders stay out of inbox and needs-you surfaces.**
    `inboxVisibleIssueInteractionCondition` in
    `server/src/services/issue-question-context.ts` is the visibility predicate
-   for `server/src/services/attention.ts` and
+   for `server/src/services/attention-source-lanes.ts` and
    `server/src/services/issue-participation.ts`; the blocked-inbox query in
    `server/src/services/issues.ts` carries it as a projection bit. It is
    intentionally narrower than `activeIssueInteractionCondition`: every row
@@ -329,8 +322,8 @@ delete the rule instead of carrying a parallel fork divergence.
    execution gate and remain answerable on the task. The blocked inbox still
    reads those rows for graph liveness and applies the bit only when it builds
    reminder attention; filtering them out of the liveness input creates false
-   missing-review-path warnings. `server/src/services/attention.ts` also excludes
-   pending interaction rows left behind on done or cancelled tasks while the
+   missing-review-path warnings. `server/src/services/attention-source-lanes.ts`
+   also excludes pending interaction rows left behind on done or cancelled tasks while the
    closed-issue sweep expires them. Upstream master treats dismissal as
    deferral only for deferrable interactions, the blocked inbox does not apply
    that predicate, and attention labels those closed-task leftovers instead of
@@ -338,7 +331,7 @@ delete the rule instead of carrying a parallel fork divergence.
    in Mine or Decisions.
    Candidate for upstreaming; if upstream ships equivalent inbox visibility
    without weakening execution gates, take upstream's version and drop this rule.
-6. **OAuth reconsent resets the default organization grant's refresh lifecycle.**
+5. **OAuth reconsent resets the default organization grant's refresh lifecycle.**
    `providerTenantWithOauth` in `ensureDefaultOrganizationGrant`
    (`server/src/services/tool-access/connections/organization-grant.ts`)
    drops `refreshLease`, `accessTokenExpiresAt` and `refreshedAt` from the
@@ -358,7 +351,7 @@ delete the rule instead of carrying a parallel fork divergence.
    (fork PR #9). Taking upstream's version reintroduces the permanent 422.
    Candidate for upstreaming; if upstream ships an equivalent reset of grant
    refresh state on reconsent, take upstream's version and drop this rule.
-7. **Hermes gateway session usage fallback uses cumulative-counter deltas.**
+6. **Hermes gateway session usage fallback uses cumulative-counter deltas.**
    `packages/adapters/hermes/src/gateway/server/execute.ts` must best-effort
    read `GET /api/sessions/{session_id}` after terminal runs whose payload lacks
    complete runtime identity or cache tokens, and
@@ -390,7 +383,7 @@ delete the rule instead of carrying a parallel fork divergence.
    coverage: `packages/adapters/hermes/src/gateway/server/execute.test.ts`
    session usage fallback tests, including "resolves the session id from run
    status when the SSE terminal omits it". Candidate for upstreaming.
-8. **Hermes run replies keep up to 20,000 characters.**
+7. **Hermes run replies keep up to 20,000 characters.**
    `HERMES_RUN_SUMMARY_MAX_CHARS` and `sliceHermesRunSummary` in
    `packages/adapters/hermes/src/shared/run-summary.ts` are shared by
    `packages/adapters/hermes/src/gateway/server/execute.ts` and

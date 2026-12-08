@@ -1529,6 +1529,24 @@ it("infers a remote provider turn until its own terminal event is durable", () =
   ).toBe(false);
 });
 
+it("holds a run terminal only while the run's last turn waits for the provider's own next turn", () => {
+  const event = (eventType: string, payload: Record<string, unknown> = {}, runId = "run") => ({ eventType, envelope: { runId, payload: { payload } } });
+  const waiting = event("turn.completed", { awaitingProviderTurn: true });
+  const held = (...events: ReturnType<typeof event>[]) => runnerdRecoveryInternals.runnerHoldsRunTerminal(events, "run");
+  expect(held(event("turn.started"), waiting)).toBe(true);
+  expect(held(event("turn.started"), waiting, event("turn.started", { origin: "provider" }), waiting)).toBe(true);
+  expect(held(waiting, event("item.completed", { kind: "usage" }))).toBe(true);
+  expect(held(waiting, event("run.terminal", {}, "earlier"))).toBe(true);
+  expect(held()).toBe(false);
+  expect(held(event("turn.completed"))).toBe(false);
+  expect(held(waiting, event("run.terminal"))).toBe(false);
+  expect(held(waiting, event("turn.started", { origin: "provider" }))).toBe(false);
+  expect(held(waiting, event("turn.completed"))).toBe(false);
+  expect(held(waiting, event("turn.interrupted"))).toBe(false);
+  expect(held(event("turn.completed", { awaitingProviderTurn: true }, "earlier"))).toBe(false);
+  expect(held(event("turn.failed", { awaitingProviderTurn: true }))).toBe(false);
+});
+
 it("accepts only the observed provider start correlated by the command result", () => {
   const requestedTurnId = "turn_lab_0123456789abcdef0123456789abcdef";
   expect(
@@ -3099,6 +3117,52 @@ it("passes only the Anthropic credential to Claude Managed runnerd", () => {
   expect(environment.DATABASE_URL).toBeUndefined();
 });
 
+it("forwards direct OpenCode provider API keys without leaking Paperclip controller credentials", () => {
+  const environment = createCapabilityRunnerdProviderEnvironment({
+    provider: "opencode",
+    options: {
+      provider: "opencode",
+      environment: {
+        PATH: "/bin",
+        OPENROUTER_API_KEY: "openrouter-canary",
+        OPENAI_API_KEY: "openai-canary",
+        ANTHROPIC_API_KEY: "anthropic-canary",
+        GEMINI_API_KEY: "gemini-canary",
+        GOOGLE_GENERATIVE_AI_API_KEY: "google-genai-canary",
+        XAI_API_KEY: "xai-canary",
+        GROQ_API_KEY: "groq-canary",
+        OPENCODE_API_KEY: "opencode-canary",
+        PAPERCLIP_API_KEY: "must-not-reach-provider",
+        DATABASE_URL: "must-not-reach-provider",
+      },
+    },
+    identity: {
+      runnerInstanceId: "runner-1",
+      environmentLeaseId: "lease-1",
+      runId: "run-1",
+      normalizedSessionId: "session-1",
+      turnId: "turn-1",
+      itemId: "item-1",
+    },
+    codexHome: "/isolated/codex-home",
+    runtimeContextPath: "/isolated/runtime-context.json",
+    hasRuntimeContext: false,
+  });
+  expect(environment).toMatchObject({
+    PATH: "/bin",
+    OPENROUTER_API_KEY: "openrouter-canary",
+    OPENAI_API_KEY: "openai-canary",
+    ANTHROPIC_API_KEY: "anthropic-canary",
+    GEMINI_API_KEY: "gemini-canary",
+    GOOGLE_GENERATIVE_AI_API_KEY: "google-genai-canary",
+    XAI_API_KEY: "xai-canary",
+    GROQ_API_KEY: "groq-canary",
+    OPENCODE_API_KEY: "opencode-canary",
+  });
+  expect(environment.PAPERCLIP_API_KEY).toBeUndefined();
+  expect(environment.DATABASE_URL).toBeUndefined();
+});
+
 it("uses file-backed AWS workload identity without forwarding access keys or Paperclip tokens", () => {
   const environment = createCapabilityRunnerdProviderEnvironment({
     provider: "aws_agentcore",
@@ -3913,6 +3977,36 @@ it("binds a durable semantic result to the active provider turn", () => {
       reportedWorkDisposition: "done",
     },
   });
+});
+
+it("strips runnerFallback from rehydrated results and marks them with the process-local fallback symbol", () => {
+  const notification = rehydrateRunnerdResultNotification(
+    {
+      schema: "paperclip.run_result.v1",
+      reportedWorkDisposition: "done",
+      runnerFallback: true,
+    },
+    "opened-thread-1",
+    "provider-turn-1",
+    "item-fallback-1",
+  );
+  expect(notification).toMatchObject({
+    threadId: "opened-thread-1",
+    turnId: "provider-turn-1",
+    itemId: "item-fallback-1",
+    result: {
+      schema: "paperclip.run_result.v1",
+      reportedWorkDisposition: "done",
+    },
+  });
+  expect("runnerFallback" in (notification.result as Record<string, unknown>)).toBe(false);
+  expect(
+    Object.getOwnPropertySymbols(notification).some(
+      (sym) =>
+        sym.description === "paperclip.runnerd.synthesized-fallback"
+        && (notification as Record<PropertyKey, unknown>)[sym] === true,
+    ),
+  ).toBe(true);
 });
 
 it.each(["summary", "detail"])("preserves canonical reasoning %s deltas without publishing assistant text", (channel) => {
