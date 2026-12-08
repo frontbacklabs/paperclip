@@ -349,7 +349,9 @@ export async function admitExplicitNativeContinuation(input: {
       sourceChecks.push({ cause: "native_continuation_requires_reconciliation", evidence: { runId: latest.id } });
     }
   }
-  if (queuedInterrupt && !sourceChecks.length) {
+  // Native queued sends need continuation evidence dispatch can re-verify;
+  // other chat interrupts may start fresh when no recovery hold exists.
+  if (nativeQueuedSend && !sourceChecks.length) {
     const targetRunId = z.string().guid().safeParse(interruptIntent?.targetRunId);
     const [stopped] = await db.select({ id: heartbeatRuns.id, status: heartbeatRuns.status, runtimeMode: heartbeatRuns.runtimeMode })
       .from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.agentId, agentId),
