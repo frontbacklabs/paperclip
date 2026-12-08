@@ -412,20 +412,21 @@ delete the rule instead of carrying a parallel fork divergence.
    the same POST route's service call,
    `server/src/services/plugin-host-services.ts` when `authorAgentId` is set,
    `server/src/services/native-runtime/paperclip-runner-tool-authority.ts`
-   (`request_human_input`), `server/src/services/native-runtime/native-question-bridge.ts`,
-   and the runtime-question fallback in
-   `server/src/services/native-runtime/native-session-executor.ts`. The gate
-   includes the service's server-owned chat-recipient default. Agents must open
-   human inbox cards with the BLUF, and clients kept skipping it, so the fork
-   enforces it server-side. Board users, agent-addressed or unaddressed cards,
-   non-card kinds, and server-owned card builders (tool/secret/OAuth/plan/
+   (`request_human_input`). Native provider-elicitation projection and its
+   durable fallback stay outside the gate because Codex question sets cannot
+   carry a form description, so enforcement there rejects every such question.
+   The gate includes the service's server-owned chat-recipient default. Agents
+   must open human inbox cards with the BLUF, and clients kept skipping it, so
+   the fork enforces it server-side. Board users, agent-addressed or
+   unaddressed cards, non-card kinds, and server-owned card builders (tool/secret/OAuth/plan/
    onboarding/status-decision cards) stay outside the gate. Taking upstream's
    versions of these files removes the 422 `card_bluf_required` rejection and
    lets agents post non-BLUF cards into a person's Inbox again. Regression
    coverage: `server/src/services/card-bluf.test.ts`,
    `server/src/__tests__/issue-thread-interaction-routes.test.ts`,
    `server/src/__tests__/issue-thread-interactions-service.test.ts`,
-   `server/src/__tests__/agent-interaction-mutations.test.ts`, and
-   `server/src/services/native-runtime/paperclip-runner-tool-authority.test.ts`.
+   `server/src/__tests__/agent-interaction-mutations.test.ts`,
+   `server/src/services/native-runtime/paperclip-runner-tool-authority.test.ts`,
+   and `server/src/services/native-runtime/paperclip-control-plane-port.test.ts`.
    Not an upstreaming candidate in this exact form because the remediation names
    the fork's card.py BLUF contract.
