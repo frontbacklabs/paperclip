@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import {
   activityLog,
   agentApiKeys,
+  agentWakeupRequests,
   agents,
   authUsers,
   boardEvents,
@@ -21,6 +22,7 @@ import {
   issueLabels,
   issueRelations,
   issues,
+  issueThreadInteractions,
   type Db,
 } from "@paperclipai/db";
 import { actorMiddleware } from "../middleware/auth.js";
@@ -29,6 +31,7 @@ import { headlessChannelsSchemasRoutes } from "../routes/headless-channels-schem
 import { headlessIdentityRoutes } from "../routes/headless-identity.js";
 import { issueRoutes } from "../routes/issues.js";
 import { getTaskDrainStatus, heartbeatService } from "../services/heartbeat.js";
+import { issueService } from "../services/issues.js";
 import { createLocalDiskStorageProvider } from "../storage/local-disk-provider.js";
 import { createStorageService } from "../storage/service.js";
 import {
@@ -105,11 +108,13 @@ describeEmbeddedPostgres(
     beforeEach(async () => {
       await db.delete(activityLog);
       await db.delete(boardEvents);
+      await db.delete(issueThreadInteractions);
       await db.delete(issueComments);
       await db.delete(issueRelations);
       await db.delete(issueLabels);
       await db.delete(issueCreateIdempotencyKeys);
       await db.delete(heartbeatRuns);
+      await db.delete(agentWakeupRequests);
       await db.delete(issues);
       await db.delete(channelAccessMembers);
       await db.delete(channels);
@@ -414,6 +419,226 @@ describeEmbeddedPostgres(
       expect(clearedChannelPatch.body.channelPath).toBeNull();
       expect(clearedChannelPatch.body.scope).toBe("board");
       expect(clearedChannelPatch.body.kvLabels).toEqual({ stage: "review" });
+    });
+
+    it("stores agent-authored PR references as markdown links and leaves board-authored comments verbatim", async () => {
+      const app = buildApp();
+
+      const runOriginRes = await request(app)
+        .post(`/api/companies/${companyId}/issues`)
+        .set("x-test-user-id", ownerUserId)
+        .send({ title: "Run origin for PR reference rewrite" })
+        .expect(201);
+      const createRun = await bindRunningAgentRun(runOriginRes.body.id, workerAgentId);
+      const createHeaders = {
+        Authorization: `Bearer ${workerToken}`,
+        "x-paperclip-run-id": createRun.id,
+      };
+
+      const createdRes = await request(app)
+        .post(`/api/companies/${companyId}/issues`)
+        .set(createHeaders)
+        .send({
+          title: "Agent PR reference rewrite",
+          description: "Implements ren-web#7.",
+          assigneeAgentId: workerAgentId,
+          status: "backlog",
+        })
+        .expect(201);
+      const issueId = createdRes.body.id as string;
+      const run = await bindRunningAgentRun(issueId, workerAgentId);
+      const agentHeaders = {
+        Authorization: `Bearer ${workerToken}`,
+        "x-paperclip-run-id": run.id,
+      };
+      const expectedDescription =
+        "Implements [ren-web#7](https://github.com/frontbacklabs/ren-web/pull/7).";
+      expect(createdRes.body.description).toBe(expectedDescription);
+      const [storedCreatedIssue] = await db
+        .select()
+        .from(issues)
+        .where(eq(issues.id, issueId));
+      expect(storedCreatedIssue?.description).toBe(expectedDescription);
+
+      const patchedRes = await request(app)
+        .patch(`/api/issues/${issueId}`)
+        .set(agentHeaders)
+        .send({
+          description: "Documents paperclip#24.",
+          comment: "Tracks ren-backend#267.",
+        })
+        .expect(200);
+      expect(patchedRes.body.description).toBe(
+        "Documents [paperclip#24](https://github.com/frontbacklabs/paperclip/pull/24).",
+      );
+      const [storedPatchedIssue] = await db
+        .select()
+        .from(issues)
+        .where(eq(issues.id, issueId));
+      expect(storedPatchedIssue?.description).toBe(patchedRes.body.description);
+
+      const patchCommentId = patchedRes.body.comment.id as string;
+      const [storedPatchComment] = await db
+        .select()
+        .from(issueComments)
+        .where(eq(issueComments.id, patchCommentId));
+      expect(storedPatchComment?.body).toBe(
+        "Tracks [ren-backend#267](https://github.com/frontbacklabs/ren-backend/pull/267).",
+      );
+
+      const agentCommentRes = await request(app)
+        .post(`/api/issues/${issueId}/comments`)
+        .set(agentHeaders)
+        .send({ body: "Fixed open-wearables#3." })
+        .expect(201);
+      const [storedAgentComment] = await db
+        .select()
+        .from(issueComments)
+        .where(eq(issueComments.id, agentCommentRes.body.id as string));
+      expect(storedAgentComment?.body).toBe(
+        "Fixed [open-wearables#3](https://github.com/frontbacklabs/open-wearables/pull/3).",
+      );
+
+      const boardCommentBody = "Human note ren-backend#267.";
+      const boardCommentRes = await request(app)
+        .post(`/api/issues/${issueId}/comments`)
+        .set("x-test-user-id", ownerUserId)
+        .send({ body: boardCommentBody })
+        .expect(201);
+      const [storedBoardComment] = await db
+        .select()
+        .from(issueComments)
+        .where(eq(issueComments.id, boardCommentRes.body.id as string));
+      expect(storedBoardComment?.body).toBe(boardCommentBody);
+
+      const interactionRes = await request(app)
+        .post(`/api/issues/${issueId}/interactions`)
+        .set(agentHeaders)
+        .send({
+          kind: "request_confirmation",
+          payload: {
+            version: 1,
+            prompt: "Apply ren-web#7?",
+            acceptLabel: "Accept ren-bbb#5",
+            rejectLabel: "Reject paperclip#24",
+            detailsMarkdown: "See ren-backend#267.",
+          },
+        })
+        .expect(201);
+      expect(interactionRes.body.payload).toMatchObject({
+        prompt: "Apply ren-web#7?",
+        acceptLabel: "Accept ren-bbb#5",
+        rejectLabel: "Reject paperclip#24",
+        detailsMarkdown:
+          "See [ren-backend#267](https://github.com/frontbacklabs/ren-backend/pull/267).",
+      });
+      const [storedInteraction] = await db
+        .select()
+        .from(issueThreadInteractions)
+        .where(eq(issueThreadInteractions.id, interactionRes.body.id as string));
+      expect(storedInteraction?.payload).toMatchObject({
+        prompt: "Apply ren-web#7?",
+        acceptLabel: "Accept ren-bbb#5",
+        rejectLabel: "Reject paperclip#24",
+        detailsMarkdown:
+          "See [ren-backend#267](https://github.com/frontbacklabs/ren-backend/pull/267).",
+      });
+
+      const headlessPostRes = await request(app)
+        .post(`/api/companies/${companyId}/channels/posts`)
+        .set(agentHeaders)
+        .send({
+          channel: "build/pr-links",
+          text: "Headless links\n\nDetails ren-web#7.",
+        })
+        .expect(201);
+      const expectedHeadlessDescription =
+        "Headless links\n\nDetails [ren-web#7](https://github.com/frontbacklabs/ren-web/pull/7).";
+      expect(headlessPostRes.body.description).toBe(expectedHeadlessDescription);
+      const headlessIssueId = headlessPostRes.body.id as string;
+      const [storedHeadlessIssue] = await db
+        .select()
+        .from(issues)
+        .where(eq(issues.id, headlessIssueId));
+      expect(storedHeadlessIssue?.description).toBe(expectedHeadlessDescription);
+
+      const coalescedCommentRes = await request(app)
+        .post(`/api/issues/${headlessIssueId}/comments`)
+        .set(agentHeaders)
+        .send({ body: "Coalesced ren-bbb#5." })
+        .expect(201);
+      const [storedCoalescedComment] = await db
+        .select()
+        .from(issueComments)
+        .where(eq(issueComments.id, coalescedCommentRes.body.id as string));
+      expect(storedCoalescedComment?.body).toBe(
+        "Coalesced [ren-bbb#5](https://github.com/frontbacklabs/ren-bbb/pull/5).",
+      );
+
+      const serializedCommentRes = await request(app)
+        .post(`/api/issues/${headlessIssueId}/comments`)
+        .set(agentHeaders)
+        .send({
+          body: "Serialized paperclip#24.",
+          idempotencyKey: `pr-links-${randomUUID()}`,
+        })
+        .expect(201);
+      const [storedSerializedComment] = await db
+        .select()
+        .from(issueComments)
+        .where(eq(issueComments.id, serializedCommentRes.body.id as string));
+      expect(storedSerializedComment?.body).toBe(
+        "Serialized [paperclip#24](https://github.com/frontbacklabs/paperclip/pull/24).",
+      );
+
+      const headlessPatchRes = await request(app)
+        .patch(`/api/issues/${headlessIssueId}`)
+        .set(agentHeaders)
+        .send({ description: "Headless patch open_wearables#3." })
+        .expect(200);
+      const expectedHeadlessPatchDescription =
+        "Headless patch [open_wearables#3](https://github.com/frontbacklabs/open_wearables/pull/3).";
+      expect(headlessPatchRes.body.description).toBe(expectedHeadlessPatchDescription);
+      const [storedHeadlessPatchIssue] = await db
+        .select()
+        .from(issues)
+        .where(eq(issues.id, headlessIssueId));
+      expect(storedHeadlessPatchIssue?.description).toBe(expectedHeadlessPatchDescription);
+
+      const batchRes = await request(app)
+        .post(`/api/companies/${companyId}/issues/batch`)
+        .set(agentHeaders)
+        .send({
+          channel: "build/pr-links",
+          tasks: [{
+            title: "Batch PR references",
+            description: "Batch open-wearables#3.",
+          }],
+        })
+        .expect(201);
+      const batchIssueId = batchRes.body.tasks[0]?.issue?.id as string;
+      const [storedBatchIssue] = await db
+        .select()
+        .from(issues)
+        .where(eq(issues.id, batchIssueId));
+      expect(storedBatchIssue?.description).toBe(
+        "Batch [open-wearables#3](https://github.com/frontbacklabs/open-wearables/pull/3).",
+      );
+
+      const maxLengthBody = `${"x".repeat(19_990)} ren-web#7`;
+      expect(maxLengthBody).toHaveLength(20_000);
+      const maxLengthComment = await issueService(db).addComment(
+        issueId,
+        maxLengthBody,
+        { agentId: workerAgentId },
+        { bodyMaxLength: 20_000 },
+      );
+      expect(maxLengthComment.body).toBe(maxLengthBody);
+      const [storedMaxLengthComment] = await db
+        .select()
+        .from(issueComments)
+        .where(eq(issueComments.id, maxLengthComment.id));
+      expect(storedMaxLengthComment?.body).toBe(maxLengthBody);
     });
 
     it("enforces resultSchemaRef with 422 result_schema_validation_failed when an agent transitions to done, while allowing in_review stage yields and board overrides", async () => {

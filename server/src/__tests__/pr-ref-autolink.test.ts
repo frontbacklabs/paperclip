@@ -1,0 +1,192 @@
+import { describe, expect, it } from "vitest";
+import {
+  autolinkPrRefs,
+  autolinkPrRefsForAgent,
+  autolinkPrRefsWithinLimit,
+  hasAgentOnlyAuthorship,
+} from "../services/pr-ref-autolink.js";
+
+function linked(visible: string, repo: string, number: number | string) {
+  return `[${visible}](https://github.com/frontbacklabs/${repo}/pull/${number})`;
+}
+
+describe("autolinkPrRefs", () => {
+  it("rewrites a plain bare ref", () => {
+    expect(autolinkPrRefs("See ren-backend#267 for details")).toBe(
+      `See ${linked("ren-backend#267", "ren-backend", 267)} for details`,
+    );
+  });
+
+  it("rewrites multiple refs in one text", () => {
+    expect(autolinkPrRefs("ren-web#7 and paperclip#24")).toBe(
+      `${linked("ren-web#7", "ren-web", 7)} and ${linked("paperclip#24", "paperclip", 24)}`,
+    );
+  });
+
+  it("preserves a frontbacklabs prefix in the visible text without duplicating it in the URL", () => {
+    expect(autolinkPrRefs("frontbacklabs/ren-swift#12")).toBe(
+      linked("frontbacklabs/ren-swift#12", "ren-swift", 12),
+    );
+  });
+
+  it("matches repos case-insensitively and lowercases only the URL repo", () => {
+    expect(autolinkPrRefs("ReN-Web#7 and FrontBackLabs/Paperclip#24")).toBe(
+      `${linked("ReN-Web#7", "ren-web", 7)} and ${linked("FrontBackLabs/Paperclip#24", "paperclip", 24)}`,
+    );
+  });
+
+  it.each([
+    ["paperclip#24", "paperclip", 24],
+    ["open-wearables#3", "open-wearables", 3],
+    ["open_wearables#3", "open_wearables", 3],
+    ["ren-design-system#12", "ren-design-system", 12],
+    ["ren-bbb#5", "ren-bbb", 5],
+  ])("rewrites %s", (visible, repo, number) => {
+    expect(autolinkPrRefs(`see ${visible}`)).toBe(`see ${linked(visible, repo, number)}`);
+  });
+
+  it.each([".", ",", ")", ":"])("keeps trailing punctuation %s outside the link", (punctuation) => {
+    const input = `see ren-web#7${punctuation}`;
+    expect(autolinkPrRefs(input)).toBe(
+      `see ${linked("ren-web#7", "ren-web", 7)}${punctuation}`,
+    );
+  });
+
+  it("rewrites refs at the start and end of text and lines", () => {
+    expect(autolinkPrRefs("ren-web#7")).toBe(linked("ren-web#7", "ren-web", 7));
+    expect(autolinkPrRefs("first line\nren-web#7")).toBe(
+      `first line\n${linked("ren-web#7", "ren-web", 7)}`,
+    );
+    expect(autolinkPrRefs("ren-web#7\nlast line")).toBe(
+      `${linked("ren-web#7", "ren-web", 7)}\nlast line`,
+    );
+  });
+
+  it("leaves refs already inside markdown link text or target untouched", () => {
+    expect(autolinkPrRefs("[ren-web#7](https://github.com/frontbacklabs/ren-web/pull/7)")).toBe(
+      "[ren-web#7](https://github.com/frontbacklabs/ren-web/pull/7)",
+    );
+    expect(autolinkPrRefs("[see ren-web#7](https://example.com/docs)")).toBe(
+      "[see ren-web#7](https://example.com/docs)",
+    );
+    expect(autolinkPrRefs("[x](https://example.com/a/ren-web#7)")).toBe(
+      "[x](https://example.com/a/ren-web#7)",
+    );
+    expect(autolinkPrRefs("[see ren-web#7](https://example.com/it's)")).toBe(
+      "[see ren-web#7](https://example.com/it's)",
+    );
+    expect(autolinkPrRefs("[see `]` ren-web#7](https://example.com/docs)")).toBe(
+      "[see `]` ren-web#7](https://example.com/docs)",
+    );
+  });
+
+  it("leaves refs inside bare URLs and autolinks untouched", () => {
+    expect(autolinkPrRefs("https://example.com/a/ren-web#7")).toBe(
+      "https://example.com/a/ren-web#7",
+    );
+    expect(autolinkPrRefs("<https://example.com/a/ren-web#7>")).toBe(
+      "<https://example.com/a/ren-web#7>",
+    );
+  });
+
+  it("leaves refs inside inline code spans untouched", () => {
+    expect(autolinkPrRefs("use `ren-web#7` here")).toBe("use `ren-web#7` here");
+    expect(autolinkPrRefs("use ``ren-web#7`` here")).toBe("use ``ren-web#7`` here");
+    expect(autolinkPrRefs("use `` `ren-web#7` `` here")).toBe("use `` `ren-web#7` `` here");
+    expect(autolinkPrRefs("use `ren-web#7\\` here")).toBe("use `ren-web#7\\` here");
+    expect(autolinkPrRefs("use \\`ren-web#7\\` here")).toBe(
+      "use \\`" + linked("ren-web#7", "ren-web", 7) + "\\` here",
+    );
+  });
+
+  it("leaves refs inside fenced code blocks untouched", () => {
+    const backtickFence = "```ts\nren-web#7\n```\nren-web#8";
+    expect(autolinkPrRefs(backtickFence)).toBe(
+      `\`\`\`ts\nren-web#7\n\`\`\`\n${linked("ren-web#8", "ren-web", 8)}`,
+    );
+
+    const tildeFence = "~~~json\nren-web#7\n~~~\nren-web#8";
+    expect(autolinkPrRefs(tildeFence)).toBe(
+      `~~~json\nren-web#7\n~~~\n${linked("ren-web#8", "ren-web", 8)}`,
+    );
+  });
+
+  it("treats an unclosed fence as code through end of text", () => {
+    expect(autolinkPrRefs("```\nren-web#7\npaperclip#24")).toBe(
+      "```\nren-web#7\npaperclip#24",
+    );
+  });
+
+  it("leaves PR #12, unrelated #12, issue#5, and ren#5 untouched", () => {
+    expect(autolinkPrRefs("PR #12 and #12 and issue#5 and ren#5")).toBe(
+      "PR #12 and #12 and issue#5 and ren#5",
+    );
+  });
+
+  it("leaves refs preceded by a slash, bracket, or word character untouched", () => {
+    expect(autolinkPrRefs("foo/ren-web#7 xren-web#8 [ren-web#9")).toBe(
+      "foo/ren-web#7 xren-web#8 [ren-web#9",
+    );
+  });
+
+  it("is idempotent", () => {
+    const input = [
+      "See ren-backend#267 and frontbacklabs/ren-swift#12.",
+      "",
+      "```ts",
+      "ren-web#7",
+      "```",
+      "",
+      "`paperclip#24` and open_wearables#3",
+    ].join("\n");
+    const once = autolinkPrRefs(input);
+    expect(autolinkPrRefs(once)).toBe(once);
+  });
+
+  it("does not let one rewritten ref create a new boundary for an adjacent ref", () => {
+    const input = "ren-web#7paperclip#24";
+    expect(autolinkPrRefs(input)).toBe(input);
+    expect(autolinkPrRefs(autolinkPrRefs(input))).toBe(autolinkPrRefs(input));
+  });
+
+  it("falls back to the original text when the rewritten text would exceed the field limit", () => {
+    const original = "ren-web#7";
+    const rewritten = autolinkPrRefs(original);
+    expect(rewritten).not.toBe(original);
+    expect(autolinkPrRefsWithinLimit(original, original.length)).toBe(original);
+    expect(autolinkPrRefsWithinLimit(original, rewritten.length)).toBe(rewritten);
+  });
+
+  it("measures ordinary Zod max lengths in Unicode code points and opt-in limits in UTF-16 length", () => {
+    const original = `${"😀".repeat(19_900)} ren-web#7`;
+    const rewritten = autolinkPrRefs(original);
+    expect(autolinkPrRefsWithinLimit(original, 20_000)).toBe(rewritten);
+    expect(autolinkPrRefsWithinLimit(original, 20_000, "utf16")).toBe(original);
+  });
+});
+
+describe("agent authorship helpers", () => {
+  it("detects agent-only authors and rejects human, hybrid, and system authors", () => {
+    expect(hasAgentOnlyAuthorship("agent-1", null)).toBe(true);
+    expect(hasAgentOnlyAuthorship("agent-1")).toBe(true);
+    expect(hasAgentOnlyAuthorship("agent-1", "user-1")).toBe(false);
+    expect(hasAgentOnlyAuthorship(null, null)).toBe(false);
+    expect(hasAgentOnlyAuthorship(null, "user-1")).toBe(false);
+  });
+
+  it("rewrites agent text and leaves human or system text verbatim", () => {
+    const input = "see ren-web#7";
+    const rewritten = autolinkPrRefs(input);
+    expect(autolinkPrRefsForAgent(input, "agent-1", null)).toBe(rewritten);
+    expect(autolinkPrRefsForAgent(input, "agent-1", "user-1")).toBe(input);
+    expect(autolinkPrRefsForAgent(input, null, null)).toBe(input);
+  });
+
+  it("applies max-length fallback for agent text", () => {
+    const input = "ren-web#7";
+    expect(autolinkPrRefsForAgent(input, "agent-1", null, input.length)).toBe(input);
+    expect(autolinkPrRefsForAgent(input, "agent-1", null, autolinkPrRefs(input).length)).toBe(
+      autolinkPrRefs(input),
+    );
+  });
+});

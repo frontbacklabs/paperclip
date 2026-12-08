@@ -336,6 +336,72 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     expect(answered.status).toBe("answered");
   });
 
+  it("autolinks canonical question-set descriptions for agent-authored cards only", async () => {
+    const { companyId, issueId, agentId } = await seedSourceQuestionFixture({});
+    const issue = { id: issueId, companyId };
+    const questionSet = {
+      schema: "paperclip.question_set.v1" as const,
+      description: "Choose after ren-web#7.",
+      questions: [{
+        id: "scope",
+        prompt: "Use ren-backend#267?",
+        helpText: "Help paperclip#24",
+        required: true,
+        answerMode: "single_select" as const,
+        options: [{ id: "all", label: "All ren-bbb#5" }],
+      }],
+    };
+    const input = {
+      kind: "ask_user_questions" as const,
+      payload: { version: 1 as const, questionSet },
+    };
+
+    const created = await interactionsSvc.create(issue, input, { agentId });
+    if (created.kind !== "ask_user_questions") throw new Error("expected questions");
+    expect(created.payload.questionSet?.description).toBe(
+      "Choose after [ren-web#7](https://github.com/frontbacklabs/ren-web/pull/7).",
+    );
+    expect(created.payload.questionSet?.questions[0]).toMatchObject({
+      prompt: "Use ren-backend#267?",
+      helpText: "Help paperclip#24",
+    });
+    expect(created.payload.questionSet?.questions[0]?.options?.[0]?.label).toBe("All ren-bbb#5");
+    expect(created.payload.questions[0]?.prompt).toBe("Use ren-backend#267?");
+    expect(created.payload.questions[0]?.options?.[0]?.label).toBe("All ren-bbb#5");
+
+    const boardCreated = await interactionsSvc.create(issue, input, { userId: "local-board" });
+    if (boardCreated.kind !== "ask_user_questions") throw new Error("expected questions");
+    expect(boardCreated.payload.questionSet?.description).toBe("Choose after ren-web#7.");
+  });
+
+  it("autolinks confirmation detailsMarkdown while leaving raw prompt and labels untouched", async () => {
+    const { companyId, issueId, agentId } = await seedSourceQuestionFixture({});
+    const issue = { id: issueId, companyId };
+    const input = {
+      kind: "request_confirmation" as const,
+      payload: {
+        version: 1 as const,
+        prompt: "Apply ren-web#7?",
+        acceptLabel: "Accept ren-bbb#5",
+        rejectLabel: "Reject paperclip#24",
+        detailsMarkdown: "See ren-backend#267.",
+      },
+    };
+
+    const created = await interactionsSvc.create(issue, input, { agentId });
+    if (created.kind !== "request_confirmation") throw new Error("expected confirmation");
+    expect(created.payload.detailsMarkdown).toBe(
+      "See [ren-backend#267](https://github.com/frontbacklabs/ren-backend/pull/267).",
+    );
+    expect(created.payload.prompt).toBe("Apply ren-web#7?");
+    expect(created.payload.acceptLabel).toBe("Accept ren-bbb#5");
+    expect(created.payload.rejectLabel).toBe("Reject paperclip#24");
+
+    const boardCreated = await interactionsSvc.create(issue, input, { userId: "local-board" });
+    if (boardCreated.kind !== "request_confirmation") throw new Error("expected confirmation");
+    expect(boardCreated.payload.detailsMarkdown).toBe("See ren-backend#267.");
+  });
+
   it("rejects canonical text and custom answers that violate constraints before resolution", async () => {
     const { companyId, issueId } = await seedSourceQuestionFixture({});
     const issue = { id: issueId, companyId };

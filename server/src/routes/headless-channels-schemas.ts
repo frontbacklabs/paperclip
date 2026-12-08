@@ -101,6 +101,7 @@ import {
   touchChannelsLastActivity,
 } from "../services/headless-common.js";
 import { executeCoalescedHeadlessComment } from "../services/headless-comment-group-commit.js";
+import { autolinkPrRefsForAgent } from "../services/pr-ref-autolink.js";
 import { emitChatStartedIfFirstOwnerTurn } from "../services/product-telemetry.js";
 import {
   createBatchIssuesPlan,
@@ -782,7 +783,7 @@ export function headlessChannelsSchemasRoutes(
             authorUserId,
             authorType: actor.agentId ? "agent" : "user",
             actorProfile: actor.actorProfile,
-            body: bodyText,
+            body: autolinkPrRefsForAgent(bodyText, actor.agentId, authorUserId),
             kvLabels: mergedKvLabels,
             schemaBlocks: validatedBlocks,
             noSync: Boolean(b.internal),
@@ -861,7 +862,7 @@ export function headlessChannelsSchemasRoutes(
           actor,
           payload: {
             commentId: inserted!.id,
-            body: bodyText.slice(0, 4000),
+            body: inserted!.body.slice(0, 4000),
             blocks: validatedBlocks,
             labels: mergedKvLabels,
             internal: Boolean(b.internal),
@@ -1156,8 +1157,11 @@ export function headlessChannelsSchemasRoutes(
           updates.title = b.title.trim();
         }
         if (b.description !== undefined) {
-          updates.description =
-            typeof b.description === "string" ? b.description : null;
+          updates.description = autolinkPrRefsForAgent(
+            typeof b.description === "string" ? b.description : null,
+            actor.agentId,
+            actor.agentId ? null : (actor.userId ?? null),
+          );
         }
 
         const previousKv = (locked.kvLabels ?? {}) as Record<string, string>;
