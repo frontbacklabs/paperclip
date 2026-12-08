@@ -401,7 +401,7 @@ describeEmbeddedPostgres("chat channels: slack interactions and files", () => {
           trigger: "mention",
         });
         await qualifySetupRoundTrip(service, endpoint.id);
-        await service.test(endpoint.id, "owner-user");
+        await service.test(endpoint.id);
         const [conversation] = await service.listConversations(endpoint.id);
         if (!conversation) throw new Error("Expected Slack file conversation");
         const comment = await issueService(db).addComment(
