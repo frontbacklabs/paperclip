@@ -50,6 +50,17 @@ describe("hasCardBluf", () => {
     expect(hasCardBluf(`Details first.\n${validBluf}`)).toBe(false);
   });
 
+  it("preserves dotall field and Python whitespace semantics", () => {
+    expect(hasCardBluf(
+      "**LOE:** first line\nsecond LOE line\n" +
+      "**Task:** y\n" +
+      "**Need from you:** z\n" +
+      "**Why:** w",
+    )).toBe(true);
+    expect(hasCardBluf(`\x85${validBluf}`)).toBe(true);
+    expect(hasCardBluf(`\ufeff${validBluf}`)).toBe(false);
+  });
+
   it.each([
     ["LOE", "- **LOE:**\n- **Task:** y\n- **Need from you:** z\n- **Why:** w"],
     ["LOE with CRLF", "- **LOE:**\r\n- **Task:** y\r\n- **Need from you:** z\r\n- **Why:** w"],
@@ -66,6 +77,15 @@ describe("hasCardBluf", () => {
     ["undefined", undefined],
   ])("rejects %s markdown", (_name, markdown) => {
     expect(hasCardBluf(markdown)).toBe(false);
+  });
+
+  it("scans hostile dotall input without regex backtracking", () => {
+    const hostile =
+      `- **LOE:** ${"x\n".repeat(20_000)}` +
+      `- **Task:** ${"y\n".repeat(20_000)}` +
+      "- **Need from you:** z\n" +
+      "- **Why:**";
+    expect(hasCardBluf(hostile)).toBe(false);
   });
 });
 
