@@ -398,9 +398,9 @@ describeEmbeddedPostgres("routine dispatch on a bounded connection pool", () => 
   }, 30_000);
 
   it("keeps the dispatch lock while the wakeup outlasts the idle-in-transaction timeout", async () => {
-    const [{ name }] = await adminDb.execute<{ name: string }>(sql`select current_user as name`);
-    const role = sql.identifier(String(name));
-    await adminDb.execute(sql`alter role ${role} set idle_in_transaction_session_timeout = '1s'`);
+    const [{ name }] = await adminDb.execute<{ name: string }>(sql`select current_database() as name`);
+    const database = sql.identifier(String(name));
+    await adminDb.execute(sql`alter database ${database} set idle_in_transaction_session_timeout = '1s'`);
     try {
       const f = await seedFixture({
         maxConnections: 1,
@@ -415,7 +415,7 @@ describeEmbeddedPostgres("routine dispatch on a bounded connection pool", () => 
       expect(run.status).toBe("issue_created");
       expect(await f.routineIssues()).toHaveLength(1);
     } finally {
-      await adminDb.execute(sql`alter role ${role} reset idle_in_transaction_session_timeout`);
+      await adminDb.execute(sql`alter database ${database} reset idle_in_transaction_session_timeout`);
     }
   }, 30_000);
 
