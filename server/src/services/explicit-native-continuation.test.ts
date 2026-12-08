@@ -660,14 +660,14 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     else expect(result).toBeNull();
   });
 
-  it("dispatches a verified user comment immediately after an operator stop", async () => {
+  it("dispatches a verified user comment immediately after a confirmed Hermes operator stop", async () => {
     const f = await seed();
     await db.update(agents).set({ adapterType: "hermes_gateway" }).where(eq(agents.id, f.agentId));
     await db.delete(nativeRunFinalizations).where(eq(nativeRunFinalizations.runId, f.sourceRunId));
     await db.update(issues).set({ status: "in_progress" }).where(eq(issues.id, f.issueId));
     await db.update(heartbeatRuns).set({ runtimeMode: "legacy", nativeIssueId: null, status: "cancelled", errorCode: "cancelled",
-      processPid: null, processGroupId: null,
-      resultJson: { cancellation: { source: "operator", expected: true, initiator: { type: "user", id: f.actorId },
+      processPid: null, processGroupId: null, runnerProfileJson: { adapterDispatch: { adapterType: "hermes_gateway" } },
+      resultJson: { status: "cancelled", cancellation: { source: "operator", expected: true, initiator: { type: "user", id: f.actorId },
         reason: "Cancelled by a board operator", recordedAt: "2026-09-11T09:30:00Z" } },
     }).where(eq(heartbeatRuns.id, f.sourceRunId));
     await db.update(issueRecoveryActions).set({ status: "active", outcome: null, cause: "legacy_execution_requires_reconciliation" })
@@ -679,6 +679,32 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     expect(wake).not.toBeNull();
     const receipts = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, f.companyId));
     expect(receipts[0].status).not.toBe("deferred_issue_execution");
+    const actions = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
+    expect(actions[0]).toMatchObject({ status: "resolved", outcome: "cancelled" });
+  });
+
+  it("holds a verified user comment after an unconfirmed Hermes operator stop", async () => {
+    const f = await seed();
+    await db.update(agents).set({ adapterType: "hermes_gateway" }).where(eq(agents.id, f.agentId));
+    await db.delete(nativeRunFinalizations).where(eq(nativeRunFinalizations.runId, f.sourceRunId));
+    await db.update(issues).set({ status: "in_progress" }).where(eq(issues.id, f.issueId));
+    await db.update(heartbeatRuns).set({ runtimeMode: "legacy", nativeIssueId: null, status: "cancelled", errorCode: "cancelled",
+      processPid: null, processGroupId: null, runnerProfileJson: { adapterDispatch: { adapterType: "hermes_gateway" } },
+      resultJson: { cancellation: { source: "operator", expected: true, initiator: { type: "user", id: f.actorId },
+        reason: "Cancelled by a board operator", recordedAt: "2026-09-11T09:30:00Z" } },
+    }).where(eq(heartbeatRuns.id, f.sourceRunId));
+    await db.update(issueRecoveryActions).set({ status: "active", outcome: null, cause: "legacy_execution_requires_reconciliation" })
+      .where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
+    const wake = await heartbeatService(db).wakeup(f.agentId, { source: "on_demand", triggerDetail: "manual", reason: "issue_commented",
+      requestedByActorType: "user", requestedByActorId: f.actorId, payload: { issueId: f.issueId, commentId: f.commentId },
+      contextSnapshot: { source: "issue.comment", issueId: f.issueId, wakeCommentId: f.commentId },
+    });
+    expect(wake).toBeNull();
+    const [receipt] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, f.companyId));
+    expect(receipt).toMatchObject({ status: "deferred_issue_execution", runId: null,
+      payload: { executionWait: { reason: "process_identity_missing" } } });
+    const [action] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
+    expect(action.status).toBe("active");
   });
 
   it.each(["targeted", "no_active_target"])("delivers a queued interrupt once its operator-stopped native run is terminal: %s", async kind => {
