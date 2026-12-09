@@ -60,6 +60,22 @@ test("fails if the exact test title is missing", (t) => {
   assert.match(stderr, /FORK-WINS FAIL rule 1 "Keep the fork fix\.": missing test title "keeps the fix" \(fix\.test\.ts\)/);
 });
 
+test("finds scoped literals after multiline destructured parameters", (t) => {
+  const { status, stderr } = fixture(t, {
+    source: `
+const reader = {
+  async keepFix({
+    nested: { value } = { value: "a ) in the default" },
+    select = (entry) => entry,
+  }) {
+    keepThis();
+  },
+};
+`,
+  });
+  assert.equal(status, 0, stderr);
+});
+
 test("accepts a parameterized test's literal title template", (t) => {
   const { status, stderr } = fixture(t, {
     tests: "it.each([\n  { value: true },\n])(\n  `keeps the fix`, () => {});\n",

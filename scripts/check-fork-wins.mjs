@@ -48,20 +48,41 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function maskSource(source, preserveStrings = false) {
+  return source.replace(/("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`)|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
+    (match, quoted) => preserveStrings && quoted ? quoted : match.replace(/[^\r\n]/g, " "));
+}
+
+function closingParen(source, open) {
+  let depth = 1;
+  for (let index = open + 1; index < source.length; index += 1) {
+    if (source[index] === "(") depth += 1;
+    if (source[index] === ")" && --depth === 0) return index;
+  }
+  return -1;
+}
+
 function functionScope(source, name) {
   const id = escapeRegExp(name);
+  const masked = maskSource(source);
   const declaration = new RegExp(
-    `^([ \\t]*)(?:export )?(?:(?:async )?function ${id}\\b|(?:const |let |var )?${id}\\s*=|(?:async )?${id}\\s*\\()`, "m",
-  ).exec(source);
+    `^([ \\t]*)(?:export )?(?:(?:async )?function ${id}\\b|(?:const |let |var )?${id}\\s*=|(?:async )?${id}(?=\\s*\\())`, "m",
+  ).exec(masked);
   if (!declaration) return null;
-  const rest = source.slice(declaration.index + declaration[0].length);
+  let start = declaration.index + declaration[0].length;
+  const parameters = /^\s*(?:async\s*)?(?:<[^>\n]+>\s*)?\(/.exec(masked.slice(start));
+  if (parameters) {
+    const end = closingParen(masked, start + parameters[0].length - 1);
+    if (end === -1) return null;
+    start = end + 1;
+  }
+  const rest = masked.slice(start);
   const next = new RegExp(`^${declaration[1]}(?:}|(?:export )?(?:(?:async )?function |const |let |var |class |(?:async )?\\w+\\())`, "m").exec(rest);
-  return rest.slice(0, next?.index ?? rest.length);
+  return source.slice(start, start + (next?.index ?? rest.length));
 }
 
 function testTitles(source) {
-  const withoutComments = source.replace(/("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`)|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
-    (match, quoted) => quoted ?? match.replace(/[^\r\n]/g, " "));
+  const withoutComments = maskSource(source, true);
   const calls = withoutComments.matchAll(/^[ \t]*(?:it|test)(?:\.(?:only|skip|todo|concurrent|fails))*(?:\.each\([\s\S]*?\)\s*)?\(\s*(["'`])((?:\\[\s\S]|(?!\1)[^\\])*)\1\s*(?=[,)])/gm);
   return new Set(Array.from(calls, (call) => call[2]));
 }
