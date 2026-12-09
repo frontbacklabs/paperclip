@@ -870,7 +870,8 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     await db.insert(agentWakeupRequests).values({ id: queueId, companyId: f.companyId, agentId: f.agentId,
       source: "automation", reason: "issue_commented", status: "deferred_issue_execution", requestedByActorType: "system",
       payload: { issueId: f.issueId, commentId: f.commentId, _paperclipWakeContext: { wakeCommentIds: [f.commentId] },
-        queuedCommentInterrupt: { actorId: f.actorId, requestedAt: new Date().toISOString(), targetRunId: f.sourceRunId } },
+        // Legacy receipts omit targetRunId; the interrupted run's queue receipt is the target evidence.
+        queuedCommentInterrupt: { actorId: f.actorId, requestedAt: new Date().toISOString() } },
     });
     return { ...f, queueId };
   }
