@@ -35,6 +35,8 @@ import { heartbeatService, persistHeartbeatRunProcessMetadata, type HeartbeatEnv
 import { getExecutionBlocker } from "./execution-blocker.js";
 import { createDurableChatWakeupRequest } from "./durable-chat-wakeup.js";
 import { recordNativeFinalizationFailure } from "./native-runtime/native-run-finalizer.js";
+import type { AdapterExecutionContext } from "@paperclipai/adapter-utils";
+import { execute as executeHermesGateway } from "@paperclipai/hermes-paperclip-adapter/gateway/server";
 const externalUrl = resolveExternalTestDatabaseUrl("PAPERCLIP_CONTINUATION_TEST_DATABASE_URL");
 const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTestSupport();
 (support.supported ? describe : describe.skip)("explicit native conversation continuation", () => {
@@ -705,6 +707,108 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
       payload: { executionWait: { reason: "process_identity_missing" } } });
     const [action] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
     expect(action.status).toBe("active");
+  });
+
+  async function hermesOperatorStopResultJson(): Promise<Record<string, unknown>> {
+    const controller = new AbortController();
+    let createCalls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        createCalls += 1;
+        return new Response(JSON.stringify({ run_id: "hermes-proof-run", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) return new Promise<Response>(() => {});
+      if (url.endsWith("/stop")) return new Response(JSON.stringify({ status: "stopping" }), { status: 200 });
+      if (url.endsWith("/v1/runs/hermes-proof-run") && init?.method === "GET") {
+        return new Response(JSON.stringify({ status: "cancelled" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: "running" }), { status: 200 });
+    }));
+    try {
+      const ctx: AdapterExecutionContext = {
+        runId: "paperclip-proof-run",
+        agent: { id: "agent-1", companyId: "company-1", name: "Hermes", adapterType: "hermes_gateway",
+          adapterConfig: { apiBaseUrl: "http://127.0.0.1:8642", apiKey: "secret-key", timeoutSec: 1 } },
+        runtime: { sessionId: null, sessionParams: null, sessionDisplayId: null, taskKey: null },
+        config: { apiBaseUrl: "http://127.0.0.1:8642", apiKey: "secret-key", timeoutSec: 1 },
+        context: { issueId: "issue-1", wakeReason: "manual", paperclipWake: { issue: { identifier: "PAP-1", title: "Do the thing" } } },
+        signal: controller.signal,
+        onCancellationReady: vi.fn(async () => undefined),
+        onLog: vi.fn(async () => undefined),
+        onMeta: vi.fn(async () => undefined),
+      };
+      const execution = executeHermesGateway(ctx);
+      await vi.waitFor(() => expect(createCalls).toBe(1));
+      controller.abort();
+      const result = await execution;
+      expect(result.resultJson).toMatchObject({ status: "cancelled",
+        executionCancellation: { state: "acknowledged", proof: "provider_api_stop_receipt" } });
+      return result.resultJson!;
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }
+
+  async function seedHermesQueuedInterrupt(terminalProof: boolean, recoveryStatus: "active" | "resolved" = "active") {
+    const f = await seed(), queueId = randomUUID();
+    const operatorStopResultJson = terminalProof ? await hermesOperatorStopResultJson() : {};
+    await db.update(agents).set({ adapterType: "hermes_gateway" }).where(eq(agents.id, f.agentId));
+    await db.delete(nativeRunFinalizations).where(eq(nativeRunFinalizations.runId, f.sourceRunId));
+    await db.update(issues).set({ status: "in_progress" }).where(eq(issues.id, f.issueId));
+    await db.update(heartbeatRuns).set({ runtimeMode: "legacy", nativeIssueId: null, nativeSessionId: null,
+      status: "cancelled", errorCode: "operator_interrupted", processPid: null, processGroupId: null,
+      runnerProfileJson: { adapterDispatch: { adapterType: "hermes_gateway" } },
+      resultJson: {
+        ...operatorStopResultJson,
+        operatorInterrupted: true, interruptionSource: "issue_comment_interrupt", interruptedIssueId: f.issueId,
+        interruptedByActorType: "user", interruptedByActorId: f.actorId, queuedCommentInterruptQueueId: queueId,
+        cancellation: { source: "queued_message", expected: true, initiator: { type: "user", id: f.actorId },
+          reason: "Interrupted to send queued messages", recordedAt: "2026-09-11T09:30:00Z" },
+      },
+    }).where(eq(heartbeatRuns.id, f.sourceRunId));
+    await db.update(issueRecoveryActions).set({ status: recoveryStatus, outcome: recoveryStatus === "resolved" ? "blocked" : null,
+      cause: "legacy_execution_requires_reconciliation",
+      ...(recoveryStatus === "resolved" ? { evidence: { runId: f.sourceRunId, automaticRecovery: {
+        policy: "preserve_without_replay_v1", replay: "blocked", actionOutcome: "unknown", runId: f.sourceRunId,
+      } } } : {}),
+    }).where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
+    await db.insert(agentWakeupRequests).values({ id: queueId, companyId: f.companyId, agentId: f.agentId,
+      source: "automation", reason: "issue_commented", status: "deferred_issue_execution", requestedByActorType: "system",
+      payload: { issueId: f.issueId, commentId: f.commentId, _paperclipWakeContext: { wakeCommentIds: [f.commentId] },
+        queuedCommentInterrupt: { actorId: f.actorId, requestedAt: new Date().toISOString(), targetRunId: f.sourceRunId } },
+    });
+    return { ...f, queueId };
+  }
+
+  it("delivers a queued interrupt after a confirmed Hermes operator stop", async () => {
+    const f = await seedHermesQueuedInterrupt(true);
+    const blocked: string[] = [];
+    const admission = await db.transaction(tx => admitExplicitNativeContinuation({ ...f, db: tx as unknown as typeof db,
+      queuedCommentInterruptId: f.queueId, dryRun: true, onBlocked: reason => blocked.push(reason) }));
+    expect(blocked).toEqual([]);
+    expect(admission).toMatchObject({ previousRunId: f.sourceRunId, queuedCommentInterruptId: f.queueId });
+
+    await heartbeatService(db).resumeQueuedCommentInterrupt(f.companyId, f.queueId);
+
+    const [receipt] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, f.queueId));
+    expect(receipt).toMatchObject({ status: "coalesced", runId: expect.any(String) });
+    expect(receipt.payload?.executionWait).toBeUndefined();
+  });
+
+  it("holds a queued interrupt after an unconfirmed Hermes operator stop", async () => {
+    const f = await seedHermesQueuedInterrupt(false);
+    const blocked: string[] = [];
+    const admission = await db.transaction(tx => admitExplicitNativeContinuation({ ...f, db: tx as unknown as typeof db,
+      queuedCommentInterruptId: f.queueId, dryRun: true, onBlocked: reason => blocked.push(reason) }));
+    expect(admission).toBeNull();
+    expect(blocked).toEqual(["process_identity_missing"]);
+
+    await heartbeatService(db).resumeQueuedCommentInterrupt(f.companyId, f.queueId);
+
+    const [receipt] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, f.queueId));
+    expect(receipt).toMatchObject({ status: "deferred_issue_execution", runId: null,
+      payload: { executionWait: { reason: "process_identity_missing" } } });
   });
 
   it.each(["targeted", "no_active_target"])("delivers a queued interrupt once its operator-stopped native run is terminal: %s", async kind => {

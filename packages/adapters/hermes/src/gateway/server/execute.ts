@@ -1221,6 +1221,24 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   await ctx.onLog("stdout", `[hermes-gateway] creating run at ${createRunUrl} (timeout=${timeoutSec}s, session=${strategy})\n`);
   await ctx.onLog("stdout", `[hermes-gateway] request headers (redacted): ${stringifyForLog(redactForLog(runHeaders, [], 0, redactText), 3_000)}\n`);
 
+  await ctx.onCancellationReady?.();
+  if (ctx.signal?.aborted) {
+    return {
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      errorCode: "cancelled",
+      errorMessage: "Hermes gateway execution was cancelled",
+      executionRecovery: { kind: "bootstrap", providerWorkStarted: false },
+      resultJson: {
+        executionCancellation: {
+          state: "acknowledged",
+          acknowledgedAt: new Date().toISOString(),
+        },
+      },
+    };
+  }
+
   let runId: string | null = null;
   try {
     // This adapter has no local child process, so crossing into the first
@@ -1275,10 +1293,71 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     if (timeoutMs <= 0) return;
     timeoutTimer = setTimeout(() => resolve("timeout"), timeoutMs);
   });
+  const cancellationListener: { current: (() => void) | null } = { current: null };
+  const cancellationPromise = ctx.signal
+    ? new Promise<"cancelled">((resolve) => {
+        if (ctx.signal!.aborted) {
+          resolve("cancelled");
+          return;
+        }
+        const onAbort = () => resolve("cancelled");
+        cancellationListener.current = onAbort;
+        ctx.signal!.addEventListener("abort", onAbort, { once: true });
+      })
+    : null;
 
-  const outcome = await Promise.race([state.terminalPromise, timeoutPromise]);
+  const outcome = await Promise.race([
+    state.terminalPromise,
+    timeoutPromise,
+    ...(cancellationPromise ? [cancellationPromise] : []),
+  ]);
   if (timeoutTimer) clearTimeout(timeoutTimer);
+  if (cancellationListener.current) ctx.signal?.removeEventListener("abort", cancellationListener.current);
   controller.abort();
+
+  if (outcome === "cancelled" || ctx.signal?.aborted) {
+    await ctx.onLog("stdout", `[hermes-gateway] operator cancellation requested for run ${runId}\n`);
+    await stopRun({ ctx, baseUrl, headers: eventHeaders, runId, redactText });
+    const finalStatus = await fetchFinalStatus({ baseUrl, headers: eventHeaders, runId, deadlineMs: STOP_GRACE_MS });
+    const terminalStatus = extractStatus(finalStatus);
+    const output = redactText(state.outputChunks.join("").trim());
+    const cancellationResult = {
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      errorCode: "cancelled",
+      errorMessage: "Hermes gateway execution was cancelled",
+      provider: "hermes_gateway",
+      resultJson: {
+        run_id: runId,
+        ...(terminalStatus ? { status: terminalStatus } : {}),
+        last_event: state.lastEventName,
+        ...(finalStatus ? { final_status: redactForLog(finalStatus, [], 0, redactText) } : {}),
+        ...(output ? { output } : {}),
+        ...(terminalStatus
+          ? {
+              executionCancellation: {
+                state: "acknowledged",
+                acknowledgedAt: new Date().toISOString(),
+                proof: "provider_api_stop_receipt",
+              },
+            }
+          : {}),
+      },
+      sessionParams: {
+        hermesRunId: runId,
+        strategy,
+      },
+      sessionDisplayId: sessionKey ? redactText(sessionKey) : null,
+    } satisfies AdapterExecutionResult;
+    if (!terminalStatus) {
+      await ctx.onLog(
+        "stderr",
+        `[hermes-gateway] operator cancellation for run ${runId} was not confirmed terminal within ${STOP_GRACE_MS}ms; leaving stop proof absent\n`,
+      );
+    }
+    return cancellationResult;
+  }
 
   if (outcome === "timeout") {
     await stopRun({ ctx, baseUrl, headers: eventHeaders, runId, redactText });
