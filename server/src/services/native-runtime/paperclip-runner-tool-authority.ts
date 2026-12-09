@@ -3758,7 +3758,7 @@ export class PaperclipRunnerToolAuthority {
             } : {}),
           },
         } as never, { agentId: this.binding.agentId, runId: this.binding.runId, userId: null, identityContextId },
-        { replayAcceptedInteractionIds, requireAcceptedReplay });
+        { replayAcceptedInteractionIds, requireAcceptedReplay, enforceCardBluf: true });
         if (interaction.sourceRunId !== this.binding.runId) return { interaction, disposition: "duplicate" };
         const activity = await persistActivity(tx, {
           companyId: this.binding.companyId,
