@@ -35,6 +35,7 @@ import { heartbeatService, persistHeartbeatRunProcessMetadata, type HeartbeatEnv
 import { getExecutionBlocker } from "./execution-blocker.js";
 import { createDurableChatWakeupRequest } from "./durable-chat-wakeup.js";
 import { recordNativeFinalizationFailure } from "./native-runtime/native-run-finalizer.js";
+import { requestTaskRetry } from "./task-retry.js";
 import type { AdapterExecutionContext } from "@paperclipai/adapter-utils";
 import { execute as executeHermesGateway } from "@paperclipai/hermes-paperclip-adapter/gateway/server";
 const externalUrl = resolveExternalTestDatabaseUrl("PAPERCLIP_CONTINUATION_TEST_DATABASE_URL");
@@ -709,6 +710,99 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     expect(action.status).toBe("active");
   });
 
+  async function seedResolvedHermesReplayHold() {
+    const f = await seed();
+    await db.update(agents).set({ adapterType: "hermes_gateway" }).where(eq(agents.id, f.agentId));
+    await db.delete(nativeRunFinalizations).where(eq(nativeRunFinalizations.runId, f.sourceRunId));
+    await db.update(issues).set({ status: "in_progress" }).where(eq(issues.id, f.issueId));
+    await db.update(heartbeatRuns).set({ runtimeMode: "legacy", nativeIssueId: null, nativeSessionId: null,
+      status: "cancelled", errorCode: "operator_interrupted", processPid: null, processGroupId: null,
+      runnerProfileJson: { adapterDispatch: { adapterType: "hermes_gateway" } },
+      resultJson: { stopReason: "cancelled" },
+    }).where(eq(heartbeatRuns.id, f.sourceRunId));
+    await db.update(issueRecoveryActions).set({ cause: "legacy_execution_requires_reconciliation",
+      status: "resolved", outcome: "blocked",
+      evidence: { runId: f.sourceRunId, automaticRecovery: {
+        policy: "preserve_without_replay_v1", replay: "blocked", actionOutcome: "unknown", runId: f.sourceRunId,
+      } },
+    }).where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
+    return f;
+  }
+
+  it("admits a verified person comment behind a resolved Hermes no-replay hold", async () => {
+    const f = await seedResolvedHermesReplayHold();
+    const wake = await heartbeatService(db).wakeup(f.agentId, { source: "on_demand", triggerDetail: "manual", reason: "issue_commented",
+      requestedByActorType: "user", requestedByActorId: f.actorId, payload: { issueId: f.issueId, commentId: f.commentId },
+      contextSnapshot: { source: "issue.comment", issueId: f.issueId, wakeCommentId: f.commentId },
+    });
+    expect(wake).not.toBeNull();
+    const receipts = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, f.companyId));
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0].status).not.toBe("deferred_issue_execution");
+    expect(receipts[0].payload?.executionWait).toBeUndefined();
+  });
+
+  it("accepts a board Retry whose latest Hermes run succeeded behind a resolved no-replay hold", async () => {
+    const f = await seedResolvedHermesReplayHold();
+    const latestRunId = randomUUID();
+    const latestAt = new Date(Date.now() + 1_000);
+    await db.insert(heartbeatRuns).values({ id: latestRunId, companyId: f.companyId, agentId: f.agentId, issueId: f.issueId,
+      runtimeMode: "legacy", status: "succeeded", processPid: null, processGroupId: null,
+      runnerProfileJson: { adapterDispatch: { adapterType: "hermes_gateway" } }, resultJson: { status: "completed" },
+      contextSnapshot: { issueId: f.issueId }, createdAt: latestAt, finishedAt: latestAt });
+    const receipt = await requestTaskRetry({ db, companyId: f.companyId, issueId: f.issueId, actorId: f.actorId,
+      actorSource: "local_implicit", observedRunId: latestRunId, idempotencyKey: randomUUID() });
+    expect(receipt).toMatchObject({ accepted: true, stale: false, observedRunId: latestRunId, requestId: expect.any(String) });
+
+    await heartbeatService(db).resumeTaskRetry(f.companyId, receipt.requestId!);
+
+    const [admitted] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, receipt.requestId!));
+    expect(admitted).toMatchObject({ status: "coalesced", runId: expect.any(String) });
+    expect(admitted.payload?.executionWait).toBeUndefined();
+    const [successor] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, admitted.runId!));
+    expect(["queued", "running"]).toContain(successor.status);
+  });
+
+  it("admits a queued-comment Interrupt with no live target behind a resolved Hermes no-replay hold", async () => {
+    const f = await seedResolvedHermesReplayHold(), queueId = randomUUID();
+    await db.insert(agentWakeupRequests).values({ id: queueId, companyId: f.companyId, agentId: f.agentId,
+      source: "automation", reason: "issue_commented", status: "deferred_issue_execution", requestedByActorType: "system",
+      payload: { issueId: f.issueId, commentId: f.commentId, _paperclipWakeContext: { wakeCommentIds: [f.commentId] },
+        queuedCommentInterrupt: { actorId: f.actorId, requestedAt: new Date().toISOString(), targetRunId: null } },
+    });
+
+    await heartbeatService(db).resumeQueuedCommentInterrupt(f.companyId, queueId);
+
+    const [receipt] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, queueId));
+    expect(receipt).toMatchObject({ status: "coalesced", runId: expect.any(String) });
+    expect(receipt.payload?.executionWait).toBeUndefined();
+  });
+
+  it("keeps a system monitor wake held behind a resolved Hermes no-replay hold", async () => {
+    const f = await seedResolvedHermesReplayHold();
+    await db.update(issues).set({ monitorNextCheckAt: new Date(Date.now() + 60_000) }).where(eq(issues.id, f.issueId));
+
+    const result = await heartbeatService(db).triggerIssueMonitor(f.issueId, { now: new Date() });
+
+    expect(result).toMatchObject({ outcome: "skipped", reason: "execution_reconciliation_required" });
+  });
+
+  it("keeps person input behind an active Hermes no-replay hold", async () => {
+    const f = await seedResolvedHermesReplayHold();
+    await db.update(issueRecoveryActions).set({ status: "active", outcome: null })
+      .where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
+
+    const wake = await heartbeatService(db).wakeup(f.agentId, { source: "on_demand", triggerDetail: "manual", reason: "issue_commented",
+      requestedByActorType: "user", requestedByActorId: f.actorId, payload: { issueId: f.issueId, commentId: f.commentId },
+      contextSnapshot: { source: "issue.comment", issueId: f.issueId, wakeCommentId: f.commentId },
+    });
+
+    expect(wake).toBeNull();
+    const [receipt] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, f.companyId));
+    expect(receipt).toMatchObject({ status: "deferred_issue_execution", runId: null,
+      payload: { executionWait: { reason: "process_identity_missing" } } });
+  });
+
   async function hermesOperatorStopResultJson(): Promise<Record<string, unknown>> {
     const controller = new AbortController();
     let createCalls = 0;
@@ -809,6 +903,54 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     const [receipt] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, f.queueId));
     expect(receipt).toMatchObject({ status: "deferred_issue_execution", runId: null,
       payload: { executionWait: { reason: "process_identity_missing" } } });
+  });
+
+  it("delivers a queued interrupt when its resolved current-target stop has terminal proof", async () => {
+    const f = await seedHermesQueuedInterrupt(true, "resolved");
+    const blocked: string[] = [];
+    const admission = await db.transaction(tx => admitExplicitNativeContinuation({ ...f, db: tx as unknown as typeof db,
+      queuedCommentInterruptId: f.queueId, dryRun: true, onBlocked: reason => blocked.push(reason) }));
+
+    expect(blocked).toEqual([]);
+    expect(admission).toMatchObject({ previousRunId: f.sourceRunId, queuedCommentInterruptId: f.queueId });
+  });
+
+  it("does not treat the current Interrupt target as an old resolved hold", async () => {
+    const f = await seedHermesQueuedInterrupt(false, "resolved");
+    const blocked: string[] = [];
+    const admission = await db.transaction(tx => admitExplicitNativeContinuation({ ...f, db: tx as unknown as typeof db,
+      queuedCommentInterruptId: f.queueId, dryRun: true, onBlocked: reason => blocked.push(reason) }));
+
+    expect(admission).toBeNull();
+    expect(blocked).toEqual(["process_identity_missing"]);
+  });
+
+  it.each([true, false])("ignores an older resolved hold while applying current-target proof: %s", async terminalProof => {
+    const f = await seedHermesQueuedInterrupt(terminalProof, "resolved");
+    const olderRunId = randomUUID();
+    await db.insert(heartbeatRuns).values({ id: olderRunId, companyId: f.companyId, agentId: f.agentId, issueId: f.issueId,
+      runtimeMode: "legacy", status: "cancelled", errorCode: "operator_interrupted", processPid: null, processGroupId: null,
+      runnerProfileJson: { adapterDispatch: { adapterType: "hermes_gateway" } }, resultJson: { stopReason: "cancelled" },
+      contextSnapshot: { issueId: f.issueId }, finishedAt: new Date("2026-09-11T09:00:00Z") });
+    await db.insert(issueRecoveryActions).values({ companyId: f.companyId, sourceIssueId: f.issueId,
+      kind: "active_run_watchdog", cause: "legacy_execution_requires_reconciliation", fingerprint: randomUUID(),
+      status: "resolved", outcome: "blocked", nextAction: "Automatic recovery stopped.",
+      evidence: { runId: olderRunId, automaticRecovery: {
+        policy: "preserve_without_replay_v1", replay: "blocked", actionOutcome: "unknown", runId: olderRunId,
+      } },
+    });
+
+    const blocked: string[] = [];
+    const admission = await db.transaction(tx => admitExplicitNativeContinuation({ ...f, db: tx as unknown as typeof db,
+      queuedCommentInterruptId: f.queueId, dryRun: true, onBlocked: reason => blocked.push(reason) }));
+
+    if (terminalProof) {
+      expect(blocked).toEqual([]);
+      expect(admission).toMatchObject({ previousRunId: f.sourceRunId, queuedCommentInterruptId: f.queueId });
+    } else {
+      expect(admission).toBeNull();
+      expect(blocked).toEqual(["process_identity_missing"]);
+    }
   });
 
   it.each(["targeted", "no_active_target"])("delivers a queued interrupt once its operator-stopped native run is terminal: %s", async kind => {
