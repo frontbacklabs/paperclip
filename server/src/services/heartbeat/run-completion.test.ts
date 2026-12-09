@@ -2011,6 +2011,55 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
     expect(f.deps.finalizeAgentStatus).not.toHaveBeenCalled();
   });
 
+  it("persists Hermes operator-stop terminal proof when the settled adapter result merges", async () => {
+    const f = await fixture({}, `HP${randomUUID().slice(0, 6)}`);
+    const [hermesAgent] = await db.update(agents).set({ adapterType: "hermes_gateway" })
+      .where(eq(agents.id, f.agent.id)).returning();
+    const requestedAt = "2026-12-07T22:00:00.000Z";
+    await db.update(heartbeatRuns).set({ errorCode: "operator_interrupted", error: "Stopped by a board operator",
+      resultJson: {
+        stopReason: "cancelled",
+        cancellation: { source: "operator", expected: true, initiator: { type: "user", id: "board" },
+          reason: "Stopped by a board operator", recordedAt: requestedAt },
+        executionCancellation: { state: "requested", requestedAt },
+      },
+    }).where(eq(heartbeatRuns.id, f.run.id));
+    f.controller.abort(new Error("Stopped by a board operator"));
+
+    await f.completion.completeRun({
+      ...f.input,
+      agent: hermesAgent!,
+      adapterResult: {
+        exitCode: null,
+        signal: null,
+        timedOut: false,
+        errorCode: "cancelled",
+        errorMessage: "Hermes gateway execution was cancelled",
+        provider: "hermes_gateway",
+        resultJson: {
+          run_id: "hermes-operator-stop",
+          status: "cancelled",
+          final_status: { status: "cancelled" },
+          executionCancellation: {
+            state: "acknowledged",
+            acknowledgedAt: "2026-12-07T22:00:02.000Z",
+            proof: "provider_api_stop_receipt",
+          },
+        },
+      },
+    });
+
+    expect(await read(f.run.id)).toMatchObject({
+      status: "cancelled",
+      errorCode: "operator_interrupted",
+      resultJson: {
+        status: "cancelled",
+        cancellation: { source: "operator", expected: true },
+        executionCancellation: { state: "acknowledged", proof: "provider_api_stop_receipt" },
+      },
+    });
+  });
+
   it("routes hermes_gateway shutdown interruptions through failed transient retry while keeping deliberate cancels cancelled", async () => {
     const { mapFinalResultForTest } = await import("@paperclipai/hermes-paperclip-adapter/gateway/server");
 
