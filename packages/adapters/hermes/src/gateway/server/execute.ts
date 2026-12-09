@@ -920,7 +920,7 @@ export function mapFinalResultForTest(input: {
   };
 }
 
-function boundedStopRequestTimeoutMs(remainingMs: number): number {
+function boundedStopCommandTimeoutMs(remainingMs: number): number {
   return Math.max(1, Math.min(SESSION_USAGE_FETCH_TIMEOUT_MS, remainingMs));
 }
 
@@ -958,7 +958,9 @@ async function fetchFinalStatus(input: {
       const status = await fetchJson(apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.runId)}`), {
         method: "GET",
         headers: input.headers,
-        signal: AbortSignal.timeout(boundedStopRequestTimeoutMs(deadline - Date.now())),
+        // The final-status read is the proof. Let it use the whole remaining
+        // grace budget rather than a shorter per-request ceiling.
+        signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
       });
       const record = asRecord(status);
       const normalized = extractStatus(status);
@@ -980,7 +982,7 @@ async function stopRunAndFetchFinalStatus(input: {
 }): Promise<Record<string, unknown> | null> {
   const deadline = Date.now() + STOP_GRACE_MS;
   const remainingMs = () => Math.max(0, deadline - Date.now());
-  await stopRun({ ...input, timeoutMs: boundedStopRequestTimeoutMs(remainingMs()) });
+  await stopRun({ ...input, timeoutMs: boundedStopCommandTimeoutMs(remainingMs()) });
   return fetchFinalStatus({
     baseUrl: input.baseUrl,
     headers: input.headers,
