@@ -692,7 +692,13 @@ function isEquivalentCreateRequest(
     (row.summary ?? null) === (input.summary ?? null) &&
     (row.createdByAgentId ?? null) === (actor.agentId ?? null) &&
     (row.createdByUserId ?? null) === (actor.userId ?? null) &&
-    isDeepStrictEqual(row.payload, input.payload)
+    isDeepStrictEqual(
+      autolinkCreateInteractionPayloadPrRefs(
+        row.payload as CreateIssueThreadInteraction["payload"],
+        actor,
+      ),
+      input.payload,
+    )
   );
 }
 

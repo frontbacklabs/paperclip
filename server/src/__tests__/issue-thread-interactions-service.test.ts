@@ -402,6 +402,55 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     expect(boardCreated.payload.detailsMarkdown).toBe("See ren-backend#267.");
   });
 
+  it("replays an accepted confirmation stored before agent markdown was autolinked", async () => {
+    const { companyId, issueId, agentId, runId } = await seedSourceQuestionFixture({});
+    const legacyRunId = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: legacyRunId,
+      companyId,
+      agentId,
+      invocationSource: "manual",
+      status: "succeeded",
+      createdAt: new Date("2026-07-25T11:00:00.000Z"),
+      startedAt: new Date("2026-07-25T11:00:01.000Z"),
+      finishedAt: new Date("2026-07-25T11:01:00.000Z"),
+      contextSnapshot: { issueId },
+    });
+    const input = {
+      kind: "request_confirmation" as const,
+      sourceRunId: runId,
+      continuationPolicy: "wake_assignee" as const,
+      idempotencyKey: `legacy-pr-ref-${randomUUID()}`,
+      payload: {
+        version: 1 as const,
+        prompt: "Apply the change?",
+        detailsMarkdown: "See ren-web#7.",
+      },
+    };
+    const [legacyRow] = await db.insert(issueThreadInteractions).values({
+      companyId,
+      issueId,
+      kind: "request_confirmation",
+      status: "accepted",
+      sourceRunId: legacyRunId,
+      createdByAgentId: agentId,
+      idempotencyKey: input.idempotencyKey,
+      payload: { ...input.payload, allowDeclineReason: true, supersedeOnUserComment: false },
+      result: { version: 1, outcome: "accepted" },
+      resolvedAt: new Date("2026-07-25T11:02:00.000Z"),
+    }).returning();
+
+    const replayed = await interactionsSvc.create(
+      { id: issueId, companyId },
+      input,
+      { agentId, runId },
+      { replayAcceptedInteractionIds: [legacyRow!.id] },
+    );
+
+    expect(replayed.id).toBe(legacyRow!.id);
+    expect(replayed.status).toBe("accepted");
+  });
+
   it("rejects canonical text and custom answers that violate constraints before resolution", async () => {
     const { companyId, issueId } = await seedSourceQuestionFixture({});
     const issue = { id: issueId, companyId };
