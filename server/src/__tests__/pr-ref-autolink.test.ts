@@ -175,6 +175,48 @@ describe("autolinkPrRefs", () => {
     }
   });
 
+  it("keeps seeded mixed markdown and reference inputs idempotent", () => {
+    const tokens = [
+      "ren-web#7",
+      "paperclip#24",
+      "frontbacklabs/ren-swift#12",
+      "`",
+      "```",
+      "~~~",
+      "[",
+      "]",
+      "(",
+      ")",
+      "https://example.com/a#b",
+      "<https://example.com/a#b>",
+      " ",
+      "\n",
+      "x",
+      "/",
+      ".",
+      ",",
+      "😀",
+      "\\",
+      "'",
+      "*",
+      "foo/ren-web#7",
+    ];
+    let seed = 123456789;
+    const random = () => {
+      seed = (seed * 1103515245 + 12345) >>> 0;
+      return seed / 0x100000000;
+    };
+    for (let index = 0; index < 250; index += 1) {
+      const count = 1 + Math.floor(random() * 18);
+      let input = "";
+      for (let tokenIndex = 0; tokenIndex < count; tokenIndex += 1) {
+        input += tokens[Math.floor(random() * tokens.length)];
+      }
+      const once = autolinkPrRefs(input);
+      expect(autolinkPrRefs(once)).toBe(once);
+    }
+  });
+
   it("falls back to the original text when the rewritten text would exceed the field limit", () => {
     const original = "ren-web#7";
     const rewritten = autolinkPrRefs(original);
