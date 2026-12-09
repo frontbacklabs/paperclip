@@ -408,6 +408,7 @@
         "fails if the exact test title is missing",
         "finds scoped literals after multiline destructured parameters",
         "accepts a parameterized test's literal title template",
+        "does not count skipped or todo tests as regression coverage",
         "fails if a documented regression test file is not in the manifest",
         "fails if an AGENTS rule has no manifest entry",
         "fails if a manifest entry has no AGENTS rule",
