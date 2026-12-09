@@ -166,6 +166,14 @@ function unicodeCodePointLength(text: string) {
   return length;
 }
 
+export function sliceUtf16WholeCharacters(text: string, maxLength: number): string {
+  if (text.length <= maxLength) return text;
+  if (maxLength <= 0) return "";
+  const last = text.charCodeAt(maxLength - 1);
+  const end = last >= 0xd800 && last <= 0xdbff ? maxLength - 1 : maxLength;
+  return text.slice(0, end);
+}
+
 export function autolinkPrRefsWithinLimit(
   text: string,
   maxLength: number,

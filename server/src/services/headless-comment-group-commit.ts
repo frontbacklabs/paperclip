@@ -27,7 +27,10 @@ import {
   type PendingEntry,
 } from "./adaptive-company-batcher.js";
 import { forEachPostCommitSafely } from "./headless-board-events-write.js";
-import { autolinkPrRefsForAgent } from "./pr-ref-autolink.js";
+import {
+  autolinkPrRefsForAgent,
+  sliceUtf16WholeCharacters,
+} from "./pr-ref-autolink.js";
 import {
   appendBoardEvents,
   mintTimeOrderedUuid,
@@ -300,7 +303,7 @@ async function runCoalescedCommentsBatch(
             actor: item.actor,
             payload: {
               commentId,
-              body: insertedById.get(commentId)!.body.slice(0, 4000),
+              body: sliceUtf16WholeCharacters(insertedById.get(commentId)!.body, 4000),
               blocks: item.validatedBlocks,
               labels: item.mergedKvLabels,
               kvLabels:

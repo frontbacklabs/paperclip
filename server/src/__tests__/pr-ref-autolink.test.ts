@@ -4,6 +4,7 @@ import {
   autolinkPrRefsForAgent,
   autolinkPrRefsWithinLimit,
   hasAgentOnlyAuthorship,
+  sliceUtf16WholeCharacters,
 } from "../services/pr-ref-autolink.js";
 
 function linked(visible: string, repo: string, number: number | string) {
@@ -230,6 +231,14 @@ describe("autolinkPrRefs", () => {
     const rewritten = autolinkPrRefs(original);
     expect(autolinkPrRefsWithinLimit(original, 20_000)).toBe(rewritten);
     expect(autolinkPrRefsWithinLimit(original, 20_000, "utf16")).toBe(original);
+  });
+});
+
+describe("sliceUtf16WholeCharacters", () => {
+  it("does not split a surrogate pair at the UTF-16 cutoff", () => {
+    const text = `${"x".repeat(3_999)}😀`;
+    expect(sliceUtf16WholeCharacters(text, 4_000)).toBe("x".repeat(3_999));
+    expect(sliceUtf16WholeCharacters(text, 4_001)).toBe(text);
   });
 });
 

@@ -575,6 +575,26 @@ describeEmbeddedPostgres(
         "Coalesced [ren-bbb#5](https://github.com/frontbacklabs/ren-bbb/pull/5).",
       );
 
+      const cutoffBody = `${"x".repeat(3_938)} ren-web#7😀`;
+      const cutoffCommentRes = await request(app)
+        .post(`/api/issues/${headlessIssueId}/comments`)
+        .set(agentHeaders)
+        .send({ body: cutoffBody })
+        .expect(201);
+      const expectedCutoffBody =
+        `${"x".repeat(3_938)} [ren-web#7](https://github.com/frontbacklabs/ren-web/pull/7)😀`;
+      const [storedCutoffComment] = await db
+        .select()
+        .from(issueComments)
+        .where(eq(issueComments.id, cutoffCommentRes.body.id as string));
+      expect(storedCutoffComment?.body).toBe(expectedCutoffBody);
+      const cutoffEvent = (await db.select().from(boardEvents)).find(
+        (event) => (event.payload as { commentId?: string }).commentId === cutoffCommentRes.body.id,
+      );
+      expect((cutoffEvent?.payload as { body?: string } | undefined)?.body).toBe(
+        expectedCutoffBody.slice(0, 3_999),
+      );
+
       const serializedCommentRes = await request(app)
         .post(`/api/issues/${headlessIssueId}/comments`)
         .set(agentHeaders)

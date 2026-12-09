@@ -1,7 +1,10 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { credentialSafeTaskTitle } from "./task-title-secrets.js";
-import { autolinkPrRefsForAgent } from "./pr-ref-autolink.js";
+import {
+  autolinkPrRefsForAgent,
+  sliceUtf16WholeCharacters,
+} from "./pr-ref-autolink.js";
 import {
   channels,
   companies,
@@ -495,7 +498,7 @@ async function runCoalescedChannelPostsBatch(
           payload: {
             title: credentialSafeTaskTitle(item.resolvedTitle),
             ...(pi.storedDescription
-              ? { description: pi.storedDescription.slice(0, 4000) }
+              ? { description: sliceUtf16WholeCharacters(pi.storedDescription, 4000) }
               : {}),
             blocks: item.validatedBlocks,
             labels: item.mergedKvLabels,

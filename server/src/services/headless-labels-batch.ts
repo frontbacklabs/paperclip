@@ -2,7 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { credentialSafeTaskTitle } from "./task-title-secrets.js";
-import { autolinkPrRefsForAgent } from "./pr-ref-autolink.js";
+import {
+  autolinkPrRefsForAgent,
+  sliceUtf16WholeCharacters,
+} from "./pr-ref-autolink.js";
 import {
   channels,
   companies,
@@ -550,7 +553,7 @@ export async function createBatchIssuesPlan(
           key: task.key,
           title: credentialSafeTaskTitle(task.title),
           ...(inserted!.description
-            ? { description: inserted!.description.slice(0, 4000) }
+            ? { description: sliceUtf16WholeCharacters(inserted!.description, 4000) }
             : {}),
           labels: task.labels,
           kvLabels: task.labels,
