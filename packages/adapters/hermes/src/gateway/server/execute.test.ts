@@ -792,6 +792,110 @@ describe("execute", () => {
     expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith("/stop"))).toBe(true);
   });
 
+  it("stops the remote run and returns terminal proof on operator cancellation", async () => {
+    const controller = new AbortController();
+    let createCalls = 0;
+    let stopCalls = 0;
+    let statusGets = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        createCalls += 1;
+        return new Response(JSON.stringify({ run_id: "run-cancel", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) return new Promise<Response>(() => {});
+      if (url.endsWith("/stop")) {
+        stopCalls += 1;
+        return new Response(JSON.stringify({ status: "stopping" }), { status: 200 });
+      }
+      if (url.endsWith("/v1/runs/run-cancel") && init?.method === "GET") {
+        statusGets += 1;
+        return new Response(JSON.stringify({ status: "cancelled", detail: "stopped by operator" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: "running" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const ctx = makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      timeoutSec: 60,
+    });
+    ctx.signal = controller.signal;
+    ctx.onCancellationReady = vi.fn(async () => undefined);
+
+    const execution = execute(ctx);
+    await vi.waitFor(() => expect(createCalls).toBe(1));
+    controller.abort();
+    const result = await execution;
+
+    expect(ctx.onCancellationReady).toHaveBeenCalledOnce();
+    expect(stopCalls).toBe(1);
+    expect(statusGets).toBeGreaterThan(0);
+    expect(fetchMock.mock.calls.filter(([input]) => String(input).endsWith("/stop"))).toHaveLength(1);
+    expect(result).toMatchObject({
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      errorCode: "cancelled",
+      errorMessage: "Hermes gateway execution was cancelled",
+      resultJson: {
+        run_id: "run-cancel",
+        status: "cancelled",
+        final_status: { status: "cancelled" },
+        executionCancellation: { state: "acknowledged", proof: "provider_api_stop_receipt" },
+      },
+    });
+    expect(hasHermesGatewayTerminalStopProof(result.resultJson)).toBe(true);
+  });
+
+  it("returns no terminal status proof when the gateway never confirms cancellation", async () => {
+    const controller = new AbortController();
+    let createCalls = 0;
+    let stopCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        createCalls += 1;
+        return new Response(JSON.stringify({ run_id: "run-cancel-unconfirmed", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) return new Promise<Response>(() => {});
+      if (url.endsWith("/stop")) {
+        stopCalls += 1;
+        return new Response(JSON.stringify({ status: "stopping" }), { status: 200 });
+      }
+      if (url.endsWith("/v1/runs/run-cancel-unconfirmed") && init?.method === "GET") {
+        return new Response(JSON.stringify({ status: "running" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: "running" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const ctx = makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      timeoutSec: 60,
+    });
+    ctx.signal = controller.signal;
+    ctx.onCancellationReady = vi.fn(async () => undefined);
+
+    const execution = execute(ctx);
+    await vi.waitFor(() => expect(createCalls).toBe(1));
+    vi.useFakeTimers();
+    try {
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(10_500);
+      const result = await execution;
+
+      expect(stopCalls).toBe(1);
+      expect(result.errorCode).toBe("cancelled");
+      expect(result.resultJson).toMatchObject({ run_id: "run-cancel-unconfirmed" });
+      expect(result.resultJson).not.toHaveProperty("status");
+      expect(result.resultJson).not.toHaveProperty("executionCancellation");
+      expect(hasHermesGatewayTerminalStopProof(result.resultJson)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not fetch run status or session stats when terminal runtime and cache tokens are complete", async () => {
     let runStatusGets = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
