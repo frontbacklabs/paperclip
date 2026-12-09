@@ -6,6 +6,15 @@ import { hasHermesGatewayTerminalStopProof, sessionCodec } from "./index.js";
 import { testEnvironment } from "./test.js";
 import { parseHermesGatewayStdoutLine } from "../ui/parse-stdout.js";
 
+const hermesStopGraceMs = vi.hoisted(() => ({ value: 200 }));
+
+vi.mock("../shared/constants.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../shared/constants.js")>()),
+  get STOP_GRACE_MS() {
+    return hermesStopGraceMs.value;
+  },
+}));
+
 function makeCtx(config: Record<string, unknown>): AdapterExecutionContext {
   return {
     runId: "pc-run-1",
@@ -63,6 +72,7 @@ function cumulativeSessionStats(overrides: Record<string, unknown> = {}): Record
 }
 
 afterEach(() => {
+  hermesStopGraceMs.value = 200;
   vi.restoreAllMocks();
 });
 
@@ -790,6 +800,247 @@ describe("execute", () => {
     expect(result.timedOut).toBe(true);
     expect(result.errorCode).toBe("hermes_gateway_timeout");
     expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith("/stop"))).toBe(true);
+  });
+
+  it("stops the remote run and returns terminal proof on operator cancellation", async () => {
+    const controller = new AbortController();
+    let createCalls = 0;
+    let stopCalls = 0;
+    let statusGets = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        createCalls += 1;
+        return new Response(JSON.stringify({ run_id: "run-cancel", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) return new Promise<Response>(() => {});
+      if (url.endsWith("/stop")) {
+        stopCalls += 1;
+        return new Response(JSON.stringify({ status: "stopping" }), { status: 200 });
+      }
+      if (url.endsWith("/v1/runs/run-cancel") && init?.method === "GET") {
+        statusGets += 1;
+        return new Response(JSON.stringify({ status: "cancelled", detail: "stopped by operator" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: "running" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const ctx = makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      timeoutSec: 60,
+    });
+    ctx.signal = controller.signal;
+    ctx.onCancellationReady = vi.fn(async () => undefined);
+
+    const execution = execute(ctx);
+    await vi.waitFor(() => expect(createCalls).toBe(1));
+    controller.abort();
+    const result = await execution;
+
+    expect(ctx.onCancellationReady).toHaveBeenCalledOnce();
+    expect(stopCalls).toBe(1);
+    expect(statusGets).toBeGreaterThan(0);
+    expect(fetchMock.mock.calls.filter(([input]) => String(input).endsWith("/stop"))).toHaveLength(1);
+    expect(result).toMatchObject({
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      errorCode: "cancelled",
+      errorMessage: "Hermes gateway execution was cancelled",
+      resultJson: {
+        run_id: "run-cancel",
+        status: "cancelled",
+        final_status: { status: "cancelled" },
+        executionCancellation: { state: "acknowledged", proof: "provider_api_stop_receipt" },
+      },
+    });
+    expect(hasHermesGatewayTerminalStopProof(result.resultJson)).toBe(true);
+  });
+
+  it("returns no terminal status proof when the gateway never confirms cancellation", async () => {
+    const controller = new AbortController();
+    let createCalls = 0;
+    let stopCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        createCalls += 1;
+        return new Response(JSON.stringify({ run_id: "run-cancel-unconfirmed", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) return new Promise<Response>(() => {});
+      if (url.endsWith("/stop")) {
+        stopCalls += 1;
+        return new Response(JSON.stringify({ status: "stopping" }), { status: 200 });
+      }
+      if (url.endsWith("/v1/runs/run-cancel-unconfirmed") && init?.method === "GET") {
+        return new Response(JSON.stringify({ status: "running" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: "running" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const ctx = makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      timeoutSec: 60,
+    });
+    ctx.signal = controller.signal;
+    ctx.onCancellationReady = vi.fn(async () => undefined);
+
+    const execution = execute(ctx);
+    await vi.waitFor(() => expect(createCalls).toBe(1));
+    vi.useFakeTimers();
+    try {
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(10_500);
+      const result = await execution;
+
+      expect(stopCalls).toBe(1);
+      expect(result.errorCode).toBe("cancelled");
+      expect(result.resultJson).toMatchObject({ run_id: "run-cancel-unconfirmed" });
+      expect(result.resultJson).not.toHaveProperty("status");
+      expect(result.resultJson).not.toHaveProperty("executionCancellation");
+      expect(hasHermesGatewayTerminalStopProof(result.resultJson)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("aborts a stalled operator stop request inside the cancellation grace budget", async () => {
+    const controller = new AbortController();
+    let createCalls = 0;
+    let stopAborted = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        createCalls += 1;
+        return new Response(JSON.stringify({ run_id: "run-stalled-stop", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) return new Promise<Response>(() => {});
+      if (url.endsWith("/stop")) {
+        return new Promise<Response>((resolve, reject) => {
+          const fallback = setTimeout(() => resolve(new Response(JSON.stringify({ status: "stopping" }), { status: 200 })), 3_000);
+          init?.signal?.addEventListener("abort", () => {
+            stopAborted = true;
+            clearTimeout(fallback);
+            reject(new Error("stop request aborted"));
+          }, { once: true });
+        });
+      }
+      if (url.endsWith("/v1/runs/run-stalled-stop") && init?.method === "GET") {
+        return new Response(JSON.stringify({ status: "cancelled" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: "running" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const ctx = makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      timeoutSec: 60,
+    });
+    ctx.signal = controller.signal;
+    ctx.onCancellationReady = vi.fn(async () => undefined);
+
+    const execution = execute(ctx);
+    await vi.waitFor(() => expect(createCalls).toBe(1));
+    controller.abort();
+    const result = await execution;
+
+    expect(stopAborted).toBe(true);
+    expect(result.errorCode).toBe("cancelled");
+  });
+
+  it("aborts a stalled final-status read inside the cancellation grace budget", async () => {
+    const controller = new AbortController();
+    let createCalls = 0;
+    let statusAborted = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        createCalls += 1;
+        return new Response(JSON.stringify({ run_id: "run-stalled-status", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) return new Promise<Response>(() => {});
+      if (url.endsWith("/stop")) {
+        return new Response(JSON.stringify({ status: "stopping" }), { status: 200 });
+      }
+      if (url.endsWith("/v1/runs/run-stalled-status") && init?.method === "GET") {
+        return new Promise<Response>((resolve, reject) => {
+          const fallback = setTimeout(() => resolve(new Response(JSON.stringify({ status: "running" }), { status: 200 })), 3_000);
+          init?.signal?.addEventListener("abort", () => {
+            statusAborted = true;
+            clearTimeout(fallback);
+            reject(new Error("status request aborted"));
+          }, { once: true });
+        });
+      }
+      return new Response(JSON.stringify({ status: "running" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const ctx = makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      timeoutSec: 60,
+    });
+    ctx.signal = controller.signal;
+    ctx.onCancellationReady = vi.fn(async () => undefined);
+
+    const execution = execute(ctx);
+    await vi.waitFor(() => expect(createCalls).toBe(1));
+    controller.abort();
+    const result = await execution;
+
+    expect(statusAborted).toBe(true);
+    expect(result.errorCode).toBe("cancelled");
+    expect(result.resultJson).not.toHaveProperty("status");
+  });
+
+  it("keeps reading final status past two seconds when grace remains", async () => {
+    hermesStopGraceMs.value = 3_000;
+    const controller = new AbortController();
+    let createCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        createCalls += 1;
+        return new Response(JSON.stringify({ run_id: "run-slow-terminal-status", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) return new Promise<Response>(() => {});
+      if (url.endsWith("/stop")) {
+        return new Response(JSON.stringify({ status: "stopping" }), { status: 200 });
+      }
+      if (url.endsWith("/v1/runs/run-slow-terminal-status") && init?.method === "GET") {
+        return new Promise<Response>((resolve, reject) => {
+          const responseTimer = setTimeout(() => resolve(new Response(JSON.stringify({ status: "cancelled" }), { status: 200 })), 2_100);
+          init?.signal?.addEventListener("abort", () => {
+            clearTimeout(responseTimer);
+            reject(new Error("status request aborted"));
+          }, { once: true });
+        });
+      }
+      return new Response(JSON.stringify({ status: "running" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const ctx = makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      timeoutSec: 60,
+    });
+    ctx.signal = controller.signal;
+    ctx.onCancellationReady = vi.fn(async () => undefined);
+
+    const execution = execute(ctx);
+    await vi.waitFor(() => expect(createCalls).toBe(1));
+    controller.abort();
+    const result = await execution;
+
+    expect(result).toMatchObject({
+      errorCode: "cancelled",
+      resultJson: {
+        status: "cancelled",
+        executionCancellation: { state: "acknowledged", proof: "provider_api_stop_receipt" },
+      },
+    });
   });
 
   it("does not fetch run status or session stats when terminal runtime and cache tokens are complete", async () => {

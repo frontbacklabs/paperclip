@@ -287,6 +287,22 @@ delete the rule instead of carrying a parallel fork divergence.
    workspace repair evidence keeps the hold. The stop itself is never replayed,
    while crash/process-loss recovery for non-operator failures still uses the
    active hold and cleanup gates.
+   The same rule covers the `hermes_gateway` conversation path: because
+   upstream now classifies that adapter as conversational, resolved
+   `preserve_without_replay_v1` rows whose `automaticRecovery.replay` is
+   `blocked` otherwise reach `admitExplicitNativeContinuation`'s physical
+   source checks even though historical gateway runs can never acquire a local
+   process identity or terminal stop receipt. When the wake queue's
+   `userInitiated` blocker read is null, admission must omit each resolved
+   legacy reconciliation row for a terminal legacy run owned by the same agent
+   and task from source checks for a verified person comment, board Retry, or
+   targetless queued Interrupt. If no other row remains, a queued Interrupt
+   still checks the latest stopped run unless that run was itself exempted;
+   this keeps the physical stop gate for a newer run interrupted by a legacy
+   receipt with no saved target. The row's resolved `outcome` is irrelevant
+   because the blocker keys on `automaticRecovery.replay`, not outcome. Active or escalated holds,
+   automatic/system wakes, native runs, and an exact current Interrupt target
+   still keep the physical gates.
    Upstream matches resolved `replay:"blocked"` rows regardless of status and
    fences every wake permanently (paperclipai/paperclip#14082, fork PR #2).
    Taking upstream's versions reintroduces the permanent fence — and a
@@ -475,3 +491,6 @@ delete the rule instead of carrying a parallel fork divergence.
    `server/src/__tests__/issue-thread-interactions-service.test.ts`.
    This divergence is frontbacklabs-specific and is not a candidate for
    upstreaming.
+
+10. **Hermes gateway adapter honors operator cancellation with provider stop proof.**
+   `execute` in `packages/adapters/hermes/src/gateway/server/execute.ts` must opt in with `ctx.onCancellationReady` before creating the remote run, return bootstrap cancellation without dispatch when the signal is already aborted, race `ctx.signal` with the terminal and timeout streams after `POST /v1/runs`, call `POST /v1/runs/{run_id}/stop` once when cancellation wins, and then use the existing `STOP_GRACE_MS`-bounded `GET /v1/runs/{run_id}` final-status read. A confirmed terminal gateway status is returned as `resultJson.status` with `run_id`, redacted `final_status`, and `executionCancellation.state:"acknowledged"` carrying `proof:"provider_api_stop_receipt"`; if the gateway never confirms terminal state the adapter must omit `status` and the acknowledgement rather than fabricate stop proof. Upstream ignores `ctx.signal` / `onCancellationReady` and stops only on timeout, so taking its version either leaves the remote Hermes run overlapping the replacement turn or leaves continuation blocked without physical proof. Regression coverage: the operator-cancellation tests in `packages/adapters/hermes/src/gateway/server/execute.test.ts` plus the queued-interrupt Hermes cases in `server/src/services/explicit-native-continuation.test.ts`. Candidate for upstreaming; if upstream ships an equivalent cancellation contract, take upstream's version and drop this rule.

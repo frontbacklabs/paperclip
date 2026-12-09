@@ -312,8 +312,69 @@ export async function admitExplicitNativeContinuation(input: {
           and result.schema_status = 'accepted' and ${sql.raw(nativeEffectiveRunTerminalStateSqlText("result.result_json"))} = 'succeeded')`,
     )),
   )).for("update");
+  // Resolved preserve-without-replay rows are automatic-recovery bookkeeping,
+  // not a fence around a verified person's new direction. Historical legacy
+  // gateway runs predate terminal stop receipts and can never acquire the
+  // physical proof demanded below, so building source checks from those rows
+  // permanently defers exactly the person input the wake queue already verified.
+  // Active/escalated rows keep the existing gates. Monitor and auto-continue
+  // wakes are not person actors here, and automatic retry receipts carry
+  // initiatedBy. A resolved row for the exact run targeted by this Interrupt
+  // is not skipped: that receipt still needs the gateway stop proof below
+  // before a replacement turn may overlap it.
+  const currentInterruptTarget = queuedInterrupt
+    ? z.string().guid().safeParse(interruptIntent?.targetRunId)
+    : null;
+  const currentInterruptRunId = currentInterruptTarget?.success ? currentInterruptTarget.data : null;
+  const systemInitiatedRetry = Boolean(taskRetry?.initiatedBy);
+  const isResolvedPersonHold = (action: (typeof actions)[number]) => {
+    // Resolution outcome is deliberate bookkeeping, not the fence: the blocker
+    // keys on the preserve-without-replay evidence regardless of that outcome.
+    if (action.status !== "resolved" || action.cause !== "legacy_execution_requires_reconciliation") return false;
+    const automaticRecovery = typeof action.evidence.automaticRecovery === "object" && action.evidence.automaticRecovery !== null &&
+      !Array.isArray(action.evidence.automaticRecovery)
+      ? action.evidence.automaticRecovery as Record<string, unknown>
+      : null;
+    if (!automaticRecovery || automaticRecovery.policy !== "preserve_without_replay_v1" || automaticRecovery.replay !== "blocked") return false;
+    if (action.evidence.workspaceRestoreFailure != null || action.evidence.workspaceRestoreRecovery != null ||
+        action.evidence.workspaceOwnerRecovery != null || action.evidence.workspaceOwnerStop != null ||
+        action.evidence.executionReconciliation != null || action.evidence.systemRecovery != null) return false;
+    const runId = action.evidence.runId ?? action.evidence.sourceRunId;
+    return !currentInterruptRunId || runId !== currentInterruptRunId;
+  };
+  let sourceCheckActions = actions;
+  const exemptRunIds = new Set<string>();
+  if (!agentIsNative && !systemInitiatedRetry && actions.some(isResolvedPersonHold) &&
+      !await getExecutionBlocker(db, companyId, issueId, { userInitiated: true })) {
+    const candidates = actions.flatMap((action, index) => {
+      if (!isResolvedPersonHold(action)) return [];
+      const runId = action.evidence.runId ?? action.evidence.sourceRunId;
+      return typeof runId === "string" ? [{ index, runId }] : [];
+    });
+    const uniqueRunIds = [...new Set(candidates.map(candidate => candidate.runId))];
+    const candidateRuns = uniqueRunIds.length ? await db.select({
+      id: heartbeatRuns.id, agentId: heartbeatRuns.agentId, runtimeMode: heartbeatRuns.runtimeMode, status: heartbeatRuns.status,
+      issueId: heartbeatRuns.issueId, nativeIssueId: heartbeatRuns.nativeIssueId, contextSnapshot: continuationContext,
+      finishedAt: heartbeatRuns.finishedAt,
+    }).from(heartbeatRuns).where(and(
+      eq(heartbeatRuns.companyId, companyId), inArray(sql`${heartbeatRuns.id}::text`, uniqueRunIds),
+    )) : [];
+    const candidateById = new Map(candidateRuns.map(run => [run.id, run] as const));
+    const skippedIndexes = new Set<number>();
+    for (const candidate of candidates) {
+      const run = candidateById.get(candidate.runId);
+      if (run && run.agentId === agentId && run.runtimeMode === "legacy" && run.finishedAt &&
+          ["succeeded", ...terminal].includes(run.status) &&
+          (run.nativeIssueId ?? run.issueId ?? run.contextSnapshot?.issueId) === issueId) {
+        skippedIndexes.add(candidate.index);
+        exemptRunIds.add(run.id);
+      }
+    }
+    if (!queuedInterrupt && skippedIndexes.size === actions.length) return null;
+    if (skippedIndexes.size) sourceCheckActions = actions.filter((_, index) => !skippedIndexes.has(index));
+  }
   const sourceChecks: Array<{ id?: string; cause: string; evidence: Record<string, unknown> }> =
-    actions.map(action => ({ id: action.id, cause: action.cause, evidence: action.evidence }));
+    sourceCheckActions.map(action => ({ id: action.id, cause: action.cause, evidence: action.evidence }));
   if (nativeQueuedSend) {
     const [latest] = await db.select({ id: heartbeatRuns.id, status: heartbeatRuns.status, runtimeMode: heartbeatRuns.runtimeMode })
       .from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.agentId, agentId),
@@ -356,7 +417,7 @@ export async function admitExplicitNativeContinuation(input: {
         targetRunId.success ? eq(heartbeatRuns.id, targetRunId.data) : undefined,
         inArray(heartbeatRuns.status, [...terminal, "succeeded"]),
       )).orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id)).limit(1);
-    if (stopped && stopped.status !== "succeeded") sourceChecks.push({
+    if (stopped && stopped.status !== "succeeded" && !exemptRunIds.has(stopped.id)) sourceChecks.push({
       cause: stopped.runtimeMode === "native" ? "native_continuation_requires_reconciliation" : "legacy_execution_requires_reconciliation",
       evidence: { runId: stopped.id },
     });
@@ -746,11 +807,11 @@ export async function admitExplicitNativeContinuation(input: {
     failureDetail: sql`coalesce(${nativeRunFinalizations.failureDetail}, '{}'::jsonb) || ${JSON.stringify({ replacementDenied: "explicit_user_continuation" })}::jsonb`,
     updatedAt: new Date(),
   }).where(and(eq(nativeRunFinalizations.companyId, companyId), inArray(nativeRunFinalizations.runId, nativeSources.map(run => run.id))));
-  const unrecoverable = actions.map(action => freshSources.has(String(action.evidence.runId))
+  const unrecoverable = sourceCheckActions.map(action => freshSources.has(String(action.evidence.runId))
     ? unrecoverableSavedFilesFailure(readSystemRecovery(action.evidence)) : null).find(failure => failure !== null) ?? null;
-  if (actions.length) await db.transaction(async tx => {
+  if (sourceCheckActions.length) await db.transaction(async tx => {
     await notifyUnsafeWorkspaceExportRecovery(tx, { companyId, issueId });
-  for (const action of actions) {
+  for (const action of sourceCheckActions) {
     await tx.update(issueRecoveryActions).set({
       status: "resolved", outcome: "cancelled", resolvedAt: new Date(), updatedAt: new Date(),
       nextAction: unrecoverable ? unrecoverableSavedFilesNotice(unrecoverable)
@@ -777,7 +838,7 @@ export async function admitExplicitNativeContinuation(input: {
   await persistActivity(db, { companyId, actorType: "user", actorId,
     action: "issue.execution_recovery_settled", entityType: "issue", entityId: issueId,
     details: { continuation: retry ? "explicit_user_retry" : "explicit_user_message", ...authorization,
-      recoveryActionIds: actions.map(action => action.id), previousRunIds: sources.map(run => run.id) },
+      recoveryActionIds: sourceCheckActions.map(action => action.id), previousRunIds: sources.map(run => run.id) },
   });
   if (!input.taskRetryRequestId) await retireTaskRetriesContinuedBy(db, { companyId, issueId, agentId,
     sourceRunIds: sources.map(run => run.id) });
@@ -789,7 +850,7 @@ export async function admitExplicitNativeContinuation(input: {
       ${JSON.stringify(readiness?.mode === "fresh_isolated_workspace" ? "fresh_isolated_workspace" : "continue")}::jsonb)`;
     // Preserve the action ledger as the authority when it exists. Preparation
     // can fail before that ledger exists, so only that path needs a fallback.
-    const hasActionAuthorization = actions.some(action => (action.evidence.runId ?? action.evidence.sourceRunId) === previous.id);
+    const hasActionAuthorization = sourceCheckActions.some(action => (action.evidence.runId ?? action.evidence.sourceRunId) === previous.id);
     await db.update(agentWakeupRequests).set({ payload: hasActionAuthorization ? payload
       : sql`jsonb_set(${payload}, '{taskRetry,continuation}', ${JSON.stringify(authorization)}::jsonb)`,
     }).where(and(eq(agentWakeupRequests.companyId, companyId), eq(agentWakeupRequests.id, input.taskRetryRequestId)));
