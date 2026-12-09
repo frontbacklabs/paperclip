@@ -807,11 +807,11 @@ export async function admitExplicitNativeContinuation(input: {
     failureDetail: sql`coalesce(${nativeRunFinalizations.failureDetail}, '{}'::jsonb) || ${JSON.stringify({ replacementDenied: "explicit_user_continuation" })}::jsonb`,
     updatedAt: new Date(),
   }).where(and(eq(nativeRunFinalizations.companyId, companyId), inArray(nativeRunFinalizations.runId, nativeSources.map(run => run.id))));
-  const unrecoverable = actions.map(action => freshSources.has(String(action.evidence.runId))
+  const unrecoverable = sourceCheckActions.map(action => freshSources.has(String(action.evidence.runId))
     ? unrecoverableSavedFilesFailure(readSystemRecovery(action.evidence)) : null).find(failure => failure !== null) ?? null;
-  if (actions.length) await db.transaction(async tx => {
+  if (sourceCheckActions.length) await db.transaction(async tx => {
     await notifyUnsafeWorkspaceExportRecovery(tx, { companyId, issueId });
-  for (const action of actions) {
+  for (const action of sourceCheckActions) {
     await tx.update(issueRecoveryActions).set({
       status: "resolved", outcome: "cancelled", resolvedAt: new Date(), updatedAt: new Date(),
       nextAction: unrecoverable ? unrecoverableSavedFilesNotice(unrecoverable)
@@ -838,7 +838,7 @@ export async function admitExplicitNativeContinuation(input: {
   await persistActivity(db, { companyId, actorType: "user", actorId,
     action: "issue.execution_recovery_settled", entityType: "issue", entityId: issueId,
     details: { continuation: retry ? "explicit_user_retry" : "explicit_user_message", ...authorization,
-      recoveryActionIds: actions.map(action => action.id), previousRunIds: sources.map(run => run.id) },
+      recoveryActionIds: sourceCheckActions.map(action => action.id), previousRunIds: sources.map(run => run.id) },
   });
   if (!input.taskRetryRequestId) await retireTaskRetriesContinuedBy(db, { companyId, issueId, agentId,
     sourceRunIds: sources.map(run => run.id) });
@@ -850,7 +850,7 @@ export async function admitExplicitNativeContinuation(input: {
       ${JSON.stringify(readiness?.mode === "fresh_isolated_workspace" ? "fresh_isolated_workspace" : "continue")}::jsonb)`;
     // Preserve the action ledger as the authority when it exists. Preparation
     // can fail before that ledger exists, so only that path needs a fallback.
-    const hasActionAuthorization = actions.some(action => (action.evidence.runId ?? action.evidence.sourceRunId) === previous.id);
+    const hasActionAuthorization = sourceCheckActions.some(action => (action.evidence.runId ?? action.evidence.sourceRunId) === previous.id);
     await db.update(agentWakeupRequests).set({ payload: hasActionAuthorization ? payload
       : sql`jsonb_set(${payload}, '{taskRetry,continuation}', ${JSON.stringify(authorization)}::jsonb)`,
     }).where(and(eq(agentWakeupRequests.companyId, companyId), eq(agentWakeupRequests.id, input.taskRetryRequestId)));

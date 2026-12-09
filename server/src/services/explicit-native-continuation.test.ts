@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { and, eq, ne, sql } from "drizzle-orm";
 import { beforeAll, afterAll, describe, it, expect, vi } from "vitest";
 import {
-  applyPendingMigrations, approvals, issueApprovals, issueThreadInteractions, chatConversations, chatEndpoints, toolApplications, toolConnections,
+  activityLog, applyPendingMigrations, approvals, issueApprovals, issueThreadInteractions, chatConversations, chatEndpoints, toolApplications, toolConnections,
   agentWakeupRequests, agents, companies, createDb, heartbeatRunEvents, heartbeatRuns, issueComments, issueRecoveryActions,
   issues, nativeRunFinalizations, nativeRunResults, completionContracts, environmentLeases, environments, issueRelations, issueTreeHolds, issueTreeHoldMembers, workspaceOperations, type Db,
 } from "@paperclipai/db";
@@ -789,6 +789,21 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     expect(receipt).toMatchObject({ status: "coalesced", runId: expect.any(String) });
     const [successor] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, receipt.runId!));
     expect(successor.contextSnapshot).toMatchObject({ previousRunId: interruptedRunId });
+    const [historicalHold] = await db.select().from(issueRecoveryActions).where(and(
+      eq(issueRecoveryActions.companyId, f.companyId), eq(issueRecoveryActions.sourceIssueId, f.issueId),
+      eq(issueRecoveryActions.fingerprint, f.sourceRunId),
+    ));
+    expect(historicalHold).toMatchObject({ status: "resolved", outcome: "blocked",
+      evidence: { automaticRecovery: { replay: "blocked" } } });
+    expect(historicalHold.evidence.explicitUserContinuation).toBeUndefined();
+    expect(receipt.payload).toMatchObject({ queuedCommentInterrupt: { continuation: {
+      previousRunId: interruptedRunId, runId: successor.id, queuedCommentInterruptId: queueId,
+    } } });
+    const [settlement] = await db.select({ details: activityLog.details }).from(activityLog).where(and(
+      eq(activityLog.companyId, f.companyId), eq(activityLog.entityType, "issue"), eq(activityLog.entityId, f.issueId),
+      eq(activityLog.action, "issue.execution_recovery_settled"),
+    ));
+    expect(settlement.details).toMatchObject({ recoveryActionIds: [], previousRunIds: [interruptedRunId] });
   });
 
   it.each(["blocked", "cancelled"] as const)("keeps a system monitor wake held behind a resolved Hermes no-replay hold with outcome %s", async outcome => {
