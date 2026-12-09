@@ -234,7 +234,18 @@ a fork-only fix, a deliberately different implementation, or behavior upstream
 lacks — add or update a rule here in the same change. Name the symbols and
 files, state *why* the divergence exists and what silently taking upstream's
 version would break, and mark upstreamable divergences as candidates for
-upstreaming.
+upstreaming. Every rule also needs a matching entry in
+`fork-wins.manifest.json` in the same change, or the guard fails. When you
+remove a rule, remove its manifest entry too. The first step after producing
+an upstream merge or new-tag port is to run `node scripts/check-fork-wins.mjs`
+on that result before opening the PR. The `fork-wins` job checks it on the PR.
+
+Manifest literals are exact substrings. Use `{ "text": "...", "scope": "name" }`
+to restrict a literal to a function. The guard uses declaration and
+indentation boundaries, not a JavaScript parser; keep scoped declarations in
+the usual multiline form. Test names use the exact quoted title in the
+source, including the title template for parameterized tests. The guard
+checks that these artifacts exist; it does not run the regression suites.
 
 Treat these entries as interim overrides, not permanent forks: keep the fork
 behavior only while upstream lacks an equivalent implementation. When upstream
@@ -309,7 +320,16 @@ delete the rule instead of carrying a parallel fork divergence.
    predicate-only port without the dispatch-gate verification reintroduces
    admit-then-cancel. Candidate for upstreaming (upstream PR #22344); until
    upstream lands an equivalent covering both gates, keep all three pieces
-   through merges.
+   through merges. Regression coverage: `server/src/services/execution-blocker-read.test.ts`,
+   `server/src/services/heartbeat/queue.test.ts`,
+   `server/src/modules/run-dispatch/adapters/postgres.test.ts`, and
+   `server/src/services/explicit-native-continuation.test.ts`.
+   These cover "admits a verified person comment behind a resolved no-replay
+   hold and claims it at dispatch", "verifies a resumed person Retry through
+   its receipt wake behind a resolved no-replay hold", "a recorded operator
+   stop remains an automatic hold but not a fence for new human input", and
+   "admits a verified person comment behind a resolved Hermes no-replay hold
+   with outcome %s".
 3. **RunId-less preservation evidence cannot crash the stale-queued-run cancel.**
    `deferUnstartedUserComment` in
    `server/src/modules/run-dispatch/adapters/postgres.ts` resolves the
@@ -326,7 +346,12 @@ delete the rule instead of carrying a parallel fork divergence.
    preservation action can legitimately carry no run id. Upstream master
    still interpolates `evidence.runId` unguarded.
    Candidate for upstreaming; if upstream ships an equivalent guard, take
-   upstream's version and drop this rule.
+   upstream's version and drop this rule. Regression coverage in
+   `server/src/modules/run-dispatch/adapters/postgres.test.ts`: "defers a queued
+   user comment when the blocking preservation action's evidence has no
+   runId", "defers a queued user comment against the stopped run named only by
+   sourceRunId", and "bounds a queued user comment by the most recently
+   finished matching run when evidence has no runId".
 4. **Human-dismissed interaction reminders stay out of inbox and needs-you surfaces.**
    `inboxVisibleIssueInteractionCondition` in
    `server/src/services/issue-question-context.ts` is the visibility predicate
@@ -494,3 +519,10 @@ delete the rule instead of carrying a parallel fork divergence.
 
 10. **Hermes gateway adapter honors operator cancellation with provider stop proof.**
    `execute` in `packages/adapters/hermes/src/gateway/server/execute.ts` must opt in with `ctx.onCancellationReady` before creating the remote run, return bootstrap cancellation without dispatch when the signal is already aborted, race `ctx.signal` with the terminal and timeout streams after `POST /v1/runs`, call `POST /v1/runs/{run_id}/stop` once when cancellation wins, and then use the existing `STOP_GRACE_MS`-bounded `GET /v1/runs/{run_id}` final-status read. A confirmed terminal gateway status is returned as `resultJson.status` with `run_id`, redacted `final_status`, and `executionCancellation.state:"acknowledged"` carrying `proof:"provider_api_stop_receipt"`; if the gateway never confirms terminal state the adapter must omit `status` and the acknowledgement rather than fabricate stop proof. Upstream ignores `ctx.signal` / `onCancellationReady` and stops only on timeout, so taking its version either leaves the remote Hermes run overlapping the replacement turn or leaves continuation blocked without physical proof. Regression coverage: the operator-cancellation tests in `packages/adapters/hermes/src/gateway/server/execute.test.ts` plus the queued-interrupt Hermes cases in `server/src/services/explicit-native-continuation.test.ts`. Candidate for upstreaming; if upstream ships an equivalent cancellation contract, take upstream's version and drop this rule.
+
+11. **The fork-wins guard and its manifest stay in sync with these rules.**
+   Keep `scripts/check-fork-wins.mjs`, `fork-wins.manifest.json`,
+   `.github/workflows/fork-wins.yml`, and `scripts/check-fork-wins.test.mjs`
+   together. Prose-only rules did not stop upstream syncs from dropping fork
+   fixes. The guard must run without installing dependencies. This rule is
+   specific to the fork and is not a candidate for upstreaming.
