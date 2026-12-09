@@ -83,8 +83,24 @@ function functionScope(source, name) {
 
 function testTitles(source) {
   const withoutComments = maskSource(source, true);
-  const calls = withoutComments.matchAll(/^[ \t]*(?:it|test)(?:\.(?:only|skip|todo|concurrent|fails))*(?:\.each\([\s\S]*?\)\s*)?\(\s*(["'`])((?:\\[\s\S]|(?!\1)[^\\])*)\1\s*(?=[,)])/gm);
-  return new Set(Array.from(calls, (call) => call[2]));
+  const masked = maskSource(source);
+  const disabledSuites = [];
+  for (const suite of masked.matchAll(/(?<![\w$.])(?:describe|suite)(?:\.(?:concurrent|sequential))*\.(?:skip|todo)(\.each)?\s*\(/g)) {
+    let end = closingParen(masked, suite.index + suite[0].length - 1);
+    if (end !== -1 && suite[1]) {
+      const callbackCall = /^\s*\(/.exec(masked.slice(end + 1));
+      end = callbackCall ? closingParen(masked, end + callbackCall[0].length) : -1;
+    }
+    if (end !== -1) disabledSuites.push([suite.index, end]);
+  }
+  const titles = new Set();
+  const calls = withoutComments.matchAll(/^[ \t]*(?:it|test)(?:\.(?:only|concurrent|fails))*(?:\.each\([\s\S]*?\)\s*)?\(\s*(["'`])((?:\\[\s\S]|(?!\1)[^\\])*)\1\s*(?=[,)])/gm);
+  for (const call of calls) {
+    const start = call.index + call[0].search(/\S/);
+    if (masked[start] === " " || disabledSuites.some(([from, to]) => start > from && start < to)) continue;
+    titles.add(call[2]);
+  }
+  return titles;
 }
 
 function checkArtifacts(rule, entry) {
