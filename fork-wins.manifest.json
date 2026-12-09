@@ -121,6 +121,10 @@
       "server/src/modules/run-dispatch/adapters/postgres.ts": [
         {
           "scope": "deferUnstartedUserComment",
+          "text": "readNonEmptyString(preservationEvidence.runId)"
+        },
+        {
+          "scope": "deferUnstartedUserComment",
           "text": "readNonEmptyString(preservationEvidence.sourceRunId)"
         },
         {
@@ -294,14 +298,14 @@
     "title": "Hermes run replies keep up to 20,000 characters.",
     "files": {
       "packages/adapters/hermes/src/shared/run-summary.ts": [
-        "HERMES_RUN_SUMMARY_MAX_CHARS",
+        "HERMES_RUN_SUMMARY_MAX_CHARS = 20_000;",
         "sliceHermesRunSummary"
       ],
       "packages/adapters/hermes/src/gateway/server/execute.ts": [
-        "sliceHermesRunSummary("
+        "summary: sliceHermesRunSummary(output)"
       ],
       "packages/adapters/hermes/src/server/execute.ts": [
-        "sliceHermesRunSummary("
+        "executionResult.summary = sliceHermesRunSummary(parsed.response);"
       ]
     },
     "tests": {
@@ -347,7 +351,8 @@
         "await ctx.onCancellationReady?.();",
         "/v1/runs/${encodeURIComponent(input.runId)}/stop",
         "proof: \"provider_api_stop_receipt\"",
-        "STOP_GRACE_MS"
+        "STOP_GRACE_MS",
+        "const outcome = await Promise.race([\n    state.terminalPromise,\n    timeoutPromise,\n    ...(cancellationPromise ? [cancellationPromise] : []),"
       ]
     },
     "tests": {
