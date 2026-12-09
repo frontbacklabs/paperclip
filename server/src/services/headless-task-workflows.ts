@@ -37,6 +37,7 @@ import {
 } from "./headless-common.js";
 import { assertSchemaExists } from "./headless-schemas.js";
 import { extractClaimToken, verifyClaimToken } from "./headless-task-queue.js";
+import { autolinkPrRefsForAgent } from "./pr-ref-autolink.js";
 
 function hasActiveWork(issue: {
   claimTokenHash: string | null;
@@ -234,7 +235,11 @@ export async function assignTask(
       await tx.insert(issueComments).values({
         companyId: issue.companyId,
         issueId: issue.id,
-        body: input.comment.trim(),
+        body: autolinkPrRefsForAgent(
+          input.comment.trim(),
+          actor.agentId,
+          actor.agentId ? null : (actor.userId ?? null),
+        ),
         ...commentAuthorFields(actor),
       });
     }
@@ -538,7 +543,11 @@ export async function handoffTask(
       await tx.insert(issueComments).values({
         companyId: issue.companyId,
         issueId: issue.id,
-        body: input.comment.trim(),
+        body: autolinkPrRefsForAgent(
+          input.comment.trim(),
+          actor.agentId,
+          actor.agentId ? null : (actor.userId ?? null),
+        ),
         ...commentAuthorFields(actor),
       });
     }
@@ -739,7 +748,11 @@ export async function cancelTask(
       await tx.insert(issueComments).values({
         companyId: issue.companyId,
         issueId: issue.id,
-        body: input.reason.trim(),
+        body: autolinkPrRefsForAgent(
+          input.reason.trim(),
+          actor.agentId,
+          actor.agentId ? null : (actor.userId ?? null),
+        ),
         ...commentAuthorFields(actor),
       });
     }
@@ -888,7 +901,11 @@ export async function reopenTask(
       await tx.insert(issueComments).values({
         companyId: issue.companyId,
         issueId: issue.id,
-        body: input.comment.trim(),
+        body: autolinkPrRefsForAgent(
+          input.comment.trim(),
+          actor.agentId,
+          actor.agentId ? null : (actor.userId ?? null),
+        ),
         ...commentAuthorFields(actor),
       });
     }
