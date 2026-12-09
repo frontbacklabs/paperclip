@@ -145,19 +145,23 @@ function protectedMarkdownRanges(text: string) {
 }
 
 export function autolinkPrRefs(text: string): string {
-  if (!text || !POSSIBLE_PR_REF_PATTERN.test(text)) return text;
-  const ranges = protectedMarkdownRanges(text);
-  if (ranges.length === 0) return rewriteBarePrRefs(text);
+  try {
+    if (!text || !POSSIBLE_PR_REF_PATTERN.test(text)) return text;
+    const ranges = protectedMarkdownRanges(text);
+    if (ranges.length === 0) return rewriteBarePrRefs(text);
 
-  let rewritten = "";
-  let cursor = 0;
-  for (const range of ranges) {
-    rewritten += rewriteBarePrRefs(text.slice(cursor, range.start));
-    rewritten += text.slice(range.start, range.end);
-    cursor = range.end;
+    let rewritten = "";
+    let cursor = 0;
+    for (const range of ranges) {
+      rewritten += rewriteBarePrRefs(text.slice(cursor, range.start));
+      rewritten += text.slice(range.start, range.end);
+      cursor = range.end;
+    }
+    rewritten += rewriteBarePrRefs(text.slice(cursor));
+    return rewritten;
+  } catch {
+    return text;
   }
-  rewritten += rewriteBarePrRefs(text.slice(cursor));
-  return rewritten;
 }
 
 function unicodeCodePointLength(text: string) {

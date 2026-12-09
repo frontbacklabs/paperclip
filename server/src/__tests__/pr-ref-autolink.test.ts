@@ -1,4 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as chat from "chat";
+
+vi.mock("chat", async importOriginal => {
+  const original = await importOriginal<typeof import("chat")>();
+  return {
+    ...original,
+    parseMarkdown: vi.fn(original.parseMarkdown),
+  };
+});
+
 import {
   autolinkPrRefs,
   autolinkPrRefsForAgent,
@@ -149,6 +159,14 @@ describe("autolinkPrRefs", () => {
     expect(autolinkPrRefs("foo/ren-web#7 xren-web#8 [ren-web#9")).toBe(
       "foo/ren-web#7 xren-web#8 [ren-web#9",
     );
+  });
+
+  it("returns the original text when markdown parsing throws", () => {
+    vi.mocked(chat.parseMarkdown).mockImplementationOnce(() => {
+      throw new Error("parser failed");
+    });
+    const input = "See ren-web#7.";
+    expect(autolinkPrRefs(input)).toBe(input);
   });
 
   it("is idempotent", () => {
