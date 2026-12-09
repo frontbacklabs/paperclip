@@ -322,7 +322,9 @@ export async function admitExplicitNativeContinuation(input: {
   // wakes are not person actors here, and automatic retry receipts carry
   // initiatedBy. A resolved row for the exact run targeted by this Interrupt
   // is not skipped: that receipt still needs the gateway stop proof below
-  // before a replacement turn may overlap it.
+  // before a replacement turn may overlap it. Legacy Interrupt receipts omit
+  // targetRunId, so the server-written interrupt receipt on the cancelled run
+  // is the target evidence there.
   const currentInterruptTarget = queuedInterrupt
     ? z.string().guid().safeParse(interruptIntent?.targetRunId)
     : null;
@@ -353,7 +355,7 @@ export async function admitExplicitNativeContinuation(input: {
     const candidateRuns = uniqueRunIds.length ? await db.select({
       id: heartbeatRuns.id, agentId: heartbeatRuns.agentId, runtimeMode: heartbeatRuns.runtimeMode, status: heartbeatRuns.status,
       issueId: heartbeatRuns.issueId, nativeIssueId: heartbeatRuns.nativeIssueId, contextSnapshot: continuationContext,
-      finishedAt: heartbeatRuns.finishedAt,
+      resultJson: heartbeatRuns.resultJson, finishedAt: heartbeatRuns.finishedAt,
     }).from(heartbeatRuns).where(and(
       eq(heartbeatRuns.companyId, companyId), inArray(sql`${heartbeatRuns.id}::text`, uniqueRunIds),
     )) : [];
@@ -361,7 +363,14 @@ export async function admitExplicitNativeContinuation(input: {
     const skippedIndexes = new Set<number>();
     for (const candidate of candidates) {
       const run = candidateById.get(candidate.runId);
-      if (run && run.agentId === agentId && run.runtimeMode === "legacy" && run.finishedAt &&
+      const currentInterruptSource = run && (run.id === currentInterruptRunId || (queuedInterrupt &&
+        run.resultJson?.operatorInterrupted === true &&
+        run.resultJson?.interruptionSource === "issue_comment_interrupt" &&
+        run.resultJson?.interruptedIssueId === issueId &&
+        run.resultJson?.interruptedByActorType === "user" &&
+        run.resultJson?.interruptedByActorId === actorId &&
+        run.resultJson?.queuedCommentInterruptQueueId === input.queuedCommentInterruptId));
+      if (run && !currentInterruptSource && run.agentId === agentId && run.runtimeMode === "legacy" && run.finishedAt &&
           ["succeeded", ...terminal].includes(run.status) &&
           (run.nativeIssueId ?? run.issueId ?? run.contextSnapshot?.issueId) === issueId)
         skippedIndexes.add(candidate.index);
