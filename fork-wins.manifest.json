@@ -376,6 +376,7 @@
       ".github/workflows/fork-wins.yml": [
         "  fork-wins:",
         "runs-on: ubuntu-latest",
+        "types: [opened, synchronize, reopened, edited]",
         "node --test scripts/check-fork-wins.test.mjs",
         "node scripts/check-fork-wins.mjs"
       ]
