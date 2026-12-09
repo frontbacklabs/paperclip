@@ -927,17 +927,23 @@ export function mapFinalResultForTest(input: {
   };
 }
 
+function boundedStopRequestTimeoutMs(remainingMs: number): number {
+  return Math.max(1, Math.min(SESSION_USAGE_FETCH_TIMEOUT_MS, remainingMs));
+}
+
 async function stopRun(input: {
   ctx: AdapterExecutionContext;
   baseUrl: URL;
   headers: Record<string, string>;
   runId: string;
   redactText?: TextRedactor;
+  timeoutMs: number;
 }): Promise<Record<string, unknown> | null> {
   try {
     const stopped = await fetchJson(apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.runId)}/stop`), {
       method: "POST",
       headers: input.headers,
+      signal: AbortSignal.timeout(Math.max(1, input.timeoutMs)),
     });
     await input.ctx.onLog("stdout", `[hermes-gateway] stop requested for run ${input.runId}\n`);
     return asRecord(stopped);
@@ -959,6 +965,7 @@ async function fetchFinalStatus(input: {
       const status = await fetchJson(apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.runId)}`), {
         method: "GET",
         headers: input.headers,
+        signal: AbortSignal.timeout(boundedStopRequestTimeoutMs(deadline - Date.now())),
       });
       const record = asRecord(status);
       const normalized = extractStatus(status);
@@ -969,6 +976,24 @@ async function fetchFinalStatus(input: {
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
   return null;
+}
+
+async function stopRunAndFetchFinalStatus(input: {
+  ctx: AdapterExecutionContext;
+  baseUrl: URL;
+  headers: Record<string, string>;
+  runId: string;
+  redactText?: TextRedactor;
+}): Promise<Record<string, unknown> | null> {
+  const deadline = Date.now() + STOP_GRACE_MS;
+  const remainingMs = () => Math.max(0, deadline - Date.now());
+  await stopRun({ ...input, timeoutMs: boundedStopRequestTimeoutMs(remainingMs()) });
+  return fetchFinalStatus({
+    baseUrl: input.baseUrl,
+    headers: input.headers,
+    runId: input.runId,
+    deadlineMs: remainingMs(),
+  });
 }
 
 function terminalRuntimeIsComplete(payload: unknown): boolean {
@@ -1327,8 +1352,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
 
   if (outcome === "cancelled" || ctx.signal?.aborted) {
     await ctx.onLog("stdout", `[hermes-gateway] operator cancellation requested for run ${runId}\n`);
-    await stopRun({ ctx, baseUrl, headers: eventHeaders, runId, redactText });
-    const finalStatus = await fetchFinalStatus({ baseUrl, headers: eventHeaders, runId, deadlineMs: STOP_GRACE_MS });
+    const finalStatus = await stopRunAndFetchFinalStatus({ ctx, baseUrl, headers: eventHeaders, runId, redactText });
     const terminalStatus = extractStatus(finalStatus);
     const output = redactText(state.outputChunks.join("").trim());
     const cancellationResult = {
@@ -1370,8 +1394,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   }
 
   if (outcome === "timeout") {
-    await stopRun({ ctx, baseUrl, headers: eventHeaders, runId, redactText });
-    const finalStatus = await fetchFinalStatus({ baseUrl, headers: eventHeaders, runId, deadlineMs: STOP_GRACE_MS });
+    const finalStatus = await stopRunAndFetchFinalStatus({ ctx, baseUrl, headers: eventHeaders, runId, redactText });
     return {
       exitCode: 1,
       signal: null,
