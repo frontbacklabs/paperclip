@@ -406,6 +406,7 @@
         "passes when rules, scoped symbols, and tests are present",
         "fails with the rule name if a scoped literal is missing from its function",
         "fails if the exact test title is missing",
+        "finds scoped literals after multiline destructured parameters",
         "accepts a parameterized test's literal title template",
         "fails if a documented regression test file is not in the manifest",
         "fails if an AGENTS rule has no manifest entry",
