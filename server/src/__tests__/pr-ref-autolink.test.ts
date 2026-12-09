@@ -81,6 +81,12 @@ describe("autolinkPrRefs", () => {
     );
   });
 
+  it("rewrites a ref after a compact label colon", () => {
+    expect(autolinkPrRefs("PR:ren-web#7")).toBe(
+      `PR:${linked("ren-web#7", "ren-web", 7)}`,
+    );
+  });
+
   it("leaves refs inside bare URLs and autolinks untouched", () => {
     expect(autolinkPrRefs("https://example.com/a/ren-web#7")).toBe(
       "https://example.com/a/ren-web#7",

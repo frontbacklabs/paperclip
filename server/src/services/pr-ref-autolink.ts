@@ -105,8 +105,8 @@ function schemeLengthAt(text: string, start: number, end: number) {
 
 function bareUrlLengthAt(text: string, start: number, end: number) {
   const schemeLength = schemeLengthAt(text, start, end);
-  if (schemeLength === 0) return 0;
-  let position = start + schemeLength;
+  if (schemeLength === 0 || !text.startsWith("//", start + schemeLength)) return 0;
+  let position = start + schemeLength + 2;
   const firstUrlCharacter = position;
   while (
     position < end &&
