@@ -413,5 +413,36 @@ delete the rule instead of carrying a parallel fork divergence.
    reply capped at exactly 20,000 characters, and an emoji kept whole at the
    cutoff. Candidate for upstreaming; if upstream ships an equivalent shared
    cap, take upstream's version and drop this rule.
-8. **Hermes gateway adapter honors operator cancellation with provider stop proof.**
+8. **Agent-authored person-addressed interaction cards must open with the BLUF.**
+   `server/src/services/card-bluf.ts` owns the pure `hasCardBluf` /
+   `hasRequiredCardBluf` gate and the `card_bluf_required` message. The
+   `POST /issues/:id/interactions` call site in `server/src/routes/issues.ts`
+   rejects agent-created `request_confirmation`, `request_checkbox_confirmation`,
+   `ask_user_questions`, and `request_item_verdicts` cards whose effective
+   `addresseeUserId` is non-empty unless `detailsMarkdown` (or
+   `questionSet.description` for questions) opens with LOE, Task, Need from you,
+   and Why. Agent-controlled service ingresses opt into the same gate through
+   `enforceCardBluf` in `server/src/services/issue-thread-interactions.ts`:
+   the same POST route's service call,
+   `server/src/services/plugin-host-services.ts` when `authorAgentId` is set,
+   `server/src/services/native-runtime/paperclip-runner-tool-authority.ts`
+   (`request_human_input`). Native provider-elicitation projection and its
+   durable fallback stay outside the gate because Codex question sets cannot
+   carry a form description, so enforcement there rejects every such question.
+   The gate includes the service's server-owned chat-recipient default. Agents
+   must open human inbox cards with the BLUF, and clients kept skipping it, so
+   the fork enforces it server-side. Board users, agent-addressed or
+   unaddressed cards, non-card kinds, and server-owned card builders (tool/secret/OAuth/plan/
+   onboarding/status-decision cards) stay outside the gate. Taking upstream's
+   versions of these files removes the 422 `card_bluf_required` rejection and
+   lets agents post non-BLUF cards into a person's Inbox again. Regression
+   coverage: `server/src/services/card-bluf.test.ts`,
+   `server/src/__tests__/issue-thread-interaction-routes.test.ts`,
+   `server/src/__tests__/issue-thread-interactions-service.test.ts`,
+   `server/src/__tests__/agent-interaction-mutations.test.ts`,
+   `server/src/services/native-runtime/paperclip-runner-tool-authority.test.ts`,
+   and `server/src/services/native-runtime/paperclip-control-plane-port.test.ts`.
+   Not an upstreaming candidate in this exact form because the remediation names
+   the fork's card.py BLUF contract.
+9. **Hermes gateway adapter honors operator cancellation with provider stop proof.**
    `execute` in `packages/adapters/hermes/src/gateway/server/execute.ts` must opt in with `ctx.onCancellationReady` before creating the remote run, return bootstrap cancellation without dispatch when the signal is already aborted, race `ctx.signal` with the terminal and timeout streams after `POST /v1/runs`, call `POST /v1/runs/{run_id}/stop` once when cancellation wins, and then use the existing `STOP_GRACE_MS`-bounded `GET /v1/runs/{run_id}` final-status read. A confirmed terminal gateway status is returned as `resultJson.status` with `run_id`, redacted `final_status`, and `executionCancellation.state:"acknowledged"` carrying `proof:"provider_api_stop_receipt"`; if the gateway never confirms terminal state the adapter must omit `status` and the acknowledgement rather than fabricate stop proof. Upstream ignores `ctx.signal` / `onCancellationReady` and stops only on timeout, so taking its version either leaves the remote Hermes run overlapping the replacement turn or leaves continuation blocked without physical proof. Regression coverage: the operator-cancellation tests in `packages/adapters/hermes/src/gateway/server/execute.test.ts` plus the queued-interrupt Hermes cases in `server/src/services/explicit-native-continuation.test.ts`. Candidate for upstreaming; if upstream ships an equivalent cancellation contract, take upstream's version and drop this rule.
