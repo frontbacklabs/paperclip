@@ -234,7 +234,18 @@ a fork-only fix, a deliberately different implementation, or behavior upstream
 lacks — add or update a rule here in the same change. Name the symbols and
 files, state *why* the divergence exists and what silently taking upstream's
 version would break, and mark upstreamable divergences as candidates for
-upstreaming.
+upstreaming. Every rule also needs a matching entry in
+`fork-wins.manifest.json` in the same change, or the guard fails. When you
+remove a rule, remove its manifest entry too. The first step after producing
+an upstream merge or new-tag port is to run `node scripts/check-fork-wins.mjs`
+on that result before opening the PR. The `fork-wins` job checks it on the PR.
+
+Manifest literals are exact substrings. Use `{ "text": "...", "scope": "name" }`
+to restrict a literal to a function. The guard uses declaration and
+indentation boundaries, not a JavaScript parser; keep scoped declarations in
+the usual multiline form. Test names use the exact quoted title in the
+source, including the title template for parameterized tests. The guard
+checks that these artifacts exist; it does not run the regression suites.
 
 Treat these entries as interim overrides, not permanent forks: keep the fork
 behavior only while upstream lacks an equivalent implementation. When upstream
@@ -249,6 +260,12 @@ delete the rule instead of carrying a parallel fork divergence.
    A recovery action whose source run carries durable `resultJson.cancellation` evidence for a user/operator Stop or queued-message interrupt likewise must not fence verified person input: `executionBlockerPredicate`'s `excludeOperatorStops` arm, the user-initiated blocker read and operator-stop continuation path in `server/src/services/explicit-native-continuation.ts`, and the `readCommentCandidates` adoption read in `server/src/modules/wake-queue/adapters/postgres.ts` form one contract. The exemption is only recovery bookkeeping: physical stop-proof gates (`remote_cleanup`, `local_cleanup`, process identity/running checks, retained native-session cleanup, and `cleanup_pending`) still apply, and workspace repair evidence keeps the hold. The stop itself is never replayed, while crash/process-loss recovery for non-operator failures still uses the active hold and cleanup gates.
    On this deploy line those operator-stop rows still feed explicit admission's physical stop-proof source checks: an exact queued-message Interrupt for the run it just stopped may continue only after the source satisfies the gates, and for a legacy `hermes_gateway` run that means terminal gateway proof in `resultJson.status`.
    Older resolved `preserve_without_replay_v1` rows whose `automaticRecovery.replay` is `blocked` are different: when the wake queue's `userInitiated` blocker read is null, `admitExplicitNativeContinuation` verifies their terminal legacy source rows and omits them from source checks for a verified person comment, board Retry, or targetless queued Interrupt; if no other row remains it admits without `onBlocked`. The row's resolved `outcome` is irrelevant because the blocker keys on `automaticRecovery.replay`, not outcome. Active/escalated holds, automatic/system wakes, native runs, and the exact current Interrupt target keep the physical gates.
+   These tests cover "admits a verified person comment behind a resolved
+   no-replay hold and claims it at dispatch", "verifies a resumed person Retry
+   through its receipt wake behind a resolved no-replay hold", "a recorded
+   operator stop remains an automatic hold but not a fence for new human
+   input", and "admits a verified person comment behind a resolved Hermes
+   no-replay hold with outcome %s".
    The v2026.1207.0 tag matches resolved `replay:"blocked"` rows regardless of status in `effectiveReconciliationHoldPredicate()` and has no `userInitiated` or `excludeOperatorStops` blocker read. Taking that shape fences every wake permanently; a predicate-only port without dispatch-gate verification reintroduces admit-then-cancel. Regression coverage: `server/src/services/execution-blocker-read.test.ts`, `server/src/modules/run-dispatch/adapters/postgres.test.ts`, `server/src/modules/wake-queue/adapters/postgres.test.ts`, `server/src/services/heartbeat/queue.test.ts`, and `server/src/services/explicit-native-continuation.test.ts`. Candidate for upstreaming (upstream PR #22344); until upstream lands an equivalent covering both gates, keep all pieces through merges.
 
 3. **Claude Haiku 5.5 in the claude-local model catalog.**
@@ -256,6 +273,11 @@ delete the rule instead of carrying a parallel fork divergence.
 
 4. **RunId-less preservation evidence cannot crash the stale-queued-run cancel.**
    `deferUnstartedUserComment` in `server/src/modules/run-dispatch/adapters/postgres.ts` resolves the run-scoped `heartbeatRuns` arm from `issueRecoveryActions.evidence` through `readNonEmptyString(evidence.runId) ?? readNonEmptyString(evidence.sourceRunId)` and passes `undefined` to `and()` when neither key holds a non-empty string, so the arm is skipped instead of interpolating `id::text = ` with an empty parameter (a `= )` syntax error that aborted the whole cancel transaction). With the arm skipped the candidate scan can match several stopped native runs, so it orders by `finished_at desc nulls last` and takes the most recently finished one — the active hold tracks the latest interruption and its stop boundary is the strictest. `evidence` is free-form JSONB defaulting to `{}`, so a preservation action can legitimately carry no run id. The v2026.1207.0 tag still interpolates `evidence.runId` unguarded. Candidate for upstreaming; if upstream ships an equivalent guard, take upstream's version and drop this rule.
+   Regression coverage in `server/src/modules/run-dispatch/adapters/postgres.test.ts`:
+   "defers a queued user comment when the blocking preservation action's
+   evidence has no runId", "defers a queued user comment against the stopped
+   run named only by sourceRunId", and "bounds a queued user comment by the
+   most recently finished matching run when evidence has no runId".
 
 5. **Human-dismissed interaction reminders stay out of inbox and needs-you surfaces.**
    `inboxVisibleIssueInteractionCondition` in `server/src/services/issue-question-context.ts` is the visibility predicate for `server/src/services/attention.ts` and `server/src/services/issue-participation.ts`; the blocked-inbox query in `server/src/services/issues.ts` carries it as a projection bit. It is intentionally narrower than `activeIssueInteractionCondition`: every row with `dismissedAt` leaves the reminders, while governed requests keep their execution gate and remain answerable on the task. The blocked inbox still reads those rows for graph liveness and applies the bit only when it builds reminder attention; filtering them out of the liveness input creates false missing-review-path warnings. `server/src/services/attention.ts` also excludes pending interaction rows left behind on done or cancelled tasks while the closed-issue sweep expires them. The v2026.1207.0 tag treats dismissal as deferral only for deferrable interactions, the blocked inbox does not apply that predicate, and attention labels those closed-task leftovers instead of hiding them, so taking those versions can resurrect dismissed or stale cards in Mine or Decisions. Candidate for upstreaming; if upstream ships equivalent inbox visibility without weakening execution gates, take upstream's version and drop this rule.
@@ -280,3 +302,10 @@ delete the rule instead of carrying a parallel fork divergence.
 
 12. **Hermes gateway adapter honors operator cancellation with provider stop proof.**
    `execute` in `packages/adapters/hermes/src/gateway/server/execute.ts` must opt in with `ctx.onCancellationReady` before creating the remote run, return bootstrap cancellation without dispatch when the signal is already aborted, race `ctx.signal` with the terminal and timeout streams after `POST /v1/runs`, call `POST /v1/runs/{run_id}/stop` once when cancellation wins, and then use the existing `STOP_GRACE_MS`-bounded `GET /v1/runs/{run_id}` final-status read. A confirmed terminal gateway status is returned as `resultJson.status` with `run_id`, redacted `final_status`, and `executionCancellation.state:"acknowledged"` carrying `proof:"provider_api_stop_receipt"`; if the gateway never confirms terminal state the adapter must omit `status` and the acknowledgement rather than fabricate stop proof. Upstream ignores `ctx.signal` / `onCancellationReady` and stops only on timeout, so taking its version either leaves the remote Hermes run overlapping the replacement turn or leaves continuation blocked without physical proof. Regression coverage: the operator-cancellation tests in `packages/adapters/hermes/src/gateway/server/execute.test.ts` plus the queued-interrupt Hermes cases in `server/src/services/explicit-native-continuation.test.ts`. Candidate for upstreaming; if upstream ships an equivalent cancellation contract, take upstream's version and drop this rule.
+
+13. **The fork-wins guard and its manifest stay in sync with these rules.**
+   Keep `scripts/check-fork-wins.mjs`, `fork-wins.manifest.json`,
+   `.github/workflows/fork-wins.yml`, and `scripts/check-fork-wins.test.mjs`
+   together. Prose-only rules did not stop upstream syncs from dropping fork
+   fixes. The guard must run without installing dependencies. This rule is
+   specific to the fork and is not a candidate for upstreaming.
