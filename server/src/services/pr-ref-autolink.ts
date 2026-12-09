@@ -42,6 +42,7 @@ const SLASHLESS_URL_SCHEMES = new Set([
   "blob",
   "cid",
   "data",
+  "file",
   "geo",
   "im",
   "javascript",
@@ -63,7 +64,7 @@ const SLASHLESS_URL_SCHEMES = new Set([
   "xmpp",
 ]);
 const BARE_URL_ASCII_CHARACTERS = new Set(
-  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#[]@!$&'()*+,;=%",
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?\\#[]@!$&'()*+,;=%",
 );
 
 function pullRequestLink(visibleRef: string) {

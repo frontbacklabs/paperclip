@@ -113,6 +113,12 @@ describe("autolinkPrRefs", () => {
     expect(autolinkPrRefs("mailto:person@example.com?subject=ren-web#7")).toBe(
       "mailto:person@example.com?subject=ren-web#7",
     );
+    expect(autolinkPrRefs("file:C:\\tmp\\ren-web#7")).toBe(
+      "file:C:\\tmp\\ren-web#7",
+    );
+    expect(autolinkPrRefs("file:///C:\\tmp\\ren-web#7")).toBe(
+      "file:///C:\\tmp\\ren-web#7",
+    );
     expect(autolinkPrRefs("<https://example.com/a/ren-web#7>")).toBe(
       "<https://example.com/a/ren-web#7>",
     );
