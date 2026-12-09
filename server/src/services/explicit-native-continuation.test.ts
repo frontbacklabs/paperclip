@@ -710,7 +710,7 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     expect(action.status).toBe("active");
   });
 
-  async function seedResolvedHermesReplayHold() {
+  async function seedResolvedHermesReplayHold(options: { outcome?: "blocked" | "cancelled" } = {}) {
     const f = await seed();
     await db.update(agents).set({ adapterType: "hermes_gateway" }).where(eq(agents.id, f.agentId));
     await db.delete(nativeRunFinalizations).where(eq(nativeRunFinalizations.runId, f.sourceRunId));
@@ -721,7 +721,7 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
       resultJson: { stopReason: "cancelled" },
     }).where(eq(heartbeatRuns.id, f.sourceRunId));
     await db.update(issueRecoveryActions).set({ cause: "legacy_execution_requires_reconciliation",
-      status: "resolved", outcome: "blocked",
+      status: "resolved", outcome: options.outcome ?? "blocked",
       evidence: { runId: f.sourceRunId, automaticRecovery: {
         policy: "preserve_without_replay_v1", replay: "blocked", actionOutcome: "unknown", runId: f.sourceRunId,
       } },
@@ -729,8 +729,8 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     return f;
   }
 
-  it("admits a verified person comment behind a resolved Hermes no-replay hold", async () => {
-    const f = await seedResolvedHermesReplayHold();
+  it.each(["blocked", "cancelled"] as const)("admits a verified person comment behind a resolved Hermes no-replay hold with outcome %s", async outcome => {
+    const f = await seedResolvedHermesReplayHold({ outcome });
     const wake = await heartbeatService(db).wakeup(f.agentId, { source: "on_demand", triggerDetail: "manual", reason: "issue_commented",
       requestedByActorType: "user", requestedByActorId: f.actorId, payload: { issueId: f.issueId, commentId: f.commentId },
       contextSnapshot: { source: "issue.comment", issueId: f.issueId, wakeCommentId: f.commentId },
@@ -742,8 +742,8 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     expect(receipts[0].payload?.executionWait).toBeUndefined();
   });
 
-  it("accepts a board Retry whose latest Hermes run succeeded behind a resolved no-replay hold", async () => {
-    const f = await seedResolvedHermesReplayHold();
+  it.each(["blocked", "cancelled"] as const)("accepts a board Retry whose latest Hermes run succeeded behind a resolved no-replay hold with outcome %s", async outcome => {
+    const f = await seedResolvedHermesReplayHold({ outcome });
     const latestRunId = randomUUID();
     const latestAt = new Date(Date.now() + 1_000);
     await db.insert(heartbeatRuns).values({ id: latestRunId, companyId: f.companyId, agentId: f.agentId, issueId: f.issueId,
@@ -763,6 +763,33 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     expect(["queued", "running"]).toContain(successor.status);
   });
 
+  it("admits a verified person comment behind mixed cancelled and blocked resolved Hermes no-replay holds", async () => {
+    const f = await seedResolvedHermesReplayHold({ outcome: "blocked" });
+    const secondRunId = randomUUID(), finishedAt = new Date("2026-09-11T10:30:00Z");
+    await db.insert(heartbeatRuns).values({ id: secondRunId, companyId: f.companyId, agentId: f.agentId, issueId: f.issueId,
+      runtimeMode: "legacy", status: "cancelled", errorCode: "operator_interrupted", processPid: null, processGroupId: null,
+      runnerProfileJson: { adapterDispatch: { adapterType: "hermes_gateway" } }, resultJson: { stopReason: "cancelled" },
+      contextSnapshot: { issueId: f.issueId }, createdAt: finishedAt, finishedAt });
+    await db.insert(issueRecoveryActions).values({ companyId: f.companyId, sourceIssueId: f.issueId,
+      kind: "active_run_watchdog", cause: "legacy_execution_requires_reconciliation", fingerprint: secondRunId,
+      status: "resolved", outcome: "cancelled", nextAction: "Automatic recovery stopped.",
+      evidence: { runId: secondRunId, automaticRecovery: {
+        policy: "preserve_without_replay_v1", replay: "blocked", actionOutcome: "unknown", runId: secondRunId,
+      } },
+    });
+
+    const wake = await heartbeatService(db).wakeup(f.agentId, { source: "on_demand", triggerDetail: "manual", reason: "issue_commented",
+      requestedByActorType: "user", requestedByActorId: f.actorId, payload: { issueId: f.issueId, commentId: f.commentId },
+      contextSnapshot: { source: "issue.comment", issueId: f.issueId, wakeCommentId: f.commentId },
+    });
+
+    expect(wake).not.toBeNull();
+    const receipts = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, f.companyId));
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0].status).not.toBe("deferred_issue_execution");
+    expect(receipts[0].payload?.executionWait).toBeUndefined();
+  });
+
   it("admits a queued-comment Interrupt with no live target behind a resolved Hermes no-replay hold", async () => {
     const f = await seedResolvedHermesReplayHold(), queueId = randomUUID();
     await db.insert(agentWakeupRequests).values({ id: queueId, companyId: f.companyId, agentId: f.agentId,
@@ -778,8 +805,8 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     expect(receipt.payload?.executionWait).toBeUndefined();
   });
 
-  it("keeps a system monitor wake held behind a resolved Hermes no-replay hold", async () => {
-    const f = await seedResolvedHermesReplayHold();
+  it.each(["blocked", "cancelled"] as const)("keeps a system monitor wake held behind a resolved Hermes no-replay hold with outcome %s", async outcome => {
+    const f = await seedResolvedHermesReplayHold({ outcome });
     await db.update(issues).set({ monitorNextCheckAt: new Date(Date.now() + 60_000) }).where(eq(issues.id, f.issueId));
 
     const result = await heartbeatService(db).triggerIssueMonitor(f.issueId, { now: new Date() });
