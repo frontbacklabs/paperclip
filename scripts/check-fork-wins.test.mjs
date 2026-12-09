@@ -83,6 +83,33 @@ test("accepts a parameterized test's literal title template", (t) => {
   assert.equal(status, 0, stderr);
 });
 
+test("does not count skipped or todo tests as regression coverage", (t) => {
+  const disabled = ["skipped it", "todo it", "skipped test", "todo test", "skipped by suite"];
+  const { status, stderr } = fixture(t, {
+    entries: [{
+      rule: 1,
+      title,
+      files: { "fix.ts": ["keepThis()"] },
+      tests: { "fix.test.ts": [...disabled, "enabled sibling"] },
+    }],
+    tests: `
+it.skip("skipped it", () => {});
+it.todo("todo it");
+test.skip.each([1])("skipped test", () => {});
+test.todo("todo test");
+describe.skip("disabled suite", () => {
+  describe("nested suite", () => {
+    it("skipped by suite", () => {});
+  });
+});
+it("enabled sibling", () => {});
+`,
+  });
+  assert.equal(status, 1);
+  for (const name of disabled) assert.ok(stderr.includes(`missing test title "${name}"`), stderr);
+  assert.ok(!stderr.includes('missing test title "enabled sibling"'), stderr);
+});
+
 test("fails if a documented regression test file is not in the manifest", (t) => {
   const { status, stderr } = fixture(t, {
     entries: [{ rule: 1, title, files: { "fix.ts": ["keepThis()"] }, tests: {} }],
