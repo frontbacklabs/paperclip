@@ -118,6 +118,13 @@ describe("autolinkPrRefs", () => {
     );
   });
 
+  it("rewrites refs in cells after slashless URLs in compact tables", () => {
+    const table = "|Contact|Ref|\n|---|---|\n|mailto:person@example.com|ren-web#7|";
+    expect(autolinkPrRefs(table)).toBe(
+      `|Contact|Ref|\n|---|---|\n|mailto:person@example.com|${linked("ren-web#7", "ren-web", 7)}|`,
+    );
+  });
+
   it("leaves refs inside reference link text, labels, and targets untouched", () => {
     expect(autolinkPrRefs("[ren-web#7]: https://example.com/ren-web#8\n\n[ren-web#7]")).toBe(
       "[ren-web#7]: https://example.com/ren-web#8\n\n[ren-web#7]",

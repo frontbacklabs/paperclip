@@ -62,6 +62,9 @@ const SLASHLESS_URL_SCHEMES = new Set([
   "urn",
   "xmpp",
 ]);
+const BARE_URL_ASCII_CHARACTERS = new Set(
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#[]@!$&'()*+,;=%",
+);
 
 function pullRequestLink(visibleRef: string) {
   const match = /^(?:(?:frontbacklabs)\/)?(.+)#(\d+)$/i.exec(visibleRef);
@@ -129,6 +132,12 @@ function schemeLengthAt(text: string, start: number, end: number) {
   return text[position] === ":" ? position - start + 1 : 0;
 }
 
+function isBareUrlCharacter(character: string | undefined) {
+  if (character === undefined || /\s/.test(character)) return false;
+  if (character.charCodeAt(0) > 0x7f) return true;
+  return BARE_URL_ASCII_CHARACTERS.has(character);
+}
+
 function bareUrlLengthAt(text: string, start: number, end: number) {
   const schemeLength = schemeLengthAt(text, start, end);
   if (schemeLength === 0) return 0;
@@ -140,13 +149,7 @@ function bareUrlLengthAt(text: string, start: number, end: number) {
   }
   let position = contentStart + (hasSlashes ? 2 : 0);
   const firstUrlCharacter = position;
-  while (
-    position < end &&
-    !/\s/.test(text[position]!) &&
-    text[position] !== "<" &&
-    text[position] !== ">" &&
-    text[position] !== "`"
-  ) {
+  while (position < end && isBareUrlCharacter(text[position])) {
     position += 1;
   }
   return position > firstUrlCharacter ? position - start : 0;
