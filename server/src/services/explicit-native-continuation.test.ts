@@ -35,6 +35,7 @@ import { heartbeatService, persistHeartbeatRunProcessMetadata, type HeartbeatEnv
 import { getExecutionBlocker } from "./execution-blocker.js";
 import { createDurableChatWakeupRequest } from "./durable-chat-wakeup.js";
 import { recordNativeFinalizationFailure } from "./native-runtime/native-run-finalizer.js";
+import { requestTaskRetry } from "./task-retry.js";
 const externalUrl = resolveExternalTestDatabaseUrl("PAPERCLIP_CONTINUATION_TEST_DATABASE_URL");
 const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTestSupport();
 (support.supported ? describe : describe.skip)("explicit native conversation continuation", () => {
@@ -658,6 +659,99 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
       commentId: kind === "comment" ? f.commentId : null, queuedCommentInterruptId: queueId, dryRun: true }));
     if (["matching", "ordinary_response", "comment"].includes(kind)) expect(result).toMatchObject({ previousRunId: f.sourceRunId });
     else expect(result).toBeNull();
+  });
+
+  async function seedResolvedHermesReplayHold() {
+    const f = await seed();
+    await db.update(agents).set({ adapterType: "hermes_gateway" }).where(eq(agents.id, f.agentId));
+    await db.delete(nativeRunFinalizations).where(eq(nativeRunFinalizations.runId, f.sourceRunId));
+    await db.update(issues).set({ status: "in_progress" }).where(eq(issues.id, f.issueId));
+    await db.update(heartbeatRuns).set({ runtimeMode: "legacy", nativeIssueId: null, nativeSessionId: null,
+      status: "cancelled", errorCode: "operator_interrupted", processPid: null, processGroupId: null,
+      runnerProfileJson: { adapterDispatch: { adapterType: "hermes_gateway" } },
+      resultJson: { stopReason: "cancelled" },
+    }).where(eq(heartbeatRuns.id, f.sourceRunId));
+    await db.update(issueRecoveryActions).set({ cause: "legacy_execution_requires_reconciliation",
+      status: "resolved", outcome: "blocked",
+      evidence: { runId: f.sourceRunId, automaticRecovery: {
+        policy: "preserve_without_replay_v1", replay: "blocked", actionOutcome: "unknown", runId: f.sourceRunId,
+      } },
+    }).where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
+    return f;
+  }
+
+  it("admits a verified person comment behind a resolved Hermes no-replay hold", async () => {
+    const f = await seedResolvedHermesReplayHold();
+    const wake = await heartbeatService(db).wakeup(f.agentId, { source: "on_demand", triggerDetail: "manual", reason: "issue_commented",
+      requestedByActorType: "user", requestedByActorId: f.actorId, payload: { issueId: f.issueId, commentId: f.commentId },
+      contextSnapshot: { source: "issue.comment", issueId: f.issueId, wakeCommentId: f.commentId },
+    });
+    expect(wake).not.toBeNull();
+    const receipts = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, f.companyId));
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0].status).not.toBe("deferred_issue_execution");
+    expect(receipts[0].payload?.executionWait).toBeUndefined();
+  });
+
+  it("accepts a board Retry whose latest Hermes run succeeded behind a resolved no-replay hold", async () => {
+    const f = await seedResolvedHermesReplayHold();
+    const latestRunId = randomUUID();
+    const latestAt = new Date(Date.now() + 1_000);
+    await db.insert(heartbeatRuns).values({ id: latestRunId, companyId: f.companyId, agentId: f.agentId, issueId: f.issueId,
+      runtimeMode: "legacy", status: "succeeded", processPid: null, processGroupId: null,
+      runnerProfileJson: { adapterDispatch: { adapterType: "hermes_gateway" } }, resultJson: { status: "completed" },
+      contextSnapshot: { issueId: f.issueId }, createdAt: latestAt, finishedAt: latestAt });
+    const receipt = await requestTaskRetry({ db, companyId: f.companyId, issueId: f.issueId, actorId: f.actorId,
+      actorSource: "local_implicit", observedRunId: latestRunId, idempotencyKey: randomUUID() });
+    expect(receipt).toMatchObject({ accepted: true, stale: false, observedRunId: latestRunId, requestId: expect.any(String) });
+
+    await heartbeatService(db).resumeTaskRetry(f.companyId, receipt.requestId!);
+
+    const [admitted] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, receipt.requestId!));
+    expect(admitted).toMatchObject({ status: "coalesced", runId: expect.any(String) });
+    expect(admitted.payload?.executionWait).toBeUndefined();
+    const [successor] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, admitted.runId!));
+    expect(["queued", "running"]).toContain(successor.status);
+  });
+
+  it("admits a queued-comment Interrupt with no live target behind a resolved Hermes no-replay hold", async () => {
+    const f = await seedResolvedHermesReplayHold(), queueId = randomUUID();
+    await db.insert(agentWakeupRequests).values({ id: queueId, companyId: f.companyId, agentId: f.agentId,
+      source: "automation", reason: "issue_commented", status: "deferred_issue_execution", requestedByActorType: "system",
+      payload: { issueId: f.issueId, commentId: f.commentId, _paperclipWakeContext: { wakeCommentIds: [f.commentId] },
+        queuedCommentInterrupt: { actorId: f.actorId, requestedAt: new Date().toISOString(), targetRunId: null } },
+    });
+
+    await heartbeatService(db).resumeQueuedCommentInterrupt(f.companyId, queueId);
+
+    const [receipt] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, queueId));
+    expect(receipt).toMatchObject({ status: "coalesced", runId: expect.any(String) });
+    expect(receipt.payload?.executionWait).toBeUndefined();
+  });
+
+  it("keeps a system monitor wake held behind a resolved Hermes no-replay hold", async () => {
+    const f = await seedResolvedHermesReplayHold();
+    await db.update(issues).set({ monitorNextCheckAt: new Date(Date.now() + 60_000) }).where(eq(issues.id, f.issueId));
+
+    const result = await heartbeatService(db).triggerIssueMonitor(f.issueId, { now: new Date() });
+
+    expect(result).toMatchObject({ outcome: "skipped", reason: "execution_reconciliation_required" });
+  });
+
+  it("keeps person input behind an active Hermes no-replay hold", async () => {
+    const f = await seedResolvedHermesReplayHold();
+    await db.update(issueRecoveryActions).set({ status: "active", outcome: null })
+      .where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
+
+    const wake = await heartbeatService(db).wakeup(f.agentId, { source: "on_demand", triggerDetail: "manual", reason: "issue_commented",
+      requestedByActorType: "user", requestedByActorId: f.actorId, payload: { issueId: f.issueId, commentId: f.commentId },
+      contextSnapshot: { source: "issue.comment", issueId: f.issueId, wakeCommentId: f.commentId },
+    });
+
+    expect(wake).toBeNull();
+    const [receipt] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, f.companyId));
+    expect(receipt).toMatchObject({ status: "deferred_issue_execution", runId: null,
+      payload: { executionWait: { reason: "process_identity_missing" } } });
   });
 
   it("dispatches a verified user comment immediately after an operator stop", async () => {

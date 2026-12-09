@@ -312,8 +312,64 @@ export async function admitExplicitNativeContinuation(input: {
           and result.schema_status = 'accepted' and ${sql.raw(nativeEffectiveRunTerminalStateSqlText("result.result_json"))} = 'succeeded')`,
     )),
   )).for("update");
+  // Resolved preserve-without-replay rows are automatic-recovery bookkeeping,
+  // not a fence around a verified person's new direction. Historical legacy
+  // gateway runs predate terminal stop receipts and can never acquire the
+  // physical proof demanded below, so building source checks from those rows
+  // permanently defers exactly the person input the wake queue already verified.
+  // Active/escalated rows keep the existing gates. Monitor and auto-continue
+  // wakes are not person actors here, and automatic retry receipts carry
+  // initiatedBy. A resolved row for the exact run targeted by this Interrupt
+  // is not skipped: that receipt still needs the gateway stop proof below
+  // before a replacement turn may overlap it.
+  const currentInterruptTarget = queuedInterrupt
+    ? z.string().guid().safeParse(interruptIntent?.targetRunId)
+    : null;
+  const currentInterruptRunId = currentInterruptTarget?.success ? currentInterruptTarget.data : null;
+  const systemInitiatedRetry = Boolean(taskRetry?.initiatedBy);
+  const isResolvedPersonHold = (action: (typeof actions)[number]) => {
+    if (action.status !== "resolved" || action.outcome !== "blocked" || action.cause !== "legacy_execution_requires_reconciliation") return false;
+    const automaticRecovery = typeof action.evidence.automaticRecovery === "object" && action.evidence.automaticRecovery !== null &&
+      !Array.isArray(action.evidence.automaticRecovery)
+      ? action.evidence.automaticRecovery as Record<string, unknown>
+      : null;
+    if (!automaticRecovery || automaticRecovery.policy !== "preserve_without_replay_v1" || automaticRecovery.replay !== "blocked") return false;
+    if (action.evidence.workspaceRestoreFailure != null || action.evidence.workspaceRestoreRecovery != null ||
+        action.evidence.workspaceOwnerRecovery != null || action.evidence.workspaceOwnerStop != null ||
+        action.evidence.executionReconciliation != null || action.evidence.systemRecovery != null) return false;
+    const runId = action.evidence.runId ?? action.evidence.sourceRunId;
+    return !currentInterruptRunId || runId !== currentInterruptRunId;
+  };
+  let sourceCheckActions = actions;
+  if (!agentIsNative && !systemInitiatedRetry && actions.some(isResolvedPersonHold) &&
+      !await getExecutionBlocker(db, companyId, issueId, { userInitiated: true })) {
+    const candidates = actions.flatMap((action, index) => {
+      if (!isResolvedPersonHold(action)) return [];
+      const runId = action.evidence.runId ?? action.evidence.sourceRunId;
+      return typeof runId === "string" ? [{ index, runId }] : [];
+    });
+    const uniqueRunIds = [...new Set(candidates.map(candidate => candidate.runId))];
+    const candidateRuns = uniqueRunIds.length ? await db.select({
+      id: heartbeatRuns.id, agentId: heartbeatRuns.agentId, runtimeMode: heartbeatRuns.runtimeMode, status: heartbeatRuns.status,
+      issueId: heartbeatRuns.issueId, nativeIssueId: heartbeatRuns.nativeIssueId, contextSnapshot: continuationContext,
+      finishedAt: heartbeatRuns.finishedAt,
+    }).from(heartbeatRuns).where(and(
+      eq(heartbeatRuns.companyId, companyId), inArray(sql`${heartbeatRuns.id}::text`, uniqueRunIds),
+    )) : [];
+    const candidateById = new Map(candidateRuns.map(run => [run.id, run] as const));
+    const skippedIndexes = new Set<number>();
+    for (const candidate of candidates) {
+      const run = candidateById.get(candidate.runId);
+      if (run && run.agentId === agentId && run.runtimeMode === "legacy" && run.finishedAt &&
+          ["succeeded", ...terminal].includes(run.status) &&
+          (run.nativeIssueId ?? run.issueId ?? run.contextSnapshot?.issueId) === issueId)
+        skippedIndexes.add(candidate.index);
+    }
+    if (skippedIndexes.size === actions.length) return null;
+    if (skippedIndexes.size) sourceCheckActions = actions.filter((_, index) => !skippedIndexes.has(index));
+  }
   const sourceChecks: Array<{ id?: string; cause: string; evidence: Record<string, unknown> }> =
-    actions.map(action => ({ id: action.id, cause: action.cause, evidence: action.evidence }));
+    sourceCheckActions.map(action => ({ id: action.id, cause: action.cause, evidence: action.evidence }));
   if (nativeQueuedSend) {
     const [latest] = await db.select({ id: heartbeatRuns.id, status: heartbeatRuns.status, runtimeMode: heartbeatRuns.runtimeMode })
       .from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.agentId, agentId),
