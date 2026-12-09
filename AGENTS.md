@@ -444,5 +444,51 @@ delete the rule instead of carrying a parallel fork divergence.
    and `server/src/services/native-runtime/paperclip-control-plane-port.test.ts`.
    Not an upstreaming candidate in this exact form because the remediation names
    the fork's card.py BLUF contract.
-9. **Hermes gateway adapter honors operator cancellation with provider stop proof.**
+
+9. **Agent-authored bare frontbacklabs PR references are stored as markdown links.**
+   `autolinkPrRefs` and `autolinkPrRefsForAgent` in
+   `server/src/services/pr-ref-autolink.ts` are the fork-owned markdown-aware,
+   idempotent rewrite for bare `<repo>#<n>` references. The shared comment
+   writer `insertIssueComment` in `server/src/services/issue-comment-writes.ts`
+   must apply it whenever `authorAgentId` is set and `authorUserId` is empty;
+   direct headless comment writers that bypass that writer in
+   `server/src/routes/headless-channels-schemas.ts`,
+   `server/src/services/headless-comment-group-commit.ts`,
+   `server/src/services/headless-events-schedules-interactions.ts`,
+   `server/src/services/headless-task-dependencies.ts`,
+   `server/src/services/headless-task-queue.ts`, and
+   `server/src/services/headless-task-workflows.ts` must apply the same helper.
+   `sendAgentChatMessage` in `server/src/services/agent-chat-messages.ts`
+   supplies its 20,000-character validator cap so the expanded form falls back
+   to the original text instead of crossing that limit. `issueService.create`
+   and `issueService.update` in `server/src/services/issues.ts` apply it to
+   agent-attributed descriptions. The same rule applies in the direct headless
+   issue writers `server/src/services/headless-post-group-commit.ts`,
+   `server/src/services/headless-labels-batch.ts`,
+   `server/src/services/headless-events-schedules-interactions.ts`, and the
+   headless issue-update route. `issueThreadInteractionService.create` in
+   `server/src/services/issue-thread-interactions.ts` applies it only to card
+   markdown (`payload.detailsMarkdown` and `payload.questionSet.description`),
+   never prompts, option labels, accept/reject labels, titles, or help text.
+   `autolinkPrRefs` must return the original text if markdown parsing or
+   rewriting throws; persistence must not fail because of this rewrite.
+   `isEquivalentCreateRequest` in the same interaction service applies the same
+   targeted markdown normalization virtually for idempotency comparison, so
+   cards stored before this rewrite still replay. `sliceUtf16WholeCharacters`
+   in the autolink module must be used for stored body and description board
+   event preview truncation so link expansion cannot split a surrogate pair.
+   The fork diverges because frontbacklabs requires every agent-written PR
+   mention to be a markdown link at rest for Slack mirroring and linting;
+   upstream has no frontbacklabs-specific reference rewrite. Taking upstream's
+   versions of these files would store bare references again, miss the direct
+   headless write paths, or rewrite raw card fields that must remain verbatim.
+   Regression coverage: `server/src/__tests__/pr-ref-autolink.test.ts`, the PR
+   reference rewrite test in
+   `server/src/__tests__/canonical-issue-structured-parity.test.ts`, the
+   autolinking tests in
+   `server/src/__tests__/issue-thread-interactions-service.test.ts`.
+   This divergence is frontbacklabs-specific and is not a candidate for
+   upstreaming.
+
+10. **Hermes gateway adapter honors operator cancellation with provider stop proof.**
    `execute` in `packages/adapters/hermes/src/gateway/server/execute.ts` must opt in with `ctx.onCancellationReady` before creating the remote run, return bootstrap cancellation without dispatch when the signal is already aborted, race `ctx.signal` with the terminal and timeout streams after `POST /v1/runs`, call `POST /v1/runs/{run_id}/stop` once when cancellation wins, and then use the existing `STOP_GRACE_MS`-bounded `GET /v1/runs/{run_id}` final-status read. A confirmed terminal gateway status is returned as `resultJson.status` with `run_id`, redacted `final_status`, and `executionCancellation.state:"acknowledged"` carrying `proof:"provider_api_stop_receipt"`; if the gateway never confirms terminal state the adapter must omit `status` and the acknowledgement rather than fabricate stop proof. Upstream ignores `ctx.signal` / `onCancellationReady` and stops only on timeout, so taking its version either leaves the remote Hermes run overlapping the replacement turn or leaves continuation blocked without physical proof. Regression coverage: the operator-cancellation tests in `packages/adapters/hermes/src/gateway/server/execute.test.ts` plus the queued-interrupt Hermes cases in `server/src/services/explicit-native-continuation.test.ts`. Candidate for upstreaming; if upstream ships an equivalent cancellation contract, take upstream's version and drop this rule.
