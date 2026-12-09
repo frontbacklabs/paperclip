@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { completionReviewStageEntry } from "./issue-execution-policy.js";
+import {
+  CARD_BLUF_ERROR_CODE,
+  CARD_BLUF_ERROR_MESSAGE,
+  hasRequiredCardBluf,
+} from "./card-bluf.js";
 import { agentConfigurationChangeTargetId } from "./change-consent-gate.js";
 import { assertAgentInteraction } from "./agent-interaction-policy.js";
 import { resolveNewTaskParent } from "./issue-hierarchy.js";
@@ -238,6 +243,8 @@ type CreateInteractionOptions = {
   supersedePendingSiblingInteractions?: boolean;
   replayAcceptedInteractionIds?: readonly string[];
   requireAcceptedReplay?: boolean;
+  /** Set only on ingresses whose interaction markdown is controlled by an agent. */
+  enforceCardBluf?: boolean;
   /** Runs once, in the insert transaction, only when this call created the card (never on an idempotent replay). */
   afterInsertInTransaction?: (tx: Db, row: IssueThreadInteractionRow) => Promise<void>;
 };
@@ -5573,6 +5580,15 @@ export function issueThreadInteractionService(
           }
           if (data.addresseeUserId) {
             await assertInteractionAddresseeUserAvailable(tx as unknown as Db, issue, issueRow, data.addresseeUserId);
+          }
+          if (
+            options.enforceCardBluf &&
+            actor.agentId &&
+            !hasRequiredCardBluf(normalizedData)
+          ) {
+            throw unprocessable(CARD_BLUF_ERROR_MESSAGE, {
+              code: CARD_BLUF_ERROR_CODE,
+            });
           }
           if (
             data.kind === "ask_user_questions" &&

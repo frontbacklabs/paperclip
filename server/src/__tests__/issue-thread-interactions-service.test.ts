@@ -48,6 +48,13 @@ import * as productTelemetry from "../services/product-telemetry.js";
 import { issueThreadInteractionService } from "../services/issue-thread-interactions.js";
 import { agentService } from "../services/agents.js";
 
+const CARD_BLUF_MARKDOWN =
+  "- **LOE:** x\n" +
+  "- **Task:** y\n" +
+  "- **Need from you:** z\n" +
+  "- **Why:** w\n\n" +
+  "Details...";
+
 const externalUrl = resolveExternalTestDatabaseUrl("PAPERCLIP_INTERACTIONS_TEST_DATABASE_URL");
 const embeddedPostgresSupport = externalUrl ? { supported: true } : await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -599,6 +606,96 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     const addresseeUserId = "paperclip-id:confirmation-reviewer";
     await seedQuestionUser(fixture.companyId, addresseeUserId);
     expect(await interactionsSvc.create(scope, { ...input, addresseeUserId }, actor)).toMatchObject({ addresseeUserId });
+  });
+
+  it("enforces the BLUF only for agent-controlled ingresses that opt in", async () => {
+    const fixture = await seedSourceQuestionFixture({});
+    const userId = "paperclip-id:confirmation-recipient";
+    await seedQuestionUser(fixture.companyId, userId);
+    const scope = { id: fixture.issueId, companyId: fixture.companyId };
+    const input = {
+      kind: "request_confirmation" as const,
+      addresseeUserId: userId,
+      payload: { version: 1 as const, prompt: "Proceed?" },
+    };
+    const actor = { agentId: fixture.agentId };
+
+    await expect(interactionsSvc.create(scope, input, actor, { enforceCardBluf: true })).rejects.toMatchObject({
+      status: 422,
+      details: { code: "card_bluf_required" },
+    });
+    expect(await db.select().from(issueThreadInteractions)).toHaveLength(0);
+
+    // Server-owned card builders continue through the same service without the
+    // ingress-only gate.
+    await expect(interactionsSvc.create(scope, input, actor)).resolves.toMatchObject({
+      kind: "request_confirmation",
+      addresseeUserId: userId,
+    });
+
+    await expect(interactionsSvc.create(scope, {
+      ...input,
+      payload: { ...input.payload, detailsMarkdown: CARD_BLUF_MARKDOWN },
+    }, actor, { enforceCardBluf: true })).resolves.toMatchObject({
+      kind: "request_confirmation",
+      addresseeUserId: userId,
+    });
+  });
+
+  it("reuses an idempotent replay before applying the BLUF gate", async () => {
+    const fixture = await seedSourceQuestionFixture({});
+    const userId = "paperclip-id:replay-recipient";
+    await seedQuestionUser(fixture.companyId, userId);
+    const scope = { id: fixture.issueId, companyId: fixture.companyId };
+    const input = {
+      kind: "request_confirmation" as const,
+      idempotencyKey: "card-bluf-replay",
+      addresseeUserId: userId,
+      payload: { version: 1 as const, prompt: "Proceed?" },
+    };
+    const actor = { agentId: fixture.agentId };
+
+    const original = await interactionsSvc.create(scope, input, actor);
+    const replayed = await interactionsSvc.create(scope, input, actor, { enforceCardBluf: true });
+
+    expect(replayed.id).toBe(original.id);
+    expect(await db.select().from(issueThreadInteractions)).toHaveLength(1);
+  });
+
+  it("applies the BLUF gate to a server-inferred chat question recipient", async () => {
+    const fixture = await seedChatQuestion();
+    const scope = { id: fixture.issueId, companyId: fixture.companyId };
+    const input = (description?: string) => ({
+      kind: "ask_user_questions" as const,
+      continuationPolicy: "wake_assignee" as const,
+      payload: {
+        version: 1 as const,
+        questionSet: {
+          schema: "paperclip.question_set.v1" as const,
+          ...(description === undefined ? {} : { description }),
+          questions: [{
+            id: "scope",
+            prompt: "Which scope?",
+            required: true,
+            answerMode: "single_select" as const,
+            options: [{ id: "phase-1", label: "Phase 1" }],
+          }],
+        },
+      },
+    });
+    const actor = { agentId: fixture.agentId };
+
+    await expect(interactionsSvc.create(scope, input(), actor, { enforceCardBluf: true })).rejects.toMatchObject({
+      status: 422,
+      details: { code: "card_bluf_required" },
+    });
+    expect(await db.select().from(issueThreadInteractions)).toHaveLength(0);
+
+    const created = await interactionsSvc.create(scope, input(CARD_BLUF_MARKDOWN), actor, { enforceCardBluf: true });
+    expect(created).toMatchObject({
+      kind: "ask_user_questions",
+      addresseeUserId: fixture.userId,
+    });
   });
 
   it("keeps ordinary task addressing optional and enforces valid explicit recipients", async () => {
