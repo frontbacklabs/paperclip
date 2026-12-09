@@ -296,9 +296,11 @@ delete the rule instead of carrying a parallel fork divergence.
    `userInitiated` blocker read is null, admission must omit each resolved
    legacy reconciliation row for a terminal legacy run owned by the same agent
    and task from source checks for a verified person comment, board Retry, or
-   targetless queued Interrupt; if no other row remains it admits without
-   `onBlocked`. The row's resolved `outcome` is irrelevant because the blocker
-   keys on `automaticRecovery.replay`, not outcome. Active or escalated holds,
+   targetless queued Interrupt. If no other row remains, a queued Interrupt
+   still checks the latest stopped run unless that run was itself exempted;
+   this keeps the physical stop gate for a newer run interrupted by a legacy
+   receipt with no saved target. The row's resolved `outcome` is irrelevant
+   because the blocker keys on `automaticRecovery.replay`, not outcome. Active or escalated holds,
    automatic/system wakes, native runs, and an exact current Interrupt target
    still keep the physical gates.
    Upstream matches resolved `replay:"blocked"` rows regardless of status and

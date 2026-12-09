@@ -343,6 +343,7 @@ export async function admitExplicitNativeContinuation(input: {
     return !currentInterruptRunId || runId !== currentInterruptRunId;
   };
   let sourceCheckActions = actions;
+  const exemptRunIds = new Set<string>();
   if (!agentIsNative && !systemInitiatedRetry && actions.some(isResolvedPersonHold) &&
       !await getExecutionBlocker(db, companyId, issueId, { userInitiated: true })) {
     const candidates = actions.flatMap((action, index) => {
@@ -364,10 +365,12 @@ export async function admitExplicitNativeContinuation(input: {
       const run = candidateById.get(candidate.runId);
       if (run && run.agentId === agentId && run.runtimeMode === "legacy" && run.finishedAt &&
           ["succeeded", ...terminal].includes(run.status) &&
-          (run.nativeIssueId ?? run.issueId ?? run.contextSnapshot?.issueId) === issueId)
+          (run.nativeIssueId ?? run.issueId ?? run.contextSnapshot?.issueId) === issueId) {
         skippedIndexes.add(candidate.index);
+        exemptRunIds.add(run.id);
+      }
     }
-    if (skippedIndexes.size === actions.length) return null;
+    if (!queuedInterrupt && skippedIndexes.size === actions.length) return null;
     if (skippedIndexes.size) sourceCheckActions = actions.filter((_, index) => !skippedIndexes.has(index));
   }
   const sourceChecks: Array<{ id?: string; cause: string; evidence: Record<string, unknown> }> =
@@ -414,7 +417,7 @@ export async function admitExplicitNativeContinuation(input: {
         targetRunId.success ? eq(heartbeatRuns.id, targetRunId.data) : undefined,
         inArray(heartbeatRuns.status, [...terminal, "succeeded"]),
       )).orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id)).limit(1);
-    if (stopped && stopped.status !== "succeeded") sourceChecks.push({
+    if (stopped && stopped.status !== "succeeded" && !exemptRunIds.has(stopped.id)) sourceChecks.push({
       cause: stopped.runtimeMode === "native" ? "native_continuation_requires_reconciliation" : "legacy_execution_requires_reconciliation",
       evidence: { runId: stopped.id },
     });

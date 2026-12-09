@@ -756,6 +756,41 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     expect(receipt.payload?.executionWait).toBeUndefined();
   });
 
+  it("keeps a queued legacy Hermes Interrupt deferred until the newer run has verified stop proof", async () => {
+    const f = await seedResolvedHermesReplayHold(), queueId = randomUUID(), interruptedRunId = randomUUID();
+    const startedAt = new Date(), finishedAt = new Date(startedAt.getTime() + 1);
+    const cancellation = { source: "queued_message", expected: true, initiator: { type: "user", id: f.actorId },
+      reason: "Interrupted to send queued messages", recordedAt: finishedAt.toISOString() };
+    const resultJson = { operatorInterrupted: true, interruptionSource: "issue_comment_interrupt",
+      interruptedIssueId: f.issueId, interruptedByActorType: "user", interruptedByActorId: f.actorId,
+      queuedCommentInterruptQueueId: queueId, cancellation };
+    await db.insert(heartbeatRuns).values({ id: interruptedRunId, companyId: f.companyId, agentId: f.agentId,
+      issueId: f.issueId, contextSnapshot: { issueId: f.issueId }, runtimeMode: "legacy", status: "cancelled",
+      errorCode: "operator_interrupted", runnerProfileJson: { adapterDispatch: { adapterType: "hermes_gateway" } },
+      resultJson, createdAt: startedAt, startedAt, finishedAt });
+    await db.insert(agentWakeupRequests).values({ id: queueId, companyId: f.companyId, agentId: f.agentId,
+      source: "automation", reason: "issue_commented", status: "deferred_issue_execution", requestedByActorType: "system",
+      payload: { issueId: f.issueId, commentId: f.commentId, _paperclipWakeContext: { wakeCommentIds: [f.commentId] },
+        queuedCommentInterrupt: { actorId: f.actorId, requestedAt: finishedAt.toISOString() } },
+    });
+
+    const service = heartbeatService(db);
+    await service.resumeQueuedCommentInterrupt(f.companyId, queueId);
+
+    const [deferred] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, queueId));
+    expect(deferred).toMatchObject({ status: "deferred_issue_execution", runId: null,
+      payload: { executionWait: { reason: "process_identity_missing" } } });
+
+    await db.update(heartbeatRuns).set({ resultJson: { ...resultJson, status: "cancelled" } })
+      .where(eq(heartbeatRuns.id, interruptedRunId));
+    await service.resumeQueuedCommentInterrupt(f.companyId, queueId);
+
+    const [receipt] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, queueId));
+    expect(receipt).toMatchObject({ status: "coalesced", runId: expect.any(String) });
+    const [successor] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, receipt.runId!));
+    expect(successor.contextSnapshot).toMatchObject({ previousRunId: interruptedRunId });
+  });
+
   it.each(["blocked", "cancelled"] as const)("keeps a system monitor wake held behind a resolved Hermes no-replay hold with outcome %s", async outcome => {
     const f = await seedResolvedHermesReplayHold({ outcome });
     await db.update(issues).set({ monitorNextCheckAt: new Date(Date.now() + 60_000) }).where(eq(issues.id, f.issueId));
