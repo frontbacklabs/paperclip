@@ -36,6 +36,32 @@ const PROTECTED_MARKDOWN_NODE_TYPES = new Set([
   "link",
   "linkReference",
 ]);
+const SLASHLESS_URL_SCHEMES = new Set([
+  "acct",
+  "bitcoin",
+  "blob",
+  "cid",
+  "data",
+  "geo",
+  "im",
+  "javascript",
+  "magnet",
+  "mailto",
+  "matrix",
+  "mid",
+  "news",
+  "nntp",
+  "pres",
+  "sip",
+  "sips",
+  "skype",
+  "sms",
+  "ssh",
+  "tel",
+  "telnet",
+  "urn",
+  "xmpp",
+]);
 
 function pullRequestLink(visibleRef: string) {
   const match = /^(?:(?:frontbacklabs)\/)?(.+)#(\d+)$/i.exec(visibleRef);
@@ -105,8 +131,14 @@ function schemeLengthAt(text: string, start: number, end: number) {
 
 function bareUrlLengthAt(text: string, start: number, end: number) {
   const schemeLength = schemeLengthAt(text, start, end);
-  if (schemeLength === 0 || !text.startsWith("//", start + schemeLength)) return 0;
-  let position = start + schemeLength + 2;
+  if (schemeLength === 0) return 0;
+  const contentStart = start + schemeLength;
+  const hasSlashes = text.startsWith("//", contentStart);
+  if (!hasSlashes) {
+    const scheme = text.slice(start, contentStart - 1).toLowerCase();
+    if (!SLASHLESS_URL_SCHEMES.has(scheme)) return 0;
+  }
+  let position = contentStart + (hasSlashes ? 2 : 0);
   const firstUrlCharacter = position;
   while (
     position < end &&

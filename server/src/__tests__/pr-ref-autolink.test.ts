@@ -107,6 +107,12 @@ describe("autolinkPrRefs", () => {
     expect(autolinkPrRefs("ftp://example.com/a?x=ren-web#7")).toBe(
       "ftp://example.com/a?x=ren-web#7",
     );
+    expect(autolinkPrRefs("data:text/plain,ren-web#7")).toBe(
+      "data:text/plain,ren-web#7",
+    );
+    expect(autolinkPrRefs("mailto:person@example.com?subject=ren-web#7")).toBe(
+      "mailto:person@example.com?subject=ren-web#7",
+    );
     expect(autolinkPrRefs("<https://example.com/a/ren-web#7>")).toBe(
       "<https://example.com/a/ren-web#7>",
     );
