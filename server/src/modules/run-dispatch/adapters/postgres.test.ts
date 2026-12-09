@@ -1804,6 +1804,40 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
       .toMatchObject({ status: "cancelled", errorCode: "execution_reconciliation_required" });
   });
 
+  it("defers a queued user comment against the stopped run named only by sourceRunId", async () => {
+    const { companyId, agentId } = await seedCompanyAndAgent();
+    const issueId = randomUUID(), sourceRunId = randomUUID(), wakeId = randomUUID(), runId = randomUUID();
+    const commentId = randomUUID();
+    const now = new Date();
+    await seedIssue({ companyId, issueId, status: "in_progress", assigneeAgentId: agentId });
+    await db.insert(heartbeatRuns).values([
+      { id: sourceRunId, companyId, agentId, status: "cancelled", runtimeMode: "native", nativeIssueId: issueId,
+        finishedAt: new Date(now.getTime() - 120_000), contextSnapshot: { issueId } },
+      { companyId, agentId, status: "cancelled", runtimeMode: "native", nativeIssueId: issueId,
+        finishedAt: now, contextSnapshot: { issueId } },
+    ]);
+    await db.insert(issueRecoveryActions).values({ companyId, sourceIssueId: issueId,
+      kind: "active_run_watchdog", ownerType: "board", cause: "uncertain_external_action", status: "active",
+      evidence: { sourceRunId }, fingerprint: randomUUID(), nextAction: "Verify the external action before continuing." });
+    const commentAt = new Date(now.getTime() - 60_000);
+    await db.insert(issueComments).values({ id: commentId, companyId, issueId,
+      authorType: "user", authorUserId: "board-user", body: "Please continue.", createdAt: commentAt, updatedAt: commentAt });
+    await db.insert(agentWakeupRequests).values({ id: wakeId, companyId, agentId,
+      source: "issue_comment", reason: "issue_commented", status: "queued", runId,
+      requestedByActorType: "user", requestedByActorId: "board-user",
+      payload: { issueId, commentId } });
+    await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId, status: "queued",
+      runtimeMode: "legacy", wakeupRequestId: wakeId,
+      contextSnapshot: { issueId, wakeReason: "issue_commented", wakeCommentId: commentId,
+        wakeCommentIds: [commentId], commentId } });
+
+    const adapter = createPostgresRunDispatchAdapter(db);
+    await expect(adapter.cancelStaleQueuedRun({ companyId, runId, expectedStatus: "queued", now }))
+      .resolves.toMatchObject({ outcome: "cancelled", errorCode: "execution_reconciliation_required" });
+    const [wake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wakeId));
+    expect(wake).toMatchObject({ status: "deferred_issue_execution", runId: null });
+  });
+
   it("bounds a queued user comment by the most recently finished matching run when evidence has no runId", async () => {
     const { companyId, agentId } = await seedCompanyAndAgent();
     const issueId = randomUUID(), olderRunId = randomUUID(), newerRunId = randomUUID(), wakeId = randomUUID(), runId = randomUUID();
