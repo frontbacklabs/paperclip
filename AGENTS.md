@@ -425,6 +425,13 @@ delete the rule instead of carrying a parallel fork divergence.
    `server/src/services/issue-thread-interactions.ts` applies it only to card
    markdown (`payload.detailsMarkdown` and `payload.questionSet.description`),
    never prompts, option labels, accept/reject labels, titles, or help text.
+   `autolinkPrRefs` must return the original text if markdown parsing or
+   rewriting throws; persistence must not fail because of this rewrite.
+   `isEquivalentCreateRequest` in the same interaction service applies the same
+   targeted markdown normalization virtually for idempotency comparison, so
+   cards stored before this rewrite still replay. `sliceUtf16WholeCharacters`
+   in the autolink module must be used for stored body and description board
+   event preview truncation so link expansion cannot split a surrogate pair.
    The fork diverges because frontbacklabs requires every agent-written PR
    mention to be a markdown link at rest for Slack mirroring and linting;
    upstream has no frontbacklabs-specific reference rewrite. Taking upstream's
