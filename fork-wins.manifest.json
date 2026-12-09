@@ -1,0 +1,396 @@
+[
+  {
+    "rule": 1,
+    "title": "Deploy branches track upstream release tags, never upstream master.",
+    "files": {},
+    "tests": {},
+    "process": true,
+    "reason": "Release tags and deployment policy are managed outside this repository's CI."
+  },
+  {
+    "rule": 2,
+    "title": "Resolved no-replay recovery holds do not fence verified person wakes.",
+    "files": {
+      "server/src/services/execution-blocker.ts": [
+        "includeResolvedReplayHolds: !options?.userInitiated",
+        "opts.excludeOperatorStops",
+        "options?.excludeOperatorStops ?? options?.userInitiated"
+      ],
+      "server/src/services/pre-dispatch-execution-evidence.ts": [
+        "effectiveReconciliationHoldPredicate",
+        "includeResolvedReplayHolds"
+      ],
+      "server/src/modules/run-dispatch/adapters/postgres.ts": [
+        {
+          "scope": "verifiedPersonWake",
+          "text": "contextSnapshot.taskRetryRequestId"
+        },
+        {
+          "scope": "verifiedPersonWake",
+          "text": "\"task_retry\""
+        },
+        "userInitiated: await verifiedPersonWake("
+      ],
+      "server/src/services/heartbeat/queue.ts": [
+        {
+          "scope": "enqueueWakeup",
+          "text": "enrichedContextSnapshot.taskRetryRequestId = receipt.id"
+        },
+        {
+          "scope": "enqueueWakeup",
+          "text": "boardRetryReceiptId:"
+        }
+      ],
+      "server/src/services/explicit-native-continuation.ts": [
+        "const isResolvedPersonHold =",
+        "automaticRecovery.policy !== \"preserve_without_replay_v1\"",
+        "const skippedIndexes = new Set<number>()",
+        "if (skippedIndexes.size) sourceCheckActions = actions.filter"
+      ],
+      "server/src/modules/wake-queue/adapters/postgres.ts": [
+        {
+          "scope": "readCommentCandidates",
+          "text": "userInitiated: true"
+        },
+        {
+          "scope": "readBlocker",
+          "text": "userInitiated: Boolean(taskRetryRequestId) || Boolean(wakeComment) || Boolean(interruptWake)"
+        }
+      ]
+    },
+    "tests": {
+      "server/src/services/execution-blocker-read.test.ts": [
+        "a resolved no-replay hold gates automatic wakes but not new human input",
+        "a recorded operator stop remains an automatic hold but not a fence for new human input",
+        "a recorded operator stop does not bypass workspace repair evidence"
+      ],
+      "server/src/services/heartbeat/queue.test.ts": [
+        "admits a verified person comment behind a resolved no-replay hold and claims it at dispatch"
+      ],
+      "server/src/modules/run-dispatch/adapters/postgres.test.ts": [
+        "verifies a resumed person Retry through its receipt wake behind a resolved no-replay hold",
+        "accepts the exact queued-message Interrupt receipt as person authority for another author's saved comments"
+      ],
+      "server/src/services/explicit-native-continuation.test.ts": [
+        "admits a verified person comment behind a resolved Hermes no-replay hold with outcome %s",
+        "accepts a board Retry whose latest Hermes run succeeded behind a resolved no-replay hold with outcome %s",
+        "admits a verified person comment behind mixed cancelled and blocked resolved Hermes no-replay holds",
+        "admits a queued-comment Interrupt with no live target behind a resolved Hermes no-replay hold",
+        "keeps a system monitor wake held behind a resolved Hermes no-replay hold with outcome %s",
+        "keeps person input behind an active Hermes no-replay hold",
+        "dispatches a verified user comment immediately after a confirmed Hermes operator stop"
+      ],
+      "server/src/modules/wake-queue/adapters/postgres.test.ts": [
+        "serializes a recovery %s and honors the resolved no-replay hold afterward"
+      ]
+    }
+  },
+  {
+    "rule": 3,
+    "title": "Claude Haiku 5.5 in the claude-local model catalog.",
+    "files": {
+      "packages/adapters/claude-local/src/index.ts": [
+        "{ id: \"claude-haiku-5-5\", label: \"Claude Haiku 5.5\" }"
+      ],
+      "packages/adapters/claude-local/src/server/cli-capabilities.ts": [
+        "if (modelId === \"claude-haiku-5-5\") return \"2.1.293\";"
+      ]
+    },
+    "tests": {
+      "packages/adapters/claude-local/src/index.test.ts": [
+        "requires CLI 2.1.293 and offers no efforts for %s"
+      ],
+      "packages/adapters/claude-local/src/server/model-order.test.ts": [
+        "puts the newest release of each family first, then older releases grouped by family"
+      ],
+      "packages/adapters/claude-local/src/server/test.remote.test.ts": [
+        "fails before the hello probe for %s below CLI %s"
+      ],
+      "packages/adapters/claude-local/src/server/execute.remote.test.ts": [
+        "rejects %s before launch below CLI %s"
+      ],
+      "server/src/__tests__/adapter-models.test.ts": [
+        "falls back to static claude models when Anthropic model discovery fails"
+      ]
+    }
+  },
+  {
+    "rule": 4,
+    "title": "RunId-less preservation evidence cannot crash the stale-queued-run cancel.",
+    "files": {
+      "server/src/modules/run-dispatch/adapters/postgres.ts": [
+        {
+          "scope": "deferUnstartedUserComment",
+          "text": "readNonEmptyString(preservationEvidence.sourceRunId)"
+        },
+        {
+          "scope": "deferUnstartedUserComment",
+          "text": "${heartbeatRuns.finishedAt} desc nulls last"
+        },
+        {
+          "scope": "deferUnstartedUserComment",
+          "text": "${preservationRunId}` : undefined"
+        }
+      ]
+    },
+    "tests": {
+      "server/src/modules/run-dispatch/adapters/postgres.test.ts": [
+        "defers a queued user comment when the blocking preservation action's evidence has no runId",
+        "defers a queued user comment against the stopped run named only by sourceRunId",
+        "bounds a queued user comment by the most recently finished matching run when evidence has no runId"
+      ]
+    }
+  },
+  {
+    "rule": 5,
+    "title": "Human-dismissed interaction reminders stay out of inbox and needs-you surfaces.",
+    "files": {
+      "server/src/services/issue-question-context.ts": [
+        {
+          "scope": "inboxVisibleIssueInteractionCondition",
+          "text": "${issueThreadInteractions.dismissedAt} is null"
+        }
+      ],
+      "server/src/services/attention.ts": [
+        "inboxVisibleIssueInteractionCondition()",
+        "closed_issue.status in ('done', 'cancelled')"
+      ],
+      "server/src/services/issue-participation.ts": [
+        "inboxVisibleIssueInteractionCondition()"
+      ],
+      "server/src/services/issues.ts": [
+        "inboxVisible: sql<boolean>`${inboxVisibleIssueInteractionCondition()}`"
+      ]
+    },
+    "tests": {
+      "server/src/__tests__/issue-blocker-attention.test.ts": [
+        "excludes dismissed and terminal interactions from blocked inbox attention"
+      ],
+      "server/src/__tests__/issues-unread-inbox.test.ts": [
+        "preserves pending request audience, self-creator, dismissal and completion rules"
+      ]
+    }
+  },
+  {
+    "rule": 6,
+    "title": "OAuth reconsent resets the default organization grant's refresh lifecycle.",
+    "files": {
+      "server/src/services/tool-access/connections/organization-grant.ts": [
+        "ensureDefaultOrganizationGrant",
+        {
+          "scope": "providerTenantWithOauth",
+          "text": "delete carriedOauth.refreshLease;"
+        },
+        {
+          "scope": "providerTenantWithOauth",
+          "text": "delete carriedOauth.accessTokenExpiresAt;"
+        },
+        {
+          "scope": "providerTenantWithOauth",
+          "text": "delete carriedOauth.refreshedAt;"
+        }
+      ],
+      "server/src/services/tool-access/oauth/client-settings.ts": [
+        "oauthGrantExpiresAtMs",
+        "accessTokenExpiresAt"
+      ],
+      "server/src/services/tool-access/oauth/refresh-leases.ts": [
+        "acquireOAuthGrantRefreshLease",
+        "oauth_refresh_outcome_unknown"
+      ]
+    },
+    "tests": {
+      "server/src/__tests__/tool-access-oauth-protocol.integration.test.ts": [
+        "reconnecting organization OAuth drops stale refresh lease state before token use"
+      ]
+    }
+  },
+  {
+    "rule": 7,
+    "title": "Keep routine dispatch row-lock transactions on one pooled connection.",
+    "files": {
+      "server/src/services/routines.ts": [
+        "dispatchRoutineRun",
+        "await withRoutineDispatchLock(db, input.routine.id",
+        "resolveTriggerSecret(trigger, routine.companyId, txDb)"
+      ],
+      "server/src/services/routine-dispatch-lock.ts": [
+        "function withRoutineDispatchLock",
+        "withDedicatedDbConnection(db",
+        "pg_advisory_xact_lock("
+      ]
+    },
+    "tests": {
+      "server/src/__tests__/routines-dispatch-pool.test.ts": [
+        "dispatches an unsigned public trigger delivery when the pool has one connection",
+        "authenticates a signed public trigger delivery when the pool has one connection",
+        "coalesces concurrent deliveries for one routine that outnumber the pool",
+        "keeps the dispatch lock while the wakeup outlasts the idle-in-transaction timeout",
+        "does not deadlock trigger deletion with post-wakeup run recording",
+        "does not overwrite a schedule edit committed while the wakeup is queued"
+      ]
+    }
+  },
+  {
+    "rule": 8,
+    "title": "Execute decision-created issues on the decision transaction.",
+    "files": {
+      "server/src/services/decisions.ts": [
+        "const txAuthz = authorizationService(tx);",
+        "await svc.create(decision.companyId,",
+        "idempotencyKey: `decision-effect:${decision.id}:${effectIndex}` }, tx);"
+      ]
+    },
+    "tests": {
+      "server/src/__tests__/decisions-service.test.ts": [
+        "executes a create_issue effect without re-entering the connection pool"
+      ]
+    }
+  },
+  {
+    "rule": 9,
+    "title": "Hermes gateway terminal and session usage preserve billing and cache-token accounting.",
+    "files": {
+      "packages/adapters/hermes/src/gateway/server/execute.ts": [
+        "resolveTerminalSessionId",
+        "fetchSessionUsage",
+        "/sessions/${encodeURIComponent(sessionId)}",
+        "sessionUsageSnapshot",
+        "runtimeProvider",
+        "resolveRuntimeBilling",
+        "parseUsage",
+        "extractModel",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ],
+      "packages/adapters/hermes/src/gateway/server/session-usage.ts": [
+        "parseHermesSessionStats",
+        "cacheDeltaForSession"
+      ],
+      "packages/adapters/hermes/src/gateway/server/index.ts": [
+        "sessionCodec",
+        "...(sessionUsageSnapshot ? { sessionUsageSnapshot } : {})"
+      ]
+    },
+    "tests": {
+      "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
+        "does not fetch run status or session stats when terminal runtime and cache tokens are complete",
+        "keeps terminal runtime identity authoritative when session stats are fetched for missing cache tokens",
+        "fills model and billing from session stats and runtimeProvider when runtime is absent",
+        "resolves the session id from run status when the SSE terminal omits it",
+        "uses a polled terminal session id without another run-status lookup",
+        "keeps the first cache split unknown, stores a snapshot, then reports the follow-up delta",
+        "keeps the cache split unknown when a shared session includes intervening work",
+        "keeps the cache split unknown when Hermes rotates the session id",
+        "keeps the cache split unknown when any cumulative delta is negative",
+        "treats malformed session stats JSON as unenriched without failing the run",
+        "keeps the run successful and unenriched when the session stats fetch fails",
+        "maps Hermes subscription runtime usage into Paperclip cache and billing fields"
+      ]
+    }
+  },
+  {
+    "rule": 10,
+    "title": "Hermes run replies keep up to 20,000 characters.",
+    "files": {
+      "packages/adapters/hermes/src/shared/run-summary.ts": [
+        "HERMES_RUN_SUMMARY_MAX_CHARS",
+        "sliceHermesRunSummary"
+      ],
+      "packages/adapters/hermes/src/gateway/server/execute.ts": [
+        "sliceHermesRunSummary("
+      ],
+      "packages/adapters/hermes/src/server/execute.ts": [
+        "sliceHermesRunSummary("
+      ]
+    },
+    "tests": {
+      "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
+        "keeps a %d-character completed output summary at %d characters",
+        "does not split a surrogate pair at the summary cutoff"
+      ],
+      "packages/adapters/hermes/src/server/execute.onspawn.test.ts": [
+        "keeps a %d-character Hermes response summary at %d characters",
+        "does not split a surrogate pair at the summary cutoff"
+      ]
+    }
+  },
+  {
+    "rule": 11,
+    "title": "Chat publication commits lock endpoint before conversation and retry transient post-send conflicts.",
+    "files": {
+      "server/src/services/chat-channels/publications/worker.ts": [
+        "lastPublicationAt: committedAt",
+        "tx.insert(chatMessageLinks)",
+        "POST_SEND_COMMIT_ATTEMPTS = 4",
+        "code === \"40P01\" || code === \"40001\"",
+        "retryTransientCommitConflict("
+      ],
+      "server/src/services/chat-channels/slack/file-receipts.ts": [
+        "stageSlackFilePublicationSuccess",
+        "lastPublicationAt: input.committedAt"
+      ]
+    },
+    "tests": {
+      "server/src/__tests__/chat-channels/slack-interactions-and-files.integration.test.ts": [
+        "commits a run progress message while inbound wakeup authorization holds the endpoint",
+        "commits a Slack file while inbound wakeup authorization holds the endpoint",
+        "retries the post-send commit of a provider-accepted publication: $name"
+      ]
+    }
+  },
+  {
+    "rule": 12,
+    "title": "Hermes gateway adapter honors operator cancellation with provider stop proof.",
+    "files": {
+      "packages/adapters/hermes/src/gateway/server/execute.ts": [
+        "await ctx.onCancellationReady?.();",
+        "/v1/runs/${encodeURIComponent(input.runId)}/stop",
+        "proof: \"provider_api_stop_receipt\"",
+        "STOP_GRACE_MS"
+      ]
+    },
+    "tests": {
+      "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
+        "stops the remote run and returns terminal proof on operator cancellation",
+        "returns no terminal status proof when the gateway never confirms cancellation",
+        "aborts a stalled operator stop request inside the cancellation grace budget",
+        "aborts a stalled final-status read inside the cancellation grace budget",
+        "keeps reading final status past two seconds when grace remains"
+      ],
+      "server/src/services/explicit-native-continuation.test.ts": [
+        "delivers a queued interrupt after a confirmed Hermes operator stop",
+        "holds a queued interrupt after an unconfirmed Hermes operator stop"
+      ]
+    }
+  },
+  {
+    "rule": 13,
+    "title": "The fork-wins guard and its manifest stay in sync with these rules.",
+    "files": {
+      "scripts/check-fork-wins.mjs": [
+        "fork-wins.manifest.json",
+        "FORK-WINS FAIL rule"
+      ],
+      "fork-wins.manifest.json": [],
+      ".github/workflows/fork-wins.yml": [
+        "  fork-wins:",
+        "runs-on: ubuntu-latest",
+        "node --test scripts/check-fork-wins.test.mjs",
+        "node scripts/check-fork-wins.mjs"
+      ]
+    },
+    "tests": {
+      "scripts/check-fork-wins.test.mjs": [
+        "passes when rules, scoped symbols, and tests are present",
+        "fails with the rule name if a scoped literal is missing from its function",
+        "fails if the exact test title is missing",
+        "accepts a parameterized test's literal title template",
+        "fails if a documented regression test file is not in the manifest",
+        "fails if an AGENTS rule has no manifest entry",
+        "fails if a manifest entry has no AGENTS rule",
+        "fails if the manifest and AGENTS rule titles differ"
+      ]
+    }
+  }
+]
