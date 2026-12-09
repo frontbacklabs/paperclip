@@ -164,6 +164,17 @@ describe("autolinkPrRefs", () => {
     expect(autolinkPrRefs(autolinkPrRefs(input))).toBe(autolinkPrRefs(input));
   });
 
+  it("does not shorten a multi-digit number before an adjacent ref", () => {
+    const inputs = [
+      "ren-web#24paperclip#12",
+      "paperclip#24frontbacklabs/ren-swift#12",
+    ];
+    for (const input of inputs) {
+      expect(autolinkPrRefs(input)).toBe(input);
+      expect(autolinkPrRefs(autolinkPrRefs(input))).toBe(autolinkPrRefs(input));
+    }
+  });
+
   it("falls back to the original text when the rewritten text would exceed the field limit", () => {
     const original = "ren-web#7";
     const rewritten = autolinkPrRefs(original);

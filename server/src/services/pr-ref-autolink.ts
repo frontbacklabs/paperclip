@@ -16,8 +16,12 @@ type MarkdownNode = {
 
 const PR_REF_REPO_PATTERN = String.raw`(?:ren-[\w.-]+|paperclip|open[-_]wearables[\w.-]*)`;
 const PR_REF_PATTERN = new RegExp(
-  String.raw`(^|[^\w[/])((?:frontbacklabs\/)?${PR_REF_REPO_PATTERN}#(\d+))(?!(?:frontbacklabs\/)?${PR_REF_REPO_PATTERN}#\d)`,
+  String.raw`(^|[^\w[/])((?:frontbacklabs\/)?${PR_REF_REPO_PATTERN}#\d+)`,
   "gi",
+);
+const ADJACENT_PR_REF_PATTERN = new RegExp(
+  String.raw`^(?:frontbacklabs\/)?${PR_REF_REPO_PATTERN}#\d`,
+  "i",
 );
 const POSSIBLE_PR_REF_PATTERN = new RegExp(
   String.raw`(?:frontbacklabs\/)?${PR_REF_REPO_PATTERN}#\d`,
@@ -43,8 +47,10 @@ function pullRequestLink(visibleRef: string) {
 function rewriteBarePrRefs(text: string) {
   return text.replace(
     PR_REF_PATTERN,
-    (_match, boundary: string, visibleRef: string) =>
-      `${boundary}${pullRequestLink(visibleRef)}`,
+    (match: string, boundary: string, visibleRef: string, offset: number) => {
+      if (ADJACENT_PR_REF_PATTERN.test(text.slice(offset + match.length))) return match;
+      return `${boundary}${pullRequestLink(visibleRef)}`;
+    },
   );
 }
 
