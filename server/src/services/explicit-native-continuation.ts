@@ -328,7 +328,9 @@ export async function admitExplicitNativeContinuation(input: {
   const currentInterruptRunId = currentInterruptTarget?.success ? currentInterruptTarget.data : null;
   const systemInitiatedRetry = Boolean(taskRetry?.initiatedBy);
   const isResolvedPersonHold = (action: (typeof actions)[number]) => {
-    if (action.status !== "resolved" || action.outcome !== "blocked" || action.cause !== "legacy_execution_requires_reconciliation") return false;
+    // Resolution outcome is deliberate bookkeeping, not the fence: the blocker
+    // keys on the preserve-without-replay evidence regardless of that outcome.
+    if (action.status !== "resolved" || action.cause !== "legacy_execution_requires_reconciliation") return false;
     const automaticRecovery = typeof action.evidence.automaticRecovery === "object" && action.evidence.automaticRecovery !== null &&
       !Array.isArray(action.evidence.automaticRecovery)
       ? action.evidence.automaticRecovery as Record<string, unknown>

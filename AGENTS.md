@@ -293,11 +293,12 @@ delete the rule instead of carrying a parallel fork divergence.
    `blocked` otherwise reach `admitExplicitNativeContinuation`'s physical
    source checks even though historical gateway runs can never acquire a local
    process identity or terminal stop receipt. When the wake queue's
-   `userInitiated` blocker read is null and every loaded row is one of those
-   resolved legacy reconciliation rows for a terminal legacy run owned by the
-   same agent and task, admission must omit them from source checks for a
-   verified person comment, board Retry, or targetless queued Interrupt; if no
-   other row remains it admits without `onBlocked`. Active or escalated holds,
+   `userInitiated` blocker read is null, admission must omit each resolved
+   legacy reconciliation row for a terminal legacy run owned by the same agent
+   and task from source checks for a verified person comment, board Retry, or
+   targetless queued Interrupt; if no other row remains it admits without
+   `onBlocked`. The row's resolved `outcome` is irrelevant because the blocker
+   keys on `automaticRecovery.replay`, not outcome. Active or escalated holds,
    automatic/system wakes, native runs, and an exact current Interrupt target
    still keep the physical gates.
    Upstream matches resolved `replay:"blocked"` rows regardless of status and
