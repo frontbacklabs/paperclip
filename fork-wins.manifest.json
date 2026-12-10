@@ -447,5 +447,80 @@
         "projects a native Codex chat question without a form description"
       ]
     }
+  },
+  {
+    "rule": 15,
+    "title": "Agent-authored bare frontbacklabs PR references are stored as markdown links.",
+    "files": {
+      "server/src/services/pr-ref-autolink.ts": [
+        "autolinkPrRefs(",
+        "autolinkPrRefsForAgent",
+        "sliceUtf16WholeCharacters"
+      ],
+      "server/src/services/issue-comment-writes.ts": [
+        "insertIssueComment",
+        "const body = autolinkPrRefsForAgent("
+      ],
+      "server/src/routes/headless-channels-schemas.ts": [
+        "body: autolinkPrRefsForAgent(",
+        "updates.description = autolinkPrRefsForAgent(",
+        "sliceUtf16WholeCharacters("
+      ],
+      "server/src/services/headless-comment-group-commit.ts": [
+        "body: autolinkPrRefsForAgent(",
+        "sliceUtf16WholeCharacters("
+      ],
+      "server/src/services/headless-events-schedules-interactions.ts": [
+        "body: autolinkPrRefsForAgent(",
+        "description: autolinkPrRefsForAgent("
+      ],
+      "server/src/services/headless-task-dependencies.ts": [
+        "body: autolinkPrRefsForAgent("
+      ],
+      "server/src/services/headless-task-queue.ts": [
+        "body: autolinkPrRefsForAgent("
+      ],
+      "server/src/services/headless-task-workflows.ts": [
+        "body: autolinkPrRefsForAgent("
+      ],
+      "server/src/services/agent-chat-messages.ts": [
+        "sendAgentChatMessage",
+        "bodyMaxLength: 20_000"
+      ],
+      "server/src/services/issues.ts": [
+        "description: autolinkPrRefsForAgent(",
+        "issueData.description = autolinkPrRefsForAgent("
+      ],
+      "server/src/services/headless-post-group-commit.ts": [
+        "const storedDescription = autolinkPrRefsForAgent(",
+        "sliceUtf16WholeCharacters("
+      ],
+      "server/src/services/headless-labels-batch.ts": [
+        "description: autolinkPrRefsForAgent(",
+        "sliceUtf16WholeCharacters("
+      ],
+      "server/src/services/issue-thread-interactions.ts": [
+        "isEquivalentCreateRequest",
+        "autolinkCreateInteractionPayloadPrRefs(",
+        "autolinkPrRefsWithinLimit(",
+        "detailsMarkdown",
+        "const description = autolinkPrRefsWithinLimit("
+      ]
+    },
+    "tests": {
+      "server/src/__tests__/pr-ref-autolink.test.ts": [
+        "rewrites a plain bare ref",
+        "leaves refs inside bare URLs and autolinks untouched",
+        "does not split a surrogate pair at the UTF-16 cutoff"
+      ],
+      "server/src/__tests__/canonical-issue-structured-parity.test.ts": [
+        "stores agent-authored PR references as markdown links and leaves board-authored comments verbatim"
+      ],
+      "server/src/__tests__/issue-thread-interactions-service.test.ts": [
+        "autolinks canonical question-set descriptions for agent-authored cards only",
+        "autolinks confirmation detailsMarkdown while leaving raw prompt and labels untouched",
+        "replays an accepted confirmation stored before agent markdown was autolinked"
+      ]
+    }
   }
 ]

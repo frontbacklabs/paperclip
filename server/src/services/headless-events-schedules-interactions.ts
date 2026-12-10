@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@paperclipai/db";
+import { autolinkPrRefsForAgent } from "./pr-ref-autolink.js";
 import {
   activityLog,
   agents,
@@ -321,7 +322,11 @@ export async function askOnIssue(
       .values({
         companyId: issue.companyId,
         issueId: issue.id,
-        body: input.question,
+        body: autolinkPrRefsForAgent(
+          input.question,
+          actor.agentId,
+          actor.agentId ? null : (actor.userId ?? null),
+        ),
         authorType: actor.principalType === "agent" ? "agent" : "user",
         authorAgentId: actor.agentId ?? null,
         authorUserId: actor.agentId ? null : (actor.userId ?? null),
@@ -549,7 +554,11 @@ export async function confirmOnIssue(
       .values({
         companyId: issue.companyId,
         issueId: issue.id,
-        body: input.prompt,
+        body: autolinkPrRefsForAgent(
+          input.prompt,
+          actor.agentId,
+          actor.agentId ? null : (actor.userId ?? null),
+        ),
         authorType: actor.principalType === "agent" ? "agent" : "user",
         authorAgentId: actor.agentId ?? null,
         authorUserId: actor.agentId ? null : (actor.userId ?? null),
@@ -873,7 +882,11 @@ async function resolveInteractionOnIssue(
       .values({
         companyId: issue.companyId,
         issueId: issue.id,
-        body: commentBody,
+        body: autolinkPrRefsForAgent(
+          commentBody,
+          actor.agentId,
+          actor.agentId ? null : (actor.userId ?? null),
+        ),
         authorType: actor.principalType === "agent" ? "agent" : "user",
         authorAgentId: actor.agentId ?? null,
         authorUserId: actor.agentId ? null : (actor.userId ?? null),
@@ -1554,7 +1567,11 @@ export function createScheduledBoardPostsWorker(
                 .values({
                   companyId: row.companyId,
                   issueId: issue.id,
-                  body: row.message,
+                  body: autolinkPrRefsForAgent(
+                    row.message,
+                    row.authorAgentId,
+                    row.authorAgentId ? null : (row.authorUserId ?? null),
+                  ),
                   kvLabels: row.kvLabels ?? {},
                   schemaBlocks: row.schemaBlocks ?? [],
                   authorType: row.authorAgentId
@@ -1671,7 +1688,11 @@ export function createScheduledBoardPostsWorker(
                   privacyRootIssueId:
                     issueVisibility === "private" ? newIssueId : null,
                   title,
-                  description,
+                  description: autolinkPrRefsForAgent(
+                    description,
+                    row.authorAgentId,
+                    row.authorAgentId ? null : (row.authorUserId ?? null),
+                  ),
                   status,
                   scope: "channel",
                   priority: "medium",
@@ -1706,7 +1727,11 @@ export function createScheduledBoardPostsWorker(
                     actor: scheduleActor,
                     payload: {
                       title,
-                      body: row.message,
+                      body: autolinkPrRefsForAgent(
+                        row.message,
+                        row.authorAgentId,
+                        row.authorAgentId ? null : (row.authorUserId ?? null),
+                      ),
                       kvLabels: row.kvLabels ?? {},
                       tagLabels: [],
                       blocks: row.schemaBlocks ?? [],
@@ -1726,7 +1751,11 @@ export function createScheduledBoardPostsWorker(
                     actor: scheduleActor,
                     payload: {
                       title,
-                      body: row.message,
+                      body: autolinkPrRefsForAgent(
+                        row.message,
+                        row.authorAgentId,
+                        row.authorAgentId ? null : (row.authorUserId ?? null),
+                      ),
                       kvLabels: row.kvLabels ?? {},
                       tagLabels: [],
                       blocks: row.schemaBlocks ?? [],
