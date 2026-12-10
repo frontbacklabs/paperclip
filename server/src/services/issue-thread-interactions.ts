@@ -25,6 +25,7 @@ import {
   deliveredContinuationCommentIds,
 } from "./execution-continuation.js";
 import { parseQuestionInteractionAnswers, pendingReviewQuestionPayload } from "./question-interaction-answers.js";
+import { autolinkPrRefsWithinLimit, hasAgentOnlyAuthorship } from "./pr-ref-autolink.js";
 import { bindQualityReview, requiredQualityReview } from "./required-quality-review.js";
 import { resolveChatTaskAssignment } from "./chat-task-assignment.js";
 import { isUniqueViolation } from "../db-errors.js";
@@ -702,7 +703,13 @@ function isEquivalentCreateRequest(
     (row.summary ?? null) === (input.summary ?? null) &&
     (row.createdByAgentId ?? null) === (actor.agentId ?? null) &&
     (row.createdByUserId ?? null) === (actor.userId ?? null) &&
-    isDeepStrictEqual(row.payload, input.payload)
+    isDeepStrictEqual(
+      autolinkCreateInteractionPayloadPrRefs(
+        row.payload as CreateIssueThreadInteraction["payload"],
+        actor,
+      ),
+      input.payload,
+    )
   );
 }
 
@@ -1160,6 +1167,47 @@ function shouldSupersedeInteractionOnUserComment(interaction: UserCommentSuperse
   if (interaction.kind === "connection_intent") return false;
   if (interaction.kind === "request_confirmation" && (interaction.payload.toolAction || interaction.payload.projectGitAuthorization)) return false;
   return interaction.payload.supersedeOnUserComment === true;
+}
+
+const INTERACTION_DETAILS_MARKDOWN_MAX_LENGTH = 20_000;
+const QUESTION_SET_DESCRIPTION_MAX_LENGTH = 100_000;
+
+function autolinkCreateInteractionPayloadPrRefs(
+  payload: CreateIssueThreadInteraction["payload"],
+  actor: InteractionActor,
+): CreateIssueThreadInteraction["payload"] {
+  if (!hasAgentOnlyAuthorship(actor.agentId, actor.userId)) return payload;
+
+  let changed = false;
+  const next: Record<string, unknown> = { ...payload };
+  if (typeof next.detailsMarkdown === "string") {
+    const detailsMarkdown = autolinkPrRefsWithinLimit(
+      next.detailsMarkdown,
+      INTERACTION_DETAILS_MARKDOWN_MAX_LENGTH,
+    );
+    if (detailsMarkdown !== next.detailsMarkdown) {
+      next.detailsMarkdown = detailsMarkdown;
+      changed = true;
+    }
+  }
+
+  const questionSet = next.questionSet;
+  if (questionSet && typeof questionSet === "object" && !Array.isArray(questionSet)) {
+    const questionSetRecord = questionSet as Record<string, unknown>;
+    if (typeof questionSetRecord.description === "string") {
+      const description = autolinkPrRefsWithinLimit(
+        questionSetRecord.description,
+        QUESTION_SET_DESCRIPTION_MAX_LENGTH,
+        "utf16",
+      );
+      if (description !== questionSetRecord.description) {
+        next.questionSet = { ...questionSetRecord, description };
+        changed = true;
+      }
+    }
+  }
+
+  return (changed ? next : payload) as CreateIssueThreadInteraction["payload"];
 }
 
 function normalizeCreateInteractionInput(
@@ -5293,6 +5341,7 @@ export function issueThreadInteractionService(
       const data = normalizeCreateInteractionInput(
         createIssueThreadInteractionSchema.parse(input),
       );
+      data.payload = autolinkCreateInteractionPayloadPrRefs(data.payload, actor);
       if (data.kind === "request_confirmation" && data.payload.projectGitAuthorization) {
         if (data.payload.toolAction || data.payload.secretProposal || data.payload.qualityReview || data.payload.target || data.addresseeAgentId)
           throw unprocessable("Project GitHub authorization requires its own human consent card");

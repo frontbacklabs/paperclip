@@ -3,6 +3,10 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { credentialSafeTaskTitle } from "./task-title-secrets.js";
 import {
+  autolinkPrRefsForAgent,
+  sliceUtf16WholeCharacters,
+} from "./pr-ref-autolink.js";
+import {
   channels,
   companies,
   issueBatchIdempotencyKeys,
@@ -502,7 +506,11 @@ export async function createBatchIssuesPlan(
           visibility: taskVisibility,
           privacyRootIssueId,
           title: credentialSafeTaskTitle(task.title),
-          description,
+          description: autolinkPrRefsForAgent(
+            description,
+            actor.agentId,
+            actor.agentId ? null : actor.userId,
+          ),
           status: "todo",
           scope,
           priority: task.priority,
@@ -613,7 +621,9 @@ export async function createBatchIssuesPlan(
         payload: {
           key: task.key,
           title: credentialSafeTaskTitle(task.title),
-          ...(description ? { description: description.slice(0, 4000) } : {}),
+          ...(inserted!.description
+            ? { description: sliceUtf16WholeCharacters(inserted!.description, 4000) }
+            : {}),
           labels: unifiedBatchTaskKv,
           kvLabels: unifiedBatchTaskKv,
           tagLabels: attachedTagNames,
