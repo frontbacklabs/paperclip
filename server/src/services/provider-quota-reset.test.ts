@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { isProviderQuotaActionRequired, parseProviderQuotaClockReset } from "./provider-quota-reset.js";
+import {
+  computeProviderQuotaBackoffMs,
+  computeProviderQuotaRetryAt,
+  countConsecutiveProviderQuotaRuns,
+  isProviderQuotaActionRequired,
+  parseProviderQuotaClockReset,
+  readHeartbeatRunErrorFamily,
+} from "./provider-quota-reset.js";
 import { classifyAdapterFailureForRecovery, classifyContinuationFailure } from "./recovery/service.js";
 
 describe("provider account action", () => {
@@ -158,5 +165,39 @@ describe("Hermes provider_quota recovery classification and backoff", () => {
       retryAt: new Date("2026-12-12T04:00:00.000Z"),
       parsedResetTime: true,
     });
+  });
+
+  it("resets consecutive provider_quota count after issue_assigned reassignment wake", () => {
+    const count = countConsecutiveProviderQuotaRuns([
+      {
+        status: "failed",
+        errorCode: "hermes_gateway_run_failed",
+        resultJson: { errorFamily: "provider_quota" },
+        contextSnapshot: { wakeReason: "issue_assigned" },
+      },
+      {
+        status: "failed",
+        errorCode: "hermes_gateway_run_failed",
+        resultJson: { errorFamily: "provider_quota" },
+        contextSnapshot: { wakeReason: "transient_failure_retry" },
+      },
+      {
+        status: "failed",
+        errorCode: "hermes_gateway_run_failed",
+        resultJson: { errorFamily: "provider_quota" },
+        contextSnapshot: { wakeReason: "transient_failure_retry" },
+      },
+    ]);
+    expect(count).toBe(1);
+    expect(computeProviderQuotaBackoffMs(count)).toBe(15 * 60_000);
+    expect(readHeartbeatRunErrorFamily({ errorCode: "hermes_gateway_run_failed", resultJson: { errorFamily: "provider_quota" } }))
+      .toBe("provider_quota");
+    expect(
+      computeProviderQuotaRetryAt({
+        now: new Date("2026-12-09T14:00:00.000Z"),
+        consecutiveFailures: count,
+        statedReset: new Date("2026-12-12T04:00:00.000Z"),
+      }).toISOString(),
+    ).toBe("2026-12-09T14:15:00.000Z");
   });
 });

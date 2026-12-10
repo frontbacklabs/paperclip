@@ -5,6 +5,8 @@ export const PROVIDER_QUOTA_BACKOFF_MAX_MS = 2 * 60 * 60_000;
 
 const HUMAN_OR_AGENT_CHANGE_WAKE_REASONS = new Set([
   "task_retry",
+  "issue_assigned",
+  "issue_reassigned",
   "issue_commented",
   "issue_updated",
 ]);
