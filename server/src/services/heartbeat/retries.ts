@@ -739,7 +739,8 @@ export function createHeartbeatRetries(db: Db, dependencies: HeartbeatRetryDepen
 
     const schedule =
       transientRetryNotBefore &&
-      transientRetryNotBefore.getTime() > baseSchedule.dueAt.getTime()
+      (transientRecovery?.errorFamily === "provider_quota" ||
+        transientRetryNotBefore.getTime() > baseSchedule.dueAt.getTime())
         ? {
             ...baseSchedule,
             dueAt: transientRetryNotBefore,

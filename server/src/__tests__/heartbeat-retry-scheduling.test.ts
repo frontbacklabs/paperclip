@@ -2469,8 +2469,8 @@ describeEmbeddedPostgres("heartbeat bounded retry scheduling", () => {
       await db.update(heartbeatRuns).set({ status: "cancelled" }).where(eq(heartbeatRuns.retryOfRunId, currentRunId));
     }
 
-    // A stated reset sooner than the 2h backoff wins.
-    const nearResetAt = new Date("2026-12-12T03:50:00.000Z");
+    // A stated reset sooner than the 2h backoff wins, even when sooner than the 30s base transient delay.
+    const nearResetAt = new Date("2026-12-12T03:59:50.000Z");
     const nearResetRunId = randomUUID();
     await seedFailedQuotaRun(nearResetRunId, nearResetAt);
     const nearResetScheduled = await heartbeat.scheduleBoundedRetry(nearResetRunId, {
