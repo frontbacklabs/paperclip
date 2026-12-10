@@ -2301,6 +2301,34 @@ describe("mapFinalResultForTest", () => {
     expect(Number.isFinite(Date.parse(result.retryNotBefore!))).toBe(true);
   });
 
+  it("extracts provider_quota and stated reset retryNotBefore from verbatim weekly-limit 429 error without payload retry_not_before", () => {
+    const verbatimError =
+      "HTTP 429: Incomplete upstream response (first upstream attempt: status 429, capture incomplete, native retries denied: 0, upstream said: This request would exceed your account's rate limit. Please try again later.): You've hit your weekly limit · resets Dec 12, 4am (UTC) (request_id=req_0123456789)";
+    const nowMs = Date.parse("2026-12-09T14:19:47.000Z");
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(nowMs);
+      const result = mapFinalResultForTest({
+        terminal: {
+          runId: "run-weekly-limit",
+          status: "failed",
+          payload: {
+            status: "failed",
+            error: verbatimError,
+          },
+        },
+        outputChunks: [],
+        sessionKey: "session-key",
+        strategy: "issue",
+      });
+      expect(result.errorCode).toBe("hermes_gateway_run_failed");
+      expect(result.errorFamily).toBe("provider_quota");
+      expect(result.retryNotBefore).toBe("2026-12-12T04:00:00.000Z");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("maps gateway shutdown interruptions to retryable failed outcomes while keeping deliberate cancels unchanged", () => {
     const shutdown = mapFinalResultForTest({
       terminal: {

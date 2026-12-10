@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isProviderQuotaActionRequired, parseProviderQuotaClockReset } from "./provider-quota-reset.js";
+import { classifyAdapterFailureForRecovery, classifyContinuationFailure } from "./recovery/service.js";
 
 describe("provider account action", () => {
   const failure = { schema: "paperclip.provider-failure.v1", provider: "openai", phase: "turn",
@@ -119,5 +120,43 @@ describe("dated provider quota reset compatibility", () => {
 
   it("returns null when no reset is stated", () => {
     expect(parseProviderQuotaClockReset("ACP agent reported a terminal limit failure.", new Date())).toBeNull();
+  });
+});
+
+const VERBATIM_HERMES_WEEKLY_LIMIT_ERROR =
+  "HTTP 429: Incomplete upstream response (first upstream attempt: status 429, capture incomplete, native retries denied: 0, upstream said: This request would exceed your account's rate limit. Please try again later.): You've hit your weekly limit · resets Dec 12, 4am (UTC) (request_id=req_0123456789)";
+
+describe("Hermes provider_quota recovery classification and backoff", () => {
+  it("classifies hermes_gateway_run_failed with resultJson.errorFamily provider_quota using min(reset, backoff)", () => {
+    const now = new Date("2026-12-09T14:19:47.000Z");
+    const run = {
+      errorCode: "hermes_gateway_run_failed",
+      error: VERBATIM_HERMES_WEEKLY_LIMIT_ERROR,
+      resultJson: { errorFamily: "provider_quota", stopReason: "adapter_failed" },
+    };
+
+    const classification = classifyAdapterFailureForRecovery(run, now);
+    expect(classification).toEqual({
+      kind: "provider_quota",
+      retryAt: new Date(now.getTime() + 15 * 60_000),
+      parsedResetTime: true,
+    });
+    expect(classifyContinuationFailure(run as Parameters<typeof classifyContinuationFailure>[0]).kind).toBe("transient_infra");
+  });
+
+  it("uses stated reset when sooner than backoff and never parks past the stated reset", () => {
+    const now = new Date("2026-12-12T03:50:00.000Z");
+    const run = {
+      errorCode: "hermes_gateway_run_failed",
+      error: VERBATIM_HERMES_WEEKLY_LIMIT_ERROR,
+      resultJson: { errorFamily: "provider_quota", stopReason: "adapter_failed" },
+    };
+
+    const classification = classifyAdapterFailureForRecovery(run, now);
+    expect(classification).toEqual({
+      kind: "provider_quota",
+      retryAt: new Date("2026-12-12T04:00:00.000Z"),
+      parsedResetTime: true,
+    });
   });
 });

@@ -143,7 +143,13 @@ import { isBoardOwnedBudgetBlock } from "../budget-block-ownership.js";
 import { unadmittedChatWakeupCondition } from "../durable-chat-wakeup.js";
 import { issueRecoveryActionService, SOURCE_TERMINAL_RESOLUTION } from "../issue-recovery-actions.js";
 import { PROVIDER_LIMIT_DEFAULT_COOLDOWN_MS } from "../system-recovery-state.js";
-import { isProviderQuotaActionRequired, parseProviderQuotaClockReset } from "../provider-quota-reset.js";
+import {
+  computeProviderQuotaRetryAt,
+  isProviderQuotaActionRequired,
+  parseProviderQuotaClockReset,
+  readHeartbeatRunErrorFamily,
+} from "../provider-quota-reset.js";
+import { countConsecutiveProviderQuotaFailures } from "../provider-quota-backoff.js";
 import { hasUnverifiedNativeWorkspaceFinalizationOwner } from "../native-runtime/native-workspace-finalization-recovery-state.js";
 import {
   legacyExecutionNeedsReconciliationWithEvidence,
@@ -615,7 +621,8 @@ function assignedWorkSweepOwnsFailedRun(
     && Date.now() - (latestRun.finishedAt ?? latestRun.createdAt).getTime() <= STRANDED_CONTINUATION_MAX_AGE_MS
     && canContinueRecoveryRunAutomatically({ status: latestRun.status, errorCode: latestRun.errorCode, error: latestRun.error,
       retryOfRunId: latestRun.retryOfRunId ?? null, scheduledRetryReason: latestRun.scheduledRetryReason ?? null,
-      contextSnapshot: latestRun.contextSnapshot as Record<string, unknown> | null, runnerProfileJson: latestRun.runnerProfileJson }));
+      contextSnapshot: latestRun.contextSnapshot as Record<string, unknown> | null, runnerProfileJson: latestRun.runnerProfileJson,
+      resultJson: latestRun.resultJson }));
 }
 
 function isTerminalIssueRun(latestRun: LatestIssueRun) {
@@ -717,6 +724,7 @@ export function classifyAdapterFailureForRecovery(
     "error" | "errorCode" | "resultJson"
   >,
   now = new Date(),
+  options?: { consecutiveFailures?: number },
 ): AdapterFailureRecoveryClassification {
   if (isProviderQuotaActionRequired(latestRun, now)) return null;
   // An engine prerequisite cannot be repaired by asking the same unavailable
@@ -725,7 +733,9 @@ export function classifyAdapterFailureForRecovery(
       || latestRun.errorCode === "native_provider_model_rejected" || latestRun.errorCode === CLAUDE_CODE_VERSION_FAILURE) {
     return { kind: "configuration_incomplete" };
   }
+  const isPersistedProviderQuota = readHeartbeatRunErrorFamily(latestRun) === "provider_quota";
   if (
+    !isPersistedProviderQuota &&
     latestRun.errorCode !== "adapter_failed" &&
     latestRun.errorCode !== "provider_quota" &&
     latestRun.errorCode !== "configuration_incomplete"
@@ -748,6 +758,7 @@ export function classifyAdapterFailureForRecovery(
     return { kind: "configuration_incomplete" };
   }
   if (
+    !isPersistedProviderQuota &&
     latestRun.errorCode !== "provider_quota" &&
     !PROVIDER_QUOTA_ERROR_RE.test(error)
   )
@@ -760,33 +771,22 @@ export function classifyAdapterFailureForRecovery(
   const parsedPersistedRetryAt = persistedRetryAt
     ? new Date(persistedRetryAt)
     : null;
-  if (
-    parsedPersistedRetryAt &&
-    !Number.isNaN(parsedPersistedRetryAt.getTime()) &&
-    parsedPersistedRetryAt > now
-  ) {
-    return {
-      kind: "provider_quota",
-      retryAt: parsedPersistedRetryAt,
-      parsedResetTime: true,
-    };
-  }
-
+  const validPersistedRetryAt =
+    parsedPersistedRetryAt && !Number.isNaN(parsedPersistedRetryAt.getTime())
+      ? parsedPersistedRetryAt
+      : null;
   const parsedClockReset = parseProviderQuotaClockReset(error, now);
-  if (parsedClockReset) {
-    return {
-      kind: "provider_quota",
-      // A calendar reset read after it passed has released the wait.
-      retryAt: parsedClockReset > now ? parsedClockReset : now,
-      parsedResetTime: true,
-    };
-  }
+  const statedReset = parsedClockReset ?? validPersistedRetryAt;
+  const consecutiveFailures = options?.consecutiveFailures ?? 1;
+
   return {
     kind: "provider_quota",
-    retryAt: new Date(
-      now.getTime() + PROVIDER_QUOTA_RECOVERY_DEFAULT_BACKOFF_MS,
-    ),
-    parsedResetTime: false,
+    retryAt: computeProviderQuotaRetryAt({
+      now,
+      consecutiveFailures,
+      statedReset,
+    }),
+    parsedResetTime: statedReset !== null,
   };
 }
 
@@ -841,7 +841,10 @@ export function classifyContinuationFailure(
       errorCode,
     };
   }
-  if (errorCode && TRANSIENT_INFRA_CONTINUATION_ERROR_CODES.has(errorCode)) {
+  if (
+    (errorCode && TRANSIENT_INFRA_CONTINUATION_ERROR_CODES.has(errorCode)) ||
+    readHeartbeatRunErrorFamily(latestRun) === "provider_quota"
+  ) {
     return {
       kind: "transient_infra",
       maxAttempts: CONTINUATION_RECOVERY_TRANSIENT_MAX_ATTEMPTS,
@@ -2938,7 +2941,7 @@ export function recoveryService(
     return action;
   }
 
-  function readProviderQuotaRetryAt(latestRun: LatestIssueRun, now: Date) {
+  function readProviderQuotaRetryAt(latestRun: LatestIssueRun, now: Date, consecutiveFailures = 1) {
     const result = parseObject(latestRun?.resultJson);
     const context = parseObject(latestRun?.contextSnapshot);
     const raw =
@@ -2947,16 +2950,23 @@ export function recoveryService(
       result.transientRetryNotBefore ??
       context.providerQuotaRetryNotBefore ??
       context.transientRetryNotBefore;
+    let parsedPersisted: Date | null = null;
     if (
       typeof raw === "string" ||
       typeof raw === "number" ||
       raw instanceof Date
     ) {
       const parsed = new Date(raw);
-      if (!Number.isNaN(parsed.getTime()) && parsed.getTime() > now.getTime())
-        return parsed;
+      if (!Number.isNaN(parsed.getTime())) parsedPersisted = parsed;
     }
-    return new Date(now.getTime() + PROVIDER_QUOTA_RECOVERY_DEFAULT_BACKOFF_MS);
+    const statedReset =
+      parseProviderQuotaClockReset(currentRunFailureText(latestRun) ?? "", now) ??
+      parsedPersisted;
+    return computeProviderQuotaRetryAt({
+      now,
+      consecutiveFailures,
+      statedReset,
+    });
   }
 
   async function ensureProviderQuotaWaitRecoveryMonitor(input: {
@@ -2982,7 +2992,13 @@ export function recoveryService(
     if (existing) return existing;
 
     const now = new Date();
-    const retryAt = readProviderQuotaRetryAt(input.latestRun, now);
+    const consecutiveFailures = await countConsecutiveProviderQuotaFailures(
+      database as Db,
+      input.issue.companyId,
+      input.issue.id,
+      { includeRunId: input.latestRun?.id },
+    );
+    const retryAt = readProviderQuotaRetryAt(input.latestRun, now, consecutiveFailures);
     return database.transaction(async (tx) => {
       await notifyScheduledRetryDispatch(tx, { companyId: input.issue.companyId, issueId: input.issue.id });
       const wakeup = await tx
@@ -5462,16 +5478,25 @@ export function recoveryService(
         }
 
         if (adapterFailureClassification.kind === "provider_quota") {
+          const consecutiveFailures = await countConsecutiveProviderQuotaFailures(
+            db,
+            issue.companyId,
+            issue.id,
+            { includeRunId: latestRun.id },
+          );
+          const backoffClassification =
+            classifyAdapterFailureForRecovery(latestRun, recoveryNow, { consecutiveFailures }) ??
+            adapterFailureClassification;
           const monitored = await scheduleProviderQuotaRecoveryMonitor({
             issue,
             latestRun,
-            classification: adapterFailureClassification,
+            classification: backoffClassification.kind === "provider_quota" ? backoffClassification : adapterFailureClassification,
           });
           if (monitored) {
             latestRun = await persistAdapterFailureRecoveryClassification(
               issue,
               latestRun,
-              adapterFailureClassification,
+              backoffClassification.kind === "provider_quota" ? backoffClassification : adapterFailureClassification,
             );
             result.providerQuotaMonitored += 1;
             result.issueIds.push(issue.id);
@@ -5699,16 +5724,29 @@ export function recoveryService(
         if (
           participantAdapterFailureClassification?.kind === "provider_quota"
         ) {
+          const consecutiveFailures = await countConsecutiveProviderQuotaFailures(
+            db,
+            issue.companyId,
+            issue.id,
+            { includeRunId: participantLatestRun.id },
+          );
+          const backoffClassification =
+            classifyAdapterFailureForRecovery(participantLatestRun, recoveryNow, { consecutiveFailures }) ??
+            participantAdapterFailureClassification;
+          const effectiveClassification =
+            backoffClassification.kind === "provider_quota"
+              ? backoffClassification
+              : participantAdapterFailureClassification;
           const monitored = await scheduleProviderQuotaRecoveryMonitor({
             issue,
             latestRun: participantLatestRun,
-            classification: participantAdapterFailureClassification,
+            classification: effectiveClassification,
           });
           if (monitored) {
             latestRun = await persistAdapterFailureRecoveryClassification(
               issue,
               participantLatestRun,
-              participantAdapterFailureClassification,
+              effectiveClassification,
             );
             result.providerQuotaMonitored += 1;
             result.issueIds.push(issue.id);

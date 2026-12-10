@@ -2374,6 +2374,145 @@ describeEmbeddedPostgres("heartbeat bounded retry scheduling", () => {
     expect(scheduled.dueAt.toISOString()).toBe("2026-04-22T16:00:00.000Z");
   });
 
+  it("backs off consecutive hermes_gateway provider_quota retries per issue (15m, 30m, 1h, 2h cap), respects sooner reset, and resets after success", async () => {
+    const { mapFinalResultForTest } = await import("@paperclipai/hermes-paperclip-adapter/gateway/server");
+    const verbatimError =
+      "HTTP 429: Incomplete upstream response (first upstream attempt: status 429, capture incomplete, native retries denied: 0, upstream said: This request would exceed your account's rate limit. Please try again later.): You've hit your weekly limit · resets Dec 12, 4am (UTC) (request_id=req_0123456789)";
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const issueId = randomUUID();
+
+    const baseNow = new Date("2026-12-09T14:00:00.000Z");
+    const firstRunId = randomUUID();
+    await seedRetryFixture({
+      runId: firstRunId,
+      companyId,
+      agentId,
+      now: baseNow,
+      errorCode: "hermes_gateway_run_failed",
+      adapterType: "hermes_gateway",
+      agentName: "HermesQuotaBackoff",
+      resultJson: {
+        errorFamily: "provider_quota",
+        stopReason: "adapter_failed",
+        conversationContinuation: "continue_conversation_v1",
+      },
+    });
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Hermes weekly quota backoff issue",
+      status: "in_progress",
+      assigneeAgentId: agentId,
+    });
+
+    const seedFailedQuotaRun = async (runId: string, at: Date, error = verbatimError) => {
+      const adapterResult = mapFinalResultForTest({
+        terminal: { runId, status: "failed", payload: { status: "failed", error } },
+        outputChunks: [],
+        sessionKey: "session-quota",
+        strategy: "issue",
+      });
+      await db.insert(heartbeatRuns).values({
+        id: runId,
+        companyId,
+        agentId,
+        scopeKind: "issue",
+        issueId,
+        invocationSource: "automation",
+        status: "failed",
+        errorCode: adapterResult.errorCode!,
+        error: adapterResult.errorMessage!,
+        createdAt: at,
+        startedAt: at,
+        finishedAt: at,
+        contextSnapshot: { issueId, wakeReason: "issue_continuation_needed" },
+        runnerProfileJson: { adapterDispatch: { adapterType: "hermes_gateway" } },
+        resultJson: {
+          ...(adapterResult.resultJson ?? {}),
+          errorFamily: adapterResult.errorFamily,
+          ...(adapterResult.retryNotBefore ? { retryNotBefore: adapterResult.retryNotBefore } : {}),
+          stopReason: "adapter_failed",
+          conversationContinuation: "continue_conversation_v1",
+        },
+      });
+    };
+
+    // Update the initial seeded run to be failure #1 on this issue.
+    await db.update(heartbeatRuns).set({
+      scopeKind: "issue",
+      issueId,
+      error: verbatimError,
+      contextSnapshot: { issueId, wakeReason: "issue_assigned" },
+      runnerProfileJson: { adapterDispatch: { adapterType: "hermes_gateway" } },
+    }).where(eq(heartbeatRuns.id, firstRunId));
+
+    const expectedMinutes = [15, 30, 60, 120, 120];
+    let currentRunId = firstRunId;
+    let currentTime = baseNow;
+    for (let i = 0; i < expectedMinutes.length; i += 1) {
+      if (i > 0) {
+        currentTime = new Date(currentTime.getTime() + expectedMinutes[i - 1]! * 60_000);
+        currentRunId = randomUUID();
+        await seedFailedQuotaRun(currentRunId, currentTime);
+      }
+      const scheduled = await heartbeat.scheduleBoundedRetry(currentRunId, {
+        now: currentTime,
+        random: () => 0.5,
+      });
+      expect(scheduled).toMatchObject({ outcome: "scheduled" });
+      if (scheduled.outcome !== "scheduled") return;
+      expect(scheduled.dueAt.toISOString()).toBe(
+        new Date(currentTime.getTime() + expectedMinutes[i]! * 60_000).toISOString(),
+      );
+      // Cancel the scheduled retry so the next simulated failure can be scheduled cleanly.
+      await db.update(heartbeatRuns).set({ status: "cancelled" }).where(eq(heartbeatRuns.retryOfRunId, currentRunId));
+    }
+
+    // A stated reset sooner than the 2h backoff wins.
+    const nearResetAt = new Date("2026-12-12T03:50:00.000Z");
+    const nearResetRunId = randomUUID();
+    await seedFailedQuotaRun(nearResetRunId, nearResetAt);
+    const nearResetScheduled = await heartbeat.scheduleBoundedRetry(nearResetRunId, {
+      now: nearResetAt,
+      random: () => 0.5,
+    });
+    expect(nearResetScheduled).toMatchObject({ outcome: "scheduled" });
+    if (nearResetScheduled.outcome !== "scheduled") return;
+    expect(nearResetScheduled.dueAt.toISOString()).toBe("2026-12-12T04:00:00.000Z");
+    await db.update(heartbeatRuns).set({ status: "cancelled" }).where(eq(heartbeatRuns.retryOfRunId, nearResetRunId));
+
+    // A successful run resets the backoff streak back to 15m.
+    const successAt = new Date("2026-12-12T04:05:00.000Z");
+    await db.insert(heartbeatRuns).values({
+      id: randomUUID(),
+      companyId,
+      agentId,
+      scopeKind: "issue",
+      issueId,
+      invocationSource: "automation",
+      status: "succeeded",
+      createdAt: successAt,
+      startedAt: successAt,
+      finishedAt: successAt,
+      contextSnapshot: { issueId, wakeReason: "issue_continuation_needed" },
+    });
+    const afterSuccessAt = new Date("2026-12-12T05:00:00.000Z");
+    const afterSuccessRunId = randomUUID();
+    const laterWeeklyError =
+      "HTTP 429: You've hit your weekly limit · resets Dec 19, 4am (UTC) (request_id=req_999)";
+    await seedFailedQuotaRun(afterSuccessRunId, afterSuccessAt, laterWeeklyError);
+    const afterSuccessScheduled = await heartbeat.scheduleBoundedRetry(afterSuccessRunId, {
+      now: afterSuccessAt,
+      random: () => 0.5,
+    });
+    expect(afterSuccessScheduled).toMatchObject({ outcome: "scheduled" });
+    if (afterSuccessScheduled.outcome !== "scheduled") return;
+    expect(afterSuccessScheduled.dueAt.toISOString()).toBe(
+      new Date(afterSuccessAt.getTime() + 15 * 60_000).toISOString(),
+    );
+  });
+
   describe("run-dispatch module transactions", () => {
     it("promotes a due scheduled retry exactly once under concurrent promotion attempts", async () => {
       const companyId = randomUUID();

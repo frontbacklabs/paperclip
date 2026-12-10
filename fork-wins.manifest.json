@@ -421,5 +421,58 @@
         "fails if the manifest and AGENTS rule titles differ"
       ]
     }
+  },
+  {
+    "rule": 12,
+    "title": "Provider-quota failures use persisted errorFamily and per-issue exponential backoff.",
+    "files": {
+      "packages/adapters/hermes/src/gateway/server/terminal-failure.ts": [
+        "parseProviderQuotaResetNotBefore",
+        { "text": "errorFamily === \"provider_quota\" ? parseProviderQuotaResetNotBefore(errorMessage, nowMs) : null", "scope": "classifyTerminalFailure" }
+      ],
+      "server/src/services/provider-quota-reset.ts": [
+        "PROVIDER_QUOTA_BACKOFF_BASE_MS = 15 * 60_000",
+        "PROVIDER_QUOTA_BACKOFF_MAX_MS = 2 * 60 * 60_000",
+        "computeProviderQuotaBackoffMs",
+        "computeProviderQuotaRetryAt",
+        "countConsecutiveProviderQuotaRuns",
+        "readHeartbeatRunErrorFamily"
+      ],
+      "server/src/services/provider-quota-backoff.ts": [
+        "countConsecutiveProviderQuotaFailures"
+      ],
+      "server/src/services/heartbeat/retries.ts": [
+        { "text": "computeProviderQuotaRetryAt(", "scope": "scheduleBoundedRetryForRun" },
+        { "text": "parseProviderQuotaClockReset(", "scope": "readTransientRecoveryContractFromRun" }
+      ],
+      "server/src/services/recovery/service.ts": [
+        "const isPersistedProviderQuota = readHeartbeatRunErrorFamily(latestRun) === \"provider_quota\";",
+        "readHeartbeatRunErrorFamily(latestRun) === \"provider_quota\"",
+        "computeProviderQuotaRetryAt({"
+      ],
+      "server/src/services/continuation-cause.ts": [
+        { "text": "readHeartbeatRunErrorFamily(run) === \"provider_quota\"", "scope": "continuationCauseIsSystemOwned" },
+        { "text": "coalesce(${column(\"result_json\")}->>'errorFamily', '') <> 'provider_quota'", "scope": "continuationCauseIsSystemOwnedSql" }
+      ],
+      "server/src/services/recovery/sweep-saved-work-continuation.ts": [
+        "resultJson: heartbeatRuns.resultJson"
+      ],
+      "server/src/services/recovery/assigned-work-sweep.ts": [
+        { "text": "readHeartbeatRunErrorFamily(latestRun) === \"provider_quota\"", "scope": "claimContinuation" },
+        { "text": "computeProviderQuotaRetryAt(", "scope": "claimContinuation" }
+      ]
+    },
+    "tests": {
+      "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
+        "extracts provider_quota and stated reset retryNotBefore from verbatim weekly-limit 429 error without payload retry_not_before"
+      ],
+      "server/src/services/provider-quota-reset.test.ts": [
+        "classifies hermes_gateway_run_failed with resultJson.errorFamily provider_quota using min(reset, backoff)",
+        "uses stated reset when sooner than backoff and never parks past the stated reset"
+      ],
+      "server/src/__tests__/heartbeat-retry-scheduling.test.ts": [
+        "backs off consecutive hermes_gateway provider_quota retries per issue (15m, 30m, 1h, 2h cap), respects sooner reset, and resets after success"
+      ]
+    }
   }
 ]

@@ -526,3 +526,44 @@ delete the rule instead of carrying a parallel fork divergence.
    together. Prose-only rules did not stop upstream syncs from dropping fork
    fixes. The guard must run without installing dependencies. This rule is
    specific to the fork and is not a candidate for upstreaming.
+
+12. **Provider-quota failures use persisted errorFamily and per-issue exponential backoff.**
+   `classifyTerminalFailure` and `parseProviderQuotaResetNotBefore` in
+   `packages/adapters/hermes/src/gateway/server/terminal-failure.ts` extract the
+   stated reset time from quota wording (e.g. `resets Dec 12, 4am (UTC)`) into
+   `retryNotBefore` when the gateway payload omits a retry field.
+   `readHeartbeatRunErrorFamily`, `computeProviderQuotaBackoffMs`,
+   `computeProviderQuotaRetryAt`, and `countConsecutiveProviderQuotaRuns` in
+   `server/src/services/provider-quota-reset.ts`, together with
+   `countConsecutiveProviderQuotaFailures` in
+   `server/src/services/provider-quota-backoff.ts`, compute per-issue
+   exponential backoff (`15m, 30m, 1h, 2h`, capped at `2h`) bounded by
+   `min(statedReset, now + backoff)` so work never parks past the stated reset
+   and resets on a successful run or human/agent task change.
+   `classifyAdapterFailureForRecovery`, `classifyContinuationFailure`, and
+   `readProviderQuotaRetryAt` in `server/src/services/recovery/service.ts`,
+   `scheduleBoundedRetryForRun` and `readTransientRecoveryContractFromRun` in
+   `server/src/services/heartbeat/retries.ts`,
+   `continuationCauseIsSystemOwned` / `continuationCauseIsSystemOwnedSql` in
+   `server/src/services/continuation-cause.ts`,
+   `continueSweepTaskFromSavedWork` in
+   `server/src/services/recovery/sweep-saved-work-continuation.ts`, and
+   `claimContinuation` in `server/src/services/recovery/assigned-work-sweep.ts`
+   all recognize persisted `resultJson.errorFamily === "provider_quota"`
+   regardless of `errorCode` (such as `hermes_gateway_run_failed`) and honor
+   that backoff without changing plain transient 429 retries or
+   `isProviderQuotaActionRequired`. Taking upstream's versions would ignore
+   `resultJson.errorFamily` on `hermes_gateway_run_failed`, ignore reset
+   wording in Hermes error text, and re-queue every issue at ~1 min transient
+   retries and a flat ~15 min cadence in `continuationAllowance`, saturating
+   the DB during shared provider quota outages. Regression tests:
+   "extracts provider_quota and stated reset retryNotBefore from verbatim weekly-limit 429 error without payload retry_not_before"
+   in `packages/adapters/hermes/src/gateway/server/execute.test.ts`,
+   "classifies hermes_gateway_run_failed with resultJson.errorFamily provider_quota using min(reset, backoff)"
+   and "uses stated reset when sooner than backoff and never parks past the stated reset"
+   in `server/src/services/provider-quota-reset.test.ts`, and
+   "backs off consecutive hermes_gateway provider_quota retries per issue (15m, 30m, 1h, 2h cap), respects sooner reset, and resets after success"
+   in `server/src/__tests__/heartbeat-retry-scheduling.test.ts`.
+   Candidate for upstreaming; if upstream ships equivalent persisted
+   `errorFamily` quota classification and per-issue exponential backoff, take
+   upstream's version and drop this rule.

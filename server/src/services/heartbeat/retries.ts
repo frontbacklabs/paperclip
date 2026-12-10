@@ -10,7 +10,13 @@ import { notifyStatusCardIssueChange } from "../status-card-notifications.js";
 import { notifyScheduledRetryDispatch } from "../run-dispatch-notifications.js";
 import { deriveTaskKeyWithHeartbeatFallback } from "./run-state.js";
 import { infrastructureRetryDelayMs } from "../system-recovery-state.js";
-import { isProviderQuotaActionRequired } from "../provider-quota-reset.js";
+import {
+  computeProviderQuotaRetryAt,
+  isProviderQuotaActionRequired,
+  parseProviderQuotaClockReset,
+  readHeartbeatRunErrorFamily,
+} from "../provider-quota-reset.js";
+import { countConsecutiveProviderQuotaFailures } from "../provider-quota-backoff.js";
 import {
   WORKSPACE_VALIDATION_FAILURE_CODE,
   isWorkspaceValidationFailedRun,
@@ -320,25 +326,7 @@ function resolveCodexTransientFallbackMode(
   return "fresh_session_safer_invocation";
 }
 
-export function readHeartbeatRunErrorFamily(
-  run: Pick<typeof heartbeatRuns.$inferSelect, "errorCode" | "resultJson">,
-) {
-  const resultJson = parseObject(run.resultJson);
-  const persistedFamily = readNonEmptyString(resultJson.errorFamily);
-  if (persistedFamily) return persistedFamily;
-
-  if (run.errorCode === "provider_quota") {
-    return "provider_quota";
-  }
-  if (
-    run.errorCode === "codex_transient_upstream" ||
-    run.errorCode === "claude_transient_upstream" ||
-    run.errorCode === "codex_harness_crash"
-  ) {
-    return "transient_upstream";
-  }
-  return null;
-}
+export { readHeartbeatRunErrorFamily };
 
 function readTransientRetryNotBeforeFromRun(
   run: Pick<typeof heartbeatRuns.$inferSelect, "resultJson">,
@@ -357,16 +345,23 @@ function readTransientRetryNotBeforeFromRun(
 }
 
 export function readTransientRecoveryContractFromRun(
-  run: Pick<typeof heartbeatRuns.$inferSelect, "errorCode" | "resultJson">,
+  run: Pick<typeof heartbeatRuns.$inferSelect, "errorCode" | "resultJson"> & { error?: string | null },
+  now = new Date(),
 ) {
   const errorFamily = readHeartbeatRunErrorFamily(run);
-  return errorFamily === "transient_upstream" ||
+  if (errorFamily !== "transient_upstream" && errorFamily !== "provider_quota") {
+    return null;
+  }
+  const persistedNotBefore = readTransientRetryNotBeforeFromRun(run);
+  const retryNotBefore = persistedNotBefore ?? (
     errorFamily === "provider_quota"
-    ? {
-        errorFamily,
-        retryNotBefore: readTransientRetryNotBeforeFromRun(run),
-      }
-    : null;
+      ? parseProviderQuotaClockReset(currentRunFailureText(run) ?? "", now)
+      : null
+  );
+  return {
+    errorFamily,
+    retryNotBefore,
+  };
 }
 
 function isSpawnLikeFailureMessage(value: unknown) {
@@ -641,19 +636,28 @@ export function createHeartbeatRetries(db: Db, dependencies: HeartbeatRetryDepen
     const transientRecovery =
       (retryReason === BOUNDED_TRANSIENT_HEARTBEAT_RETRY_REASON
         || retryReason === INTERACTION_CONTINUATION_INFRA_RETRY_REASON && run.errorCode === REPOSITORY_CATALOG_UNAVAILABLE_CODE)
-        ? readTransientRecoveryContractFromRun(run)
+        ? readTransientRecoveryContractFromRun(run, now)
         : null;
     const codexTransientFallbackMode =
       agent.adapterType === "codex_local" && run.errorCode !== REPOSITORY_CATALOG_UNAVAILABLE_CODE &&
       transientRecovery?.errorFamily === "transient_upstream"
         ? resolveCodexTransientFallbackMode(nextAttempt)
         : null;
-    const transientRetryNotBefore = transientRecovery?.retryNotBefore ?? null;
     const contextSnapshot = parseObject(run.contextSnapshot);
     // A retry inherits the durable authorization scope of its source run. Do
     // not promote an untrusted or legacy contextSnapshot.issueId into a new
     // issue binding: that could either violate the FK or misclassify history.
     const issueId = run.scopeKind === "issue" ? run.issueId : null;
+    const quotaIssueId = issueId ?? readNonEmptyString(contextSnapshot.issueId);
+    const transientRetryNotBefore = transientRecovery?.errorFamily === "provider_quota"
+      ? (quotaIssueId
+          ? computeProviderQuotaRetryAt({
+              now,
+              consecutiveFailures: await countConsecutiveProviderQuotaFailures(db, run.companyId, quotaIssueId, { includeRunId: run.id }),
+              statedReset: transientRecovery.retryNotBefore,
+            })
+          : (transientRecovery.retryNotBefore ?? computeProviderQuotaRetryAt({ now, consecutiveFailures: 1, statedReset: null })))
+      : (transientRecovery?.retryNotBefore ?? null);
 
     const reportRetryExhausted = async () => {
       const exhaustion = {
