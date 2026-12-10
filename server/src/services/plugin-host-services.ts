@@ -2766,6 +2766,8 @@ export function buildHostServices(
         const issue = requireInCompany("Issue", await issues.getById(params.issueId), companyId);
         const interaction = await issueThreadInteractionService(db).create(issue, params.interaction as CreateIssueThreadInteraction, {
           agentId: params.authorAgentId ?? null,
+        }, {
+          enforceCardBluf: params.authorAgentId != null,
         });
         await logPluginActivity({
           companyId,

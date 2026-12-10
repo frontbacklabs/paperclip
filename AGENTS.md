@@ -309,3 +309,35 @@ delete the rule instead of carrying a parallel fork divergence.
    together. Prose-only rules did not stop upstream syncs from dropping fork
    fixes. The guard must run without installing dependencies. This rule is
    specific to the fork and is not a candidate for upstreaming.
+
+14. **Agent-authored person-addressed interaction cards must open with the BLUF.**
+   `server/src/services/card-bluf.ts` owns the pure `hasCardBluf` /
+   `hasRequiredCardBluf` gate and the `card_bluf_required` message. The
+   `POST /issues/:id/interactions` call site in `server/src/routes/issues.ts`
+   rejects agent-created `request_confirmation`, `request_checkbox_confirmation`,
+   `ask_user_questions`, and `request_item_verdicts` cards whose effective
+   `addresseeUserId` is non-empty unless `detailsMarkdown` (or
+   `questionSet.description` for questions) opens with LOE, Task, Need from you,
+   and Why. Agent-controlled service ingresses opt into the same gate through
+   `enforceCardBluf` in `server/src/services/issue-thread-interactions.ts`:
+   the same POST route's service call,
+   `server/src/services/plugin-host-services.ts` when `authorAgentId` is set,
+   `server/src/services/native-runtime/paperclip-runner-tool-authority.ts`
+   (`request_human_input`). Native provider-elicitation projection and its
+   durable fallback stay outside the gate because Codex question sets cannot
+   carry a form description, so enforcement there rejects every such question.
+   The gate includes the service's server-owned chat-recipient default. Agents
+   must open human inbox cards with the BLUF, and clients kept skipping it, so
+   the fork enforces it server-side. Board users, agent-addressed or
+   unaddressed cards, non-card kinds, and server-owned card builders (tool/secret/OAuth/plan/
+   onboarding/status-decision cards) stay outside the gate. Taking upstream's
+   versions of these files removes the 422 `card_bluf_required` rejection and
+   lets agents post non-BLUF cards into a person's Inbox again. Regression
+   coverage: `server/src/services/card-bluf.test.ts`,
+   `server/src/__tests__/issue-thread-interaction-routes.test.ts`,
+   `server/src/__tests__/issue-thread-interactions-service.test.ts`,
+   `server/src/__tests__/agent-interaction-mutations.test.ts`,
+   `server/src/services/native-runtime/paperclip-runner-tool-authority.test.ts`,
+   and `server/src/services/native-runtime/paperclip-control-plane-port.test.ts`.
+   Not an upstreaming candidate in this exact form because the remediation names
+   the fork's card.py BLUF contract.
