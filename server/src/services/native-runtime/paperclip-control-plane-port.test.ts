@@ -77,6 +77,7 @@ import { buildExecutionContinuation } from "../execution-continuation.js";
 import { childReviewOutcomes } from "./child-review-outcomes.js";
 import { createPostgresRunDispatchAdapter } from "../../modules/run-dispatch/adapters/postgres.js";
 import { createGovernedWaitEventObservation, materializeRuntimeQuestionFallback, nativeGovernedWaitResult } from "./native-session-executor.js";
+import { projectNativeRuntimeRequest } from "./native-question-bridge.js";
 import {
   subscribeAllCompanyLiveEvents,
   subscribeCompanyLiveEvents,
@@ -1704,6 +1705,119 @@ describe("PaperclipControlPlanePort conformance", () => {
     }
   });
 
+  it("projects a native Codex chat question without a form description", async () => {
+    const identity = CONTROL_PLANE_CONFORMANCE_OPEN.identity;
+    const issueId = randomUUID();
+    const runId = randomUUID();
+    const sessionId = randomUUID();
+    const runnerInstanceId = randomUUID();
+    const ownerUserId = "runtime-question-owner-42";
+    await db.insert(authUsers).values({
+      id: ownerUserId,
+      name: "Native question owner",
+      email: "runtime-question-owner-42@example.test",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    await db.insert(companyMemberships).values({
+      companyId: identity.companyId,
+      principalType: "user",
+      principalId: ownerUserId,
+      status: "active",
+      membershipRole: "member",
+    });
+    await db.insert(issues).values({
+      id: issueId,
+      companyId: identity.companyId,
+      title: "Project a native chat question",
+      status: "in_progress",
+      assigneeAgentId: identity.agentId,
+      conversationAgentId: identity.agentId,
+      conversationUserId: ownerUserId,
+      conversationState: "active",
+      workMode: "standard",
+    });
+    await db.insert(heartbeatRuns).values({
+      id: runId,
+      companyId: identity.companyId,
+      agentId: identity.agentId,
+      status: "running",
+      runtimeMode: "native",
+      nativeIssueId: issueId,
+      nativeSessionId: sessionId,
+      runnerInstanceId,
+      contextSnapshot: { issueId },
+    });
+    const event: PrpEvent = {
+      schema: "paperclip.prp.event.v1",
+      sourceEventId: "native-codex-question:1",
+      sourceSeq: 1,
+      sourceInstanceId: runnerInstanceId,
+      sourceKind: "runner",
+      runId,
+      normalizedSessionId: sessionId,
+      turnId: "native-codex-question-turn",
+      itemId: "native-codex-question-item",
+      eventType: "runtime_request.created",
+      schemaVersion: 1,
+      priority: 0,
+      emittedAt: "2026-08-09T03:00:00.000Z",
+      payload: {
+        request: {
+          schema: "paperclip.runtime_request.v2",
+          requestKind: "runtime",
+          requestId: "native-codex-question-request",
+          type: "input",
+          status: "pending",
+          prompt: "Choose a recovery option",
+          turnId: "native-codex-question-turn",
+          itemId: "native-codex-question-item",
+          origin: {
+            adapter: "codex-app-server",
+            provider: "codex",
+            method: "mcpServer/elicitation/request",
+          },
+          input: {
+            schema: "paperclip.question_set.v1",
+            title: "Choose a recovery option",
+            questions: [
+              {
+                id: "recovery-option",
+                prompt: "Which option should recovery use?",
+                required: true,
+                answerMode: "single_select",
+                options: [
+                  { id: "safe", label: "Safe recovery" },
+                  { id: "fast", label: "Fast recovery" },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    };
+
+    const interaction = await projectNativeRuntimeRequest({
+      db,
+      binding: {
+        companyId: identity.companyId,
+        issueId,
+        runId,
+        agentId: identity.agentId,
+        normalizedSessionId: sessionId,
+        runnerSourceInstanceId: runnerInstanceId,
+      },
+      event,
+    });
+
+    expect(interaction).toMatchObject({
+      kind: "ask_user_questions",
+      status: "pending",
+      addresseeUserId: ownerUserId,
+      sourceRunId: runId,
+    });
+  });
+
   it("recovers a runtime question when the event commits before its callback", async () => {
     const identity = CONTROL_PLANE_CONFORMANCE_OPEN.identity;
     const issueId = "40000000-0000-4000-8000-000000000041";
@@ -1712,12 +1826,30 @@ describe("PaperclipControlPlanePort conformance", () => {
     const runnerInstanceId = "43000000-0000-4000-8000-000000000041";
     const localContractId = "44000000-0000-4000-8000-000000000041";
     const contractSha256 = "runtime-question-recovery-contract";
+    const ownerUserId = "runtime-question-owner-41";
+    await db.insert(authUsers).values({
+      id: ownerUserId,
+      name: "Runtime question owner",
+      email: "runtime-question-owner-41@example.test",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    await db.insert(companyMemberships).values({
+      companyId: identity.companyId,
+      principalType: "user",
+      principalId: ownerUserId,
+      status: "active",
+      membershipRole: "member",
+    });
     await db.insert(issues).values({
       id: issueId,
       companyId: identity.companyId,
       title: "Recover a committed runtime question",
       status: "in_progress",
       assigneeAgentId: identity.agentId,
+      conversationAgentId: identity.agentId,
+      conversationUserId: ownerUserId,
+      conversationState: "active",
       workMode: "standard",
     });
     await db.insert(completionContracts).values({
@@ -1849,6 +1981,7 @@ describe("PaperclipControlPlanePort conformance", () => {
         status: "pending",
         idempotencyKey: `runtime-input-durable:v1:${runId}:runtime-question-recovery-request`,
         sourceRunId: runId,
+        addresseeUserId: ownerUserId,
       }),
     ]);
   });

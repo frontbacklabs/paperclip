@@ -400,5 +400,52 @@
         "fails if the manifest and AGENTS rule titles differ"
       ]
     }
+  },
+  {
+    "rule": 14,
+    "title": "Agent-authored person-addressed interaction cards must open with the BLUF.",
+    "files": {
+      "server/src/services/card-bluf.ts": [
+        "hasCardBluf",
+        "hasRequiredCardBluf",
+        "card_bluf_required"
+      ],
+      "server/src/routes/issues.ts": [
+        "enforceCardBluf: req.actor.type === \"agent\""
+      ],
+      "server/src/services/issue-thread-interactions.ts": [
+        "options.enforceCardBluf",
+        "!hasRequiredCardBluf(normalizedData)"
+      ],
+      "server/src/services/plugin-host-services.ts": [
+        "enforceCardBluf: params.authorAgentId != null"
+      ],
+      "server/src/services/native-runtime/paperclip-runner-tool-authority.ts": [
+        "request_human_input",
+        "enforceCardBluf: true"
+      ]
+    },
+    "tests": {
+      "server/src/services/card-bluf.test.ts": [
+        "accepts card.py's exact output with details below it",
+        "rejects a missing %s line"
+      ],
+      "server/src/__tests__/issue-thread-interaction-routes.test.ts": [
+        "rejects an agent chat question whose person addressee is server-inferred when the BLUF is missing",
+        "creates a board user card addressed to a person without the BLUF"
+      ],
+      "server/src/__tests__/issue-thread-interactions-service.test.ts": [
+        "applies the BLUF gate to a server-inferred chat question recipient"
+      ],
+      "server/src/__tests__/agent-interaction-mutations.test.ts": [
+        "enforces the BLUF for plugin-created person cards authored by an agent"
+      ],
+      "server/src/services/native-runtime/paperclip-runner-tool-authority.test.ts": [
+        "requires the BLUF for native questions addressed to a chat owner"
+      ],
+      "server/src/services/native-runtime/paperclip-control-plane-port.test.ts": [
+        "projects a native Codex chat question without a form description"
+      ]
+    }
   }
 ]

@@ -46,6 +46,7 @@ import { NativeChatAttachmentReadScope, READ_CHAT_ATTACHMENT_TOOL_NAME } from ".
 import { buildLowTrustSourceTrust, buildPromotedSourceTrust, LOW_TRUST_QUARANTINED_BODY } from "../source-trust.js";
 import { CAPABILITY_SEMANTIC_TOOL_CATALOG, runnerCodexDynamicToolsFit } from "../../vendor/paperclip-runner/index.js";
 import { resolveLocalRuntimeApiUrl } from "../../runtime-api.js";
+import { CARD_BLUF_ERROR_CODE } from "../card-bluf.js";
 
 describe("PaperclipRunnerToolAuthority", () => {
   const credentialDocumentBody = "Use a secret manager for credential handling.\nAuthorization: Bearer intentional-document-credential";
@@ -1016,6 +1017,89 @@ describe("PaperclipRunnerToolAuthority", () => {
         (entry) => entry.action === "issue.thread_interaction_created",
       ),
     ).toHaveLength(1);
+  });
+
+  it("requires the BLUF for native questions addressed to a chat owner", async () => {
+    const conversationIssueId = randomUUID();
+    const conversationRunId = randomUUID();
+    await db.insert(issues).values({
+      id: conversationIssueId,
+      companyId,
+      title: "Chat with runner agent",
+      status: "in_progress",
+      workMode: "standard",
+      assigneeAgentId: agentId,
+      conversationAgentId: agentId,
+      conversationUserId: "local-board",
+      conversationState: "active",
+    });
+    await db.insert(heartbeatRuns).values({
+      id: conversationRunId,
+      companyId,
+      agentId,
+      status: "running",
+      runtimeMode: "native",
+      nativeIssueId: conversationIssueId,
+      invocationSource: "assignment",
+      triggerDetail: "system",
+      contextSnapshot: { issueId: conversationIssueId },
+    });
+    await db.update(issues)
+      .set({ executionRunId: conversationRunId })
+      .where(eq(issues.id, conversationIssueId));
+    const authority = new PaperclipRunnerToolAuthority(db, {
+      companyId,
+      agentId,
+      issueId: conversationIssueId,
+      runId: conversationRunId,
+    });
+    const payload = (description?: string) => ({
+      version: 1,
+      questionSet: {
+        schema: "paperclip.question_set.v1",
+        ...(description === undefined ? {} : { description }),
+        questions: [{
+          id: "next_step",
+          prompt: "What should happen next?",
+          answerMode: "text",
+          required: true,
+        }],
+      },
+    });
+    const call = (idempotencyKey: string, description?: string) => ({
+      tool: "request_human_input",
+      callId: idempotencyKey,
+      arguments: {
+        idempotencyKey,
+        interactionKind: "questions",
+        title: "Choose the next step",
+        prompt: "What should happen next?",
+        continuationPolicy: "wake_assignee",
+        payload: payload(description),
+      },
+    });
+
+    const rejected = await authority.execute(call("chat-question-no-bluf"))
+      .then(() => null, (error: unknown) => error as Error & { status?: number; details?: unknown });
+    expect(rejected).toMatchObject({
+      status: 422,
+      details: { code: CARD_BLUF_ERROR_CODE },
+    });
+    expect(rejected?.message).toContain("card.py");
+    await expect(db.select().from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.issueId, conversationIssueId)))
+      .resolves.toHaveLength(0);
+
+    const created = await authority.execute(call(
+      "chat-question-with-bluf",
+      "- **LOE:** x\n- **Task:** y\n- **Need from you:** z\n- **Why:** w\n\nDetails...",
+    ));
+    expect(created).toMatchObject({
+      interaction: {
+        kind: "ask_user_questions",
+        addresseeUserId: "local-board",
+      },
+    });
   });
 
   it("does not project a foreign-company task through approval context", async () => {

@@ -3,6 +3,11 @@ import { probeReviewApproval } from "../../../tests/runner-e2e/chat-catalog-doma
 import request from "supertest";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskWatchdogMutationScope } from "../services/task-watchdog-scope.js";
+import {
+  CARD_BLUF_ERROR_CODE,
+  CARD_BLUF_ERROR_MESSAGE,
+  hasRequiredCardBluf,
+} from "../services/card-bluf.js";
 
 const ASSIGNEE_AGENT_ID = "11111111-1111-4111-8111-111111111111";
 const UNRELATED_AGENT_ID = "33333333-3333-4333-8333-333333333333";
@@ -32,6 +37,9 @@ const mockDecisionReceipts = vi.hoisted(() => ({ list: vi.fn(), listCreatedTasks
 const mockDocumentService = vi.hoisted(() => ({ getIssueDocumentRevision: vi.fn() }));
 const mockProjectService = vi.hoisted(() => ({ getById: vi.fn() }));
 
+const mockErrors = vi.hoisted(() => ({
+  unprocessable: null as null | typeof import("../errors.js").unprocessable,
+}));
 const mockInteractionService = vi.hoisted(() => ({
   listForIssue: vi.fn(),
   getForIssue: vi.fn(),
@@ -276,9 +284,68 @@ function createIssue(overrides: Record<string, unknown> = {}) {
   };
 }
 
+const CARD_BLUF_MARKDOWN =
+  "- **LOE:** x\n" +
+  "- **Task:** y\n" +
+  "- **Need from you:** z\n" +
+  "- **Why:** w\n\n" +
+  "Details...";
+
+function agentActor() {
+  return {
+    type: "agent",
+    agentId: CREATED_AGENT_ID,
+    companyId: "company-1",
+    runId: RUN_1,
+  };
+}
+
+function cardPayload(kind: string, markdown?: string) {
+  const markdownFields = markdown === undefined ? {} : { detailsMarkdown: markdown };
+  if (kind === "ask_user_questions") {
+    return {
+      version: 1,
+      questionSet: {
+        schema: "paperclip.question_set.v1",
+        ...(markdown === undefined ? {} : { description: markdown }),
+        questions: [{
+          id: "scope",
+          prompt: "Which scope?",
+          required: true,
+          answerMode: "single_select",
+          options: [{ id: "phase-1", label: "Phase 1" }],
+        }],
+      },
+    };
+  }
+  if (kind === "request_checkbox_confirmation") {
+    return {
+      version: 1,
+      prompt: "Select the approved items.",
+      ...markdownFields,
+      options: [{ id: "item-1", label: "Item 1" }],
+    };
+  }
+  if (kind === "request_item_verdicts") {
+    return {
+      version: 1,
+      prompt: "Review the item.",
+      ...markdownFields,
+      items: [{ id: "item-1", label: "Item 1" }],
+    };
+  }
+  return {
+    version: 1,
+    prompt: "Proceed?",
+    ...markdownFields,
+  };
+}
+
 async function loadAppModules() {
   const routes = await import("../routes/issues.js");
   const middleware = await import("../middleware/index.js");
+  const errors = await import("../errors.js");
+  mockErrors.unprocessable = errors.unprocessable;
   return [routes, middleware] as const;
 }
 
@@ -415,23 +482,39 @@ describe("issue thread interaction routes", () => {
         result: { version: 1, outcome: "accepted", secretProposal: { version: 1, ...execution } },
       }),
     );
-    mockInteractionService.create.mockResolvedValue({
-      id: "interaction-1",
-      companyId: "company-1",
-      issueId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-      kind: "suggest_tasks",
-      status: "pending",
-      continuationPolicy: "wake_assignee",
-      idempotencyKey: null,
-      sourceCommentId: null,
-      sourceRunId: RUN_1,
-      payload: {
-        version: 1,
-        tasks: [{ clientKey: "task-1", title: "One" }],
-      },
-      result: null,
-      createdAt: "2026-04-20T12:00:00.000Z",
-      updatedAt: "2026-04-20T12:00:00.000Z",
+    mockInteractionService.create.mockImplementation(async (
+      issue: Record<string, unknown>,
+      input: Record<string, unknown>,
+      actor: { agentId?: string | null } | undefined,
+      options: { enforceCardBluf?: boolean } | undefined,
+    ) => {
+      if (
+        options?.enforceCardBluf &&
+        actor?.agentId &&
+        !hasRequiredCardBluf(input, issue)
+      ) {
+        throw mockErrors.unprocessable!(CARD_BLUF_ERROR_MESSAGE, {
+          code: CARD_BLUF_ERROR_CODE,
+        });
+      }
+      return {
+        id: "interaction-1",
+        companyId: "company-1",
+        issueId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        kind: "suggest_tasks",
+        status: "pending",
+        continuationPolicy: "wake_assignee",
+        idempotencyKey: null,
+        sourceCommentId: null,
+        sourceRunId: RUN_1,
+        payload: {
+          version: 1,
+          tasks: [{ clientKey: "task-1", title: "One" }],
+        },
+        result: null,
+        createdAt: "2026-04-20T12:00:00.000Z",
+        updatedAt: "2026-04-20T12:00:00.000Z",
+      };
     });
     mockInteractionService.acceptInteraction.mockResolvedValue({
       interaction: {
@@ -858,7 +941,141 @@ describe("issue thread interaction routes", () => {
         expect.objectContaining({ id: "repo", options: [{ id: "paperclip_text_answer", label: "Type an answer", freeText: true }] }),
         expect.objectContaining({ id: "scope", options: questionSet.questions[1].options }),
       ] }),
-    }), expect.anything());
+    }), expect.anything(), { enforceCardBluf: false });
+  });
+
+  it.each([
+    "request_confirmation",
+    "request_checkbox_confirmation",
+    "request_item_verdicts",
+  ])("rejects an agent %s addressed to a person without the BLUF", async (kind) => {
+    const app = await createApp(agentActor());
+
+    const res = await request(app)
+      .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions")
+      .send({
+        kind,
+        addresseeUserId: "paperclip-id:board-user",
+        payload: cardPayload(kind),
+      });
+
+    expect(res.status).toBe(422);
+    expect(res.body.code).toBe("card_bluf_required");
+    expect(res.body.error).toContain("card.py");
+    for (const line of ["**LOE:**", "**Task:**", "**Need from you:**", "**Why:**"]) {
+      expect(res.body.error).toContain(line);
+    }
+    expect(mockInteractionService.create).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ kind, addresseeUserId: "paperclip-id:board-user" }),
+      expect.anything(),
+      { enforceCardBluf: true },
+    );
+  });
+
+  it.each([
+    "request_confirmation",
+    "request_checkbox_confirmation",
+    "request_item_verdicts",
+  ])("creates an agent %s addressed to a person when detailsMarkdown opens with the BLUF", async (kind) => {
+    const app = await createApp(agentActor());
+
+    const res = await request(app)
+      .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions")
+      .send({
+        kind,
+        addresseeUserId: "paperclip-id:board-user",
+        payload: cardPayload(kind, CARD_BLUF_MARKDOWN),
+      });
+
+    expect(res.status).toBe(201);
+    expect(mockInteractionService.create).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ kind, addresseeUserId: "paperclip-id:board-user" }),
+      expect.anything(),
+      { enforceCardBluf: true },
+    );
+  });
+
+  it.each([
+    ["without", "Details first.", 422],
+    ["with", CARD_BLUF_MARKDOWN, 201],
+  ] as const)("creates an agent question card %s the BLUF in questionSet.description only when present", async (_name, description, status) => {
+    const app = await createApp(agentActor());
+
+    const res = await request(app)
+      .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions")
+      .send({
+        kind: "ask_user_questions",
+        addresseeUserId: "paperclip-id:board-user",
+        payload: cardPayload("ask_user_questions", description),
+      });
+
+    expect(res.status).toBe(status);
+    if (status === 422) expect(res.body.code).toBe("card_bluf_required");
+    expect(mockInteractionService.create).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ kind: "ask_user_questions", addresseeUserId: "paperclip-id:board-user" }),
+      expect.anything(),
+      { enforceCardBluf: true },
+    );
+  });
+
+  it("rejects an agent chat question whose person addressee is server-inferred when the BLUF is missing", async () => {
+    mockIssueService.getById.mockResolvedValue(createIssue({
+      conversationAgentId: CREATED_AGENT_ID,
+      conversationUserId: "paperclip-id:conversation-owner",
+    }));
+    const app = await createApp(agentActor());
+
+    const res = await request(app)
+      .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions")
+      .send({
+        kind: "ask_user_questions",
+        payload: cardPayload("ask_user_questions"),
+      });
+
+    expect(res.status).toBe(422);
+    expect(res.body.code).toBe("card_bluf_required");
+    expect(mockInteractionService.create).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ kind: "ask_user_questions" }),
+      expect.anything(),
+      { enforceCardBluf: true },
+    );
+  });
+
+  it.each([
+    ["only an agent addressee", { addresseeAgentId: ASSIGNEE_AGENT_ID }],
+    ["no addressee", {}],
+  ])("creates an agent confirmation without the BLUF when it has %s", async (_name, addressee) => {
+    const app = await createApp(agentActor());
+
+    const res = await request(app)
+      .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions")
+      .send({
+        kind: "request_confirmation",
+        ...addressee,
+        payload: cardPayload("request_confirmation"),
+      });
+
+    expect(res.status).toBe(201);
+    expect(mockInteractionService.create).toHaveBeenCalled();
+  });
+
+  it("creates a board user card addressed to a person without the BLUF", async () => {
+    const app = await createApp();
+
+    const res = await request(app)
+      .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions")
+      .send({
+        kind: "request_confirmation",
+        addresseeUserId: "paperclip-id:board-user",
+        payload: cardPayload("request_confirmation"),
+      });
+
+    expect(res.status).toBe(201);
+    expect(mockInteractionService.create).toHaveBeenCalled();
   });
 
   it.each(["in_review", "done"])("keeps interaction reads free of expiry, activity writes, and recovery while %s", async (status) => {
@@ -1871,6 +2088,7 @@ describe("issue thread interaction routes", () => {
         }),
       }),
       expect.anything(),
+      { enforceCardBluf: false },
     );
   });
 
@@ -2646,6 +2864,7 @@ describe("issue thread interaction routes", () => {
         agentId: CREATED_AGENT_ID,
         userId: null,
       },
+      { enforceCardBluf: true },
     );
   });
 
