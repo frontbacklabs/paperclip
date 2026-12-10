@@ -27,6 +27,10 @@ import {
 } from "./adaptive-company-batcher.js";
 import { forEachPostCommitSafely } from "./headless-board-events-write.js";
 import {
+  autolinkPrRefsForAgent,
+  sliceUtf16WholeCharacters,
+} from "./pr-ref-autolink.js";
+import {
   appendBoardEvents,
   mintTimeOrderedUuid,
   publishCommittedBoardEvent,
@@ -197,7 +201,7 @@ async function runCoalescedCommentsBatch(
             authorUserId: item.authorUserId,
             authorType: item.actor.agentId ? ("agent" as const) : ("user" as const),
             actorProfile: item.actor.actorProfile,
-            body: item.bodyText,
+            body: autolinkPrRefsForAgent(item.bodyText, item.actor.agentId, item.authorUserId),
             kvLabels: item.mergedKvLabels,
             schemaBlocks: item.validatedBlocks,
             noSync: item.internal,
@@ -275,7 +279,7 @@ async function runCoalescedCommentsBatch(
             actor: item.actor,
             payload: {
               commentId,
-              body: item.bodyText.slice(0, 4000),
+              body: sliceUtf16WholeCharacters(insertedById.get(commentId)!.body, 4000),
               blocks: item.validatedBlocks,
               labels: item.mergedKvLabels,
               kvLabels:

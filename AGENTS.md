@@ -309,3 +309,80 @@ delete the rule instead of carrying a parallel fork divergence.
    together. Prose-only rules did not stop upstream syncs from dropping fork
    fixes. The guard must run without installing dependencies. This rule is
    specific to the fork and is not a candidate for upstreaming.
+
+14. **Agent-authored person-addressed interaction cards must open with the BLUF.**
+   `server/src/services/card-bluf.ts` owns the pure `hasCardBluf` /
+   `hasRequiredCardBluf` gate and the `card_bluf_required` message. The
+   `POST /issues/:id/interactions` call site in `server/src/routes/issues.ts`
+   rejects agent-created `request_confirmation`, `request_checkbox_confirmation`,
+   `ask_user_questions`, and `request_item_verdicts` cards whose effective
+   `addresseeUserId` is non-empty unless `detailsMarkdown` (or
+   `questionSet.description` for questions) opens with LOE, Task, Need from you,
+   and Why. Agent-controlled service ingresses opt into the same gate through
+   `enforceCardBluf` in `server/src/services/issue-thread-interactions.ts`:
+   the same POST route's service call,
+   `server/src/services/plugin-host-services.ts` when `authorAgentId` is set,
+   `server/src/services/native-runtime/paperclip-runner-tool-authority.ts`
+   (`request_human_input`). Native provider-elicitation projection and its
+   durable fallback stay outside the gate because Codex question sets cannot
+   carry a form description, so enforcement there rejects every such question.
+   The gate includes the service's server-owned chat-recipient default. Agents
+   must open human inbox cards with the BLUF, and clients kept skipping it, so
+   the fork enforces it server-side. Board users, agent-addressed or
+   unaddressed cards, non-card kinds, and server-owned card builders (tool/secret/OAuth/plan/
+   onboarding/status-decision cards) stay outside the gate. Taking upstream's
+   versions of these files removes the 422 `card_bluf_required` rejection and
+   lets agents post non-BLUF cards into a person's Inbox again. Regression
+   coverage: `server/src/services/card-bluf.test.ts`,
+   `server/src/__tests__/issue-thread-interaction-routes.test.ts`,
+   `server/src/__tests__/issue-thread-interactions-service.test.ts`,
+   `server/src/__tests__/agent-interaction-mutations.test.ts`,
+   `server/src/services/native-runtime/paperclip-runner-tool-authority.test.ts`,
+   and `server/src/services/native-runtime/paperclip-control-plane-port.test.ts`.
+   Not an upstreaming candidate in this exact form because the remediation names
+   the fork's card.py BLUF contract.
+
+15. **Agent-authored bare frontbacklabs PR references are stored as markdown links.**
+   `autolinkPrRefs` and `autolinkPrRefsForAgent` in
+   `server/src/services/pr-ref-autolink.ts` are the fork-owned markdown-aware,
+   idempotent rewrite for bare `<repo>#<n>` references. The shared comment
+   writer `insertIssueComment` in `server/src/services/issue-comment-writes.ts`
+   must apply it whenever `authorAgentId` is set and `authorUserId` is empty;
+   direct headless comment writers that bypass that writer in
+   `server/src/routes/headless-channels-schemas.ts`,
+   `server/src/services/headless-comment-group-commit.ts`,
+   `server/src/services/headless-events-schedules-interactions.ts`,
+   `server/src/services/headless-task-dependencies.ts`,
+   `server/src/services/headless-task-queue.ts`, and
+   `server/src/services/headless-task-workflows.ts` must apply the same helper.
+   `sendAgentChatMessage` in `server/src/services/agent-chat-messages.ts`
+   supplies its 20,000-character validator cap so the expanded form falls back
+   to the original text instead of crossing that limit. `issueService.create`
+   and `issueService.update` in `server/src/services/issues.ts` apply it to
+   agent-attributed descriptions. The same rule applies in the direct headless
+   issue writers `server/src/services/headless-post-group-commit.ts`,
+   `server/src/services/headless-labels-batch.ts`,
+   `server/src/services/headless-events-schedules-interactions.ts`, and the
+   headless issue-update route. `issueThreadInteractionService.create` in
+   `server/src/services/issue-thread-interactions.ts` applies it only to card
+   markdown (`payload.detailsMarkdown` and `payload.questionSet.description`),
+   never prompts, option labels, accept/reject labels, titles, or help text.
+   `autolinkPrRefs` must return the original text if markdown parsing or
+   rewriting throws; persistence must not fail because of this rewrite.
+   `isEquivalentCreateRequest` in the same interaction service applies the same
+   targeted markdown normalization virtually for idempotency comparison, so
+   cards stored before this rewrite still replay. `sliceUtf16WholeCharacters`
+   in the autolink module must be used for stored body and description board
+   event preview truncation so link expansion cannot split a surrogate pair.
+   The fork diverges because frontbacklabs requires every agent-written PR
+   mention to be a markdown link at rest for Slack mirroring and linting;
+   upstream has no frontbacklabs-specific reference rewrite. Taking upstream's
+   versions of these files would store bare references again, miss the direct
+   headless write paths, or rewrite raw card fields that must remain verbatim.
+   Regression coverage: `server/src/__tests__/pr-ref-autolink.test.ts`, the PR
+   reference rewrite test in
+   `server/src/__tests__/canonical-issue-structured-parity.test.ts`, the
+   autolinking tests in
+   `server/src/__tests__/issue-thread-interactions-service.test.ts`.
+   This divergence is frontbacklabs-specific and is not a candidate for
+   upstreaming.
