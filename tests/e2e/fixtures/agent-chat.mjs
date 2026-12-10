@@ -179,18 +179,26 @@ if (command.action === "hold") {
     continuationPolicy: "wake_assignee",
     payload: {
       version: 1,
-      questions: [
-        {
-          id: "audience",
-          prompt: "Who is the welcome note for?",
-          selectionMode: "single",
-          required: true,
-          options: [
-            { id: "garden", label: "Garden club" },
-            { id: "book", label: "Book club" },
-          ],
-        },
-      ],
+      questionSet: {
+        schema: "paperclip.question_set.v1",
+        description:
+          "**LOE:** A few seconds\n" +
+          "**Task:** Draft a welcome note.\n" +
+          "**Need from you:** Choose the audience.\n" +
+          "**Why:** The audience determines how to address the note.",
+        questions: [
+          {
+            id: "audience",
+            prompt: "Who is the welcome note for?",
+            answerMode: "single_select",
+            required: true,
+            options: [
+              { id: "garden", label: "Garden club" },
+              { id: "book", label: "Book club" },
+            ],
+          },
+        ],
+      },
     },
   });
   await comment("Please choose an audience.");
