@@ -193,18 +193,27 @@ describe("execute", () => {
       expect(input).toContain("Task: PAP-1.");
     }
 
-    it.each([
-      ["issue", issueSessionKey],
-      ["agent", agentSessionKey],
-    ] as const)("resumes a found Hermes conversation for the %s session key without saved runtime state", async (strategy, key) => {
-      const { body, calls, createCall, probeCalls } = await runWake({ strategy });
+    it("resumes a found Hermes conversation for the issue session key without saved runtime state", async () => {
+      const { body, calls, createCall, probeCalls } = await runWake();
       expectResumePrompt(body.input);
-      expect(body.session_id).toBe(key);
+      expect(body.session_id).toBe(issueSessionKey);
       expect(probeCalls).toEqual([[
-        `http://127.0.0.1:9119/api/sessions/${encodeURIComponent(key)}`,
+        `http://127.0.0.1:9119/api/sessions/${encodeURIComponent(issueSessionKey)}`,
         expect.objectContaining({ method: "GET", headers: createCall?.[1]?.headers }),
       ]]);
       expect(calls[0]).toEqual(probeCalls[0]);
+    });
+
+    it("keeps the first issue brief in an agent-scoped conversation without saved runtime state", async () => {
+      const { body, probeCalls, result } = await runWake({ strategy: "agent" });
+      expect(probeCalls).toHaveLength(0);
+      expect(body.session_id).toBe(agentSessionKey);
+      expectFullPrompt(body.input);
+      expect(body.input).toBe((await runWake({ strategy: "run" })).body.input);
+      expect(result.resultJson).toMatchObject({
+        hermes_conversation_probe: "skipped",
+        hermes_conversation_resumed: false,
+      });
     });
 
     it("preserves the full prompt when the Hermes conversation returns 404", async () => {
@@ -237,6 +246,21 @@ describe("execute", () => {
       const { body, probeCalls, result } = await runWake({ runtimeSessionId: "prior-session" });
       expect(probeCalls).toHaveLength(0);
       expectResumePrompt(body.input);
+      expect(result.resultJson).toMatchObject({
+        hermes_conversation_probe: "skipped",
+        hermes_conversation_resumed: true,
+      });
+    });
+
+    it("resumes an agent-scoped conversation with saved runtime state and keeps its session handoff", async () => {
+      const { body, probeCalls, result } = await runWake({ strategy: "agent", runtimeSessionId: "prior-session" });
+      expect(probeCalls).toHaveLength(0);
+      expect(body.session_id).toBe(agentSessionKey);
+      expect(body.input).toContain("## Paperclip Resume Delta");
+      expect(body.input).toContain("Task: PAP-1.");
+      expect(body.input).not.toContain(fullBrief);
+      expect(body.input).not.toContain(freshHandoff);
+      expect(body.input).toContain(compactionHandoff);
       expect(result.resultJson).toMatchObject({
         hermes_conversation_probe: "skipped",
         hermes_conversation_resumed: true,

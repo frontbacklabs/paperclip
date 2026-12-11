@@ -43,6 +43,7 @@ type ConversationProbeResult = "found" | "not_found" | "error";
 type ConversationPrompt = {
   probe: ConversationProbeResult | "skipped";
   resumed: boolean;
+  omitSessionHandoff: boolean;
 };
 
 type SseFrame = {
@@ -362,7 +363,7 @@ function buildInput(ctx: AdapterExecutionContext, paperclipApiUrl: string | null
     : stringifyPaperclipWakePayload(ctx.context.paperclipWake, {
         omitIssueDescription: Boolean(taskMarkdown),
       });
-  const sessionHandoff = resumedSession ? null : nonEmpty(ctx.context.paperclipSessionHandoffMarkdown);
+  const sessionHandoff = conversation.omitSessionHandoff ? null : nonEmpty(ctx.context.paperclipSessionHandoffMarkdown);
   const issueWorkMode = readPaperclipIssueWorkModeFromContext(ctx.context);
   const lines = [
     `You are ${ctx.agent.name}, an AI agent employee in a Paperclip-managed company.`,
@@ -1261,7 +1262,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   ]);
   const stableStrategy = strategy === "issue" || strategy === "agent";
   const hasRuntimeSession = Boolean(nonEmpty(ctx.runtime?.sessionId));
-  const probe = stableStrategy && sessionKey && !hasRuntimeSession
+  const probe = strategy === "issue" && sessionKey && !hasRuntimeSession
     ? await probeHermesConversation({
       baseUrl,
       headers: runHeaders,
@@ -1270,7 +1271,8 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       timeoutMs: CONVERSATION_PROBE_TIMEOUT_MS,
     })
     : "skipped";
-  const conversation: ConversationPrompt = { probe, resumed: stableStrategy && (hasRuntimeSession || probe === "found") };
+  const resumed = stableStrategy && (hasRuntimeSession || probe === "found");
+  const conversation: ConversationPrompt = { probe, resumed, omitSessionHandoff: strategy === "issue" && resumed };
   const body = buildRunBody(ctx, sessionKey, conversation);
   const createRunUrl = apiUrl(baseUrl, "/v1/runs");
 
