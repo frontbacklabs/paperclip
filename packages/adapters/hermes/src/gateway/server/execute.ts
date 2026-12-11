@@ -39,6 +39,11 @@ import {
 } from "./session-usage.js";
 
 type SessionKeyStrategy = "issue" | "agent" | "run" | "none";
+type ConversationProbeResult = "found" | "not_found" | "error";
+type ConversationPrompt = {
+  probe: ConversationProbeResult | "skipped";
+  resumed: boolean;
+};
 
 type SseFrame = {
   event: string | null;
@@ -173,6 +178,7 @@ const FAILURE_STATUSES = new Set(["failed", "error"]);
 const CANCELLED_STATUSES = new Set(["cancelled", "canceled", "stopped", "interrupted"]);
 const DEFAULT_HERMES_DASHBOARD_PORT = "9119";
 const HERMES_DASHBOARD_API_PATHS = new Set(["", "/", "/chat"]);
+const CONVERSATION_PROBE_TIMEOUT_MS = 3_000;
 const SESSION_USAGE_FETCH_TIMEOUT_MS = 2_000;
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -349,15 +355,8 @@ function buildHeaders(input: {
   };
 }
 
-function buildInput(ctx: AdapterExecutionContext, paperclipApiUrl: string | null): string {
-  // Stable session keys (issue/agent strategy) resume the same remote Hermes
-  // conversation across runs; a stored session id from a prior run means that
-  // conversation already received the task brief, so pick the compact
-  // task-context variant under the shared resume rules.
-  const sessionKeyStrategy = normalizeSessionKeyStrategy(ctx.config.sessionKeyStrategy);
-  const resumedSession =
-    (sessionKeyStrategy === "issue" || sessionKeyStrategy === "agent") &&
-    Boolean(nonEmpty(ctx.runtime?.sessionId));
+function buildInput(ctx: AdapterExecutionContext, paperclipApiUrl: string | null, conversation: ConversationPrompt): string {
+  const resumedSession = conversation.resumed;
   const { taskContextNote: taskMarkdown, wakePrompt } = selectPaperclipPromptSections(ctx.context, {
     resumedSession,
     // Hermes gateway owns the execution contract below; retain the old
@@ -369,7 +368,7 @@ function buildInput(ctx: AdapterExecutionContext, paperclipApiUrl: string | null
     : stringifyPaperclipWakePayload(ctx.context.paperclipWake, {
         omitIssueDescription: Boolean(taskMarkdown),
       });
-  const sessionHandoff = nonEmpty(ctx.context.paperclipSessionHandoffMarkdown);
+  const sessionHandoff = resumedSession ? null : nonEmpty(ctx.context.paperclipSessionHandoffMarkdown);
   const issueWorkMode = readPaperclipIssueWorkModeFromContext(ctx.context);
   const lines = [
     `You are ${ctx.agent.name}, an AI agent employee in a Paperclip-managed company.`,
@@ -407,13 +406,13 @@ function buildInput(ctx: AdapterExecutionContext, paperclipApiUrl: string | null
   return lines.filter((line) => line !== null && line !== undefined).join("\n").trim();
 }
 
-function buildRunBody(ctx: AdapterExecutionContext, sessionKey: string | null): Record<string, unknown> {
+function buildRunBody(ctx: AdapterExecutionContext, sessionKey: string | null, conversation: ConversationPrompt): Record<string, unknown> {
   const paperclipApiUrl = nonEmpty(ctx.config.paperclipApiUrl);
   const payloadTemplate = parseObject(ctx.config.payloadTemplate);
   const configuredInput = nonEmpty(payloadTemplate.input);
   const input = configuredInput && ctx.context.conversationMode === true
-    ? `${configuredInput}\n\n${buildInput(ctx, paperclipApiUrl)}`
-    : configuredInput ?? buildInput(ctx, paperclipApiUrl);
+    ? `${configuredInput}\n\n${buildInput(ctx, paperclipApiUrl, conversation)}`
+    : configuredInput ?? buildInput(ctx, paperclipApiUrl, conversation);
   const instructions =
     nonEmpty(ctx.config.instructions) ??
     nonEmpty(payloadTemplate.instructions) ??
@@ -860,6 +859,7 @@ export function mapFinalResultForTest(input: {
   strategy: SessionKeyStrategy;
   redactText?: TextRedactor;
   sessionUsage?: SessionUsageEnrichment | null;
+  conversation?: ConversationPrompt;
 }): AdapterExecutionResult {
   const redactText = input.redactText ?? sanitizeSensitiveText;
   const payload = input.terminal.payload ?? {};
@@ -917,6 +917,10 @@ export function mapFinalResultForTest(input: {
       status: resultStatus,
       ...(terminalClassification.gatewayShutdown ? { gateway_status: input.terminal.status } : {}),
       session_id: sessionDisplayId,
+      ...(input.conversation ? {
+        hermes_conversation_probe: input.conversation.probe,
+        hermes_conversation_resumed: input.conversation.resumed,
+      } : {}),
       last_event: input.terminal.eventName ?? null,
       output: output ?? "",
       usage: usage ?? null,
@@ -1030,6 +1034,31 @@ function sessionUsageUrl(baseUrl: URL, sessionId: string): string {
   const normalizedPath = baseUrl.pathname.replace(/\/+$/, "");
   const apiPrefix = normalizedPath.endsWith("/api") ? "" : "/api";
   return `${base}${apiPrefix}/sessions/${encodeURIComponent(sessionId)}`;
+}
+
+async function probeHermesConversation(input: {
+  baseUrl: URL;
+  headers: Record<string, string>;
+  sessionKey: string;
+  redactText: TextRedactor;
+  timeoutMs: number;
+}): Promise<ConversationProbeResult> {
+  try {
+    const response = await fetch(sessionUsageUrl(input.baseUrl, input.sessionKey), {
+      method: "GET",
+      headers: input.headers,
+      signal: AbortSignal.timeout(Math.min(input.timeoutMs, CONVERSATION_PROBE_TIMEOUT_MS)),
+    });
+    if (response.status === 404) return "not_found";
+    if (response.status !== 200) return "error";
+    const session = asRecord(asRecord(await response.json())?.session);
+    if (session?.end_reason === "session_reset" || session?.end_reason === "new_session") return "not_found";
+    const count = session?.message_count;
+    if (count === 0) return "not_found";
+    return typeof count === "number" && count > 0 ? "found" : "error";
+  } catch {
+    return "error";
+  }
 }
 
 type TerminalSessionIdResolution =
@@ -1240,7 +1269,19 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     runHeaders.Authorization,
     runHeaders["X-Hermes-Session-Key"],
   ]);
-  const body = buildRunBody(ctx, sessionKey);
+  const stableStrategy = strategy === "issue" || strategy === "agent";
+  const hasRuntimeSession = Boolean(nonEmpty(ctx.runtime?.sessionId));
+  const probe = stableStrategy && sessionKey && !hasRuntimeSession
+    ? await probeHermesConversation({
+      baseUrl,
+      headers: runHeaders,
+      sessionKey,
+      redactText,
+      timeoutMs: CONVERSATION_PROBE_TIMEOUT_MS,
+    })
+    : "skipped";
+  const conversation: ConversationPrompt = { probe, resumed: stableStrategy && (hasRuntimeSession || probe === "found") };
+  const body = buildRunBody(ctx, sessionKey, conversation);
   const createRunUrl = apiUrl(baseUrl, "/v1/runs");
 
   await ctx.onMeta?.({
@@ -1255,6 +1296,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       hasSessionKey: Boolean(sessionKey),
     },
   });
+  await ctx.onLog("stdout", redactText(`[hermes-gateway] conversation probe: ${probe}; resumed prompt: ${conversation.resumed}\n`));
   await ctx.onLog("stdout", `[hermes-gateway] creating run at ${createRunUrl} (timeout=${timeoutSec}s, session=${strategy})\n`);
   await ctx.onLog("stdout", `[hermes-gateway] request headers (redacted): ${stringifyForLog(redactForLog(runHeaders, [], 0, redactText), 3_000)}\n`);
 
@@ -1459,5 +1501,6 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     strategy,
     redactText,
     sessionUsage,
+    conversation,
   });
 }
