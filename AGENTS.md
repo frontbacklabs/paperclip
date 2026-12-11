@@ -386,3 +386,25 @@ delete the rule instead of carrying a parallel fork divergence.
    `server/src/__tests__/issue-thread-interactions-service.test.ts`.
    This divergence is frontbacklabs-specific and is not a candidate for
    upstreaming.
+
+16. **Hermes gateway probes stable conversations before sending a fresh prompt.**
+    In `packages/adapters/hermes/src/gateway/server/execute.ts`,
+    `execute` calls `probeHermesConversation` for a stable issue or agent
+    session key when Paperclip has no saved runtime session ID. Hermes
+    keys its conversation by the stable session key, so a Paperclip-side
+    reset does not reset the Hermes conversation. `buildInput` selects the
+    resumed prompt and omits both session handoffs when Hermes has retained
+    the conversation. Missing or inconclusive probes keep the full prompt.
+    Taking upstream's runtime-ID-only check would send tens of MB per week
+    of duplicate wake prompts into live Hermes conversations. Regression
+    tests in `packages/adapters/hermes/src/gateway/server/execute.test.ts`:
+    "resumes a found Hermes conversation for the %s session key without saved runtime state",
+    "preserves the full prompt when the Hermes conversation returns 404",
+    "dispatches with the full prompt after a Hermes conversation probe %s",
+    "skips the Hermes conversation probe when the runtime session id is set",
+    "skips the Hermes conversation probe for the %s strategy and keeps the full prompt",
+    "classifies the Hermes conversation with end reason %s and %i messages as %s",
+    "reports Hermes conversation probe state %s in the terminal result and stdout",
+    "keeps a configured input override when the Hermes conversation is found".
+    Candidate for upstreaming; drop this rule when upstream adopts
+    equivalent conversation detection.
