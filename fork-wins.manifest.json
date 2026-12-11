@@ -477,9 +477,13 @@
   },
   {
     "rule": 13,
-    "title": "Hermes gateway probes stable conversations before sending a fresh prompt.",
+    "title": "Hermes gateway probes only issue-strategy conversations before sending a fresh prompt.",
     "files": {
       "packages/adapters/hermes/src/gateway/server/execute.ts": [
+        {
+          "text": "strategy === \"issue\" && sessionKey && !hasRuntimeSession",
+          "scope": "execute"
+        },
         {
           "text": "probeHermesConversation(",
           "scope": "execute"
@@ -494,7 +498,9 @@
     },
     "tests": {
       "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
-        "resumes a found Hermes conversation for the %s session key without saved runtime state",
+        "resumes a found Hermes conversation for the issue session key without saved runtime state",
+        "keeps the first issue brief in an agent-scoped conversation without saved runtime state",
+        "resumes an agent-scoped conversation with saved runtime state and keeps its session handoff",
         "preserves the full prompt when the Hermes conversation returns 404",
         "dispatches with the full prompt after a Hermes conversation probe %s",
         "skips the Hermes conversation probe when the runtime session id is set",
