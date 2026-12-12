@@ -111,6 +111,203 @@ describe("parseSseFramesForTest", () => {
 });
 
 describe("execute", () => {
+  describe("Hermes conversation probe", () => {
+    const issueSessionKey = "paperclip:company:company-1:agent:agent-1:issue:issue-1";
+    const agentSessionKey = "paperclip:company:company-1:agent:agent-1";
+    const freshHandoff = "## Fresh session handoff\nPrior task history.";
+    const compactionHandoff = "## Session handoff\nPrior execution state.";
+    const fullBrief = "Full task brief: update the launch card.";
+
+    function sessionResponse(messageCount: number, endReason: string | null = null) {
+      return Response.json({
+        object: "hermes.session",
+        session: { id: issueSessionKey, message_count: messageCount, end_reason: endReason },
+      });
+    }
+
+    async function runWake(options: {
+      strategy?: "issue" | "agent" | "run" | "none";
+      runtimeSessionId?: string;
+      probe?: (init?: RequestInit) => Response | Promise<Response>;
+      inputOverride?: string;
+    } = {}) {
+      const ctx = makeCtx({
+        apiBaseUrl: "http://127.0.0.1:9119/chat",
+        apiKey: "secret-key",
+        timeoutSec: 5,
+        sessionKeyStrategy: options.strategy ?? "issue",
+        ...(options.inputOverride ? { payloadTemplate: { input: options.inputOverride } } : {}),
+      });
+      ctx.runtime.sessionId = options.runtimeSessionId ?? null;
+      ctx.context.paperclipWake = {
+        reason: "issue_commented",
+        issue: { id: "issue-1", identifier: "PAP-1", title: "Do the thing" },
+      };
+      ctx.context.paperclipTaskMarkdown = fullBrief;
+      ctx.context.paperclipTaskMarkdownCompact = "Task: PAP-1.";
+      ctx.context.paperclipFreshSessionHandoffMarkdown = freshHandoff;
+      ctx.context.paperclipSessionHandoffMarkdown = compactionHandoff;
+
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("/api/sessions/")) return options.probe?.(init) ?? sessionResponse(12);
+        if (url.endsWith("/v1/runs")) return Response.json({ run_id: "run-hermes-1", status: "started" });
+        return Response.json({
+          status: "completed",
+          output: "done",
+          runtime: { provider: "anthropic", model: "claude-opus-5-5" },
+          usage: { input_tokens: 3, output_tokens: 2, cache_read_tokens: 0, cache_write_tokens: 0 },
+        });
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      const result = await execute(ctx);
+      expect(result.exitCode).toBe(0);
+      const calls = fetchMock.mock.calls;
+      const createCall = calls.find(([, init]) => init?.method === "POST");
+      expect(createCall).toBeDefined();
+      const body = JSON.parse(String(createCall?.[1]?.body)) as { input: string; session_id?: string };
+      return {
+        body,
+        calls,
+        createCall,
+        probeCalls: calls.filter(([url]) => String(url).includes("/api/sessions/")),
+        result,
+        onLog: ctx.onLog,
+      };
+    }
+
+    function expectFullPrompt(input: string) {
+      expect(input).toContain("## Paperclip Wake Payload");
+      expect(input).not.toContain("## Paperclip Resume Delta");
+      expect(input).toContain(freshHandoff);
+      expect(input).toContain(compactionHandoff);
+      expect(input).toContain(fullBrief);
+    }
+
+    function expectResumePrompt(input: string) {
+      expect(input).toContain("## Paperclip Resume Delta");
+      expect(input).not.toContain("## Paperclip Wake Payload");
+      expect(input).not.toContain("## Fresh session handoff");
+      expect(input).not.toContain(compactionHandoff);
+      expect(input).not.toContain(fullBrief);
+      expect(input).toContain("Task: PAP-1.");
+    }
+
+    it("resumes a found Hermes conversation for the issue session key without saved runtime state", async () => {
+      const { body, calls, createCall, probeCalls } = await runWake();
+      expectResumePrompt(body.input);
+      expect(body.session_id).toBe(issueSessionKey);
+      expect(probeCalls).toEqual([[
+        `http://127.0.0.1:9119/api/sessions/${encodeURIComponent(issueSessionKey)}`,
+        expect.objectContaining({ method: "GET", headers: createCall?.[1]?.headers }),
+      ]]);
+      expect(calls[0]).toEqual(probeCalls[0]);
+    });
+
+    it("keeps the first issue brief in an agent-scoped conversation without saved runtime state", async () => {
+      const { body, probeCalls, result } = await runWake({ strategy: "agent" });
+      expect(probeCalls).toHaveLength(0);
+      expect(body.session_id).toBe(agentSessionKey);
+      expectFullPrompt(body.input);
+      expect(body.input).toBe((await runWake({ strategy: "run" })).body.input);
+      expect(result.resultJson).toMatchObject({
+        hermes_conversation_probe: "skipped",
+        hermes_conversation_resumed: false,
+      });
+    });
+
+    it("preserves the full prompt when the Hermes conversation returns 404", async () => {
+      const { body, probeCalls } = await runWake({
+        probe: () => Response.json({ error: { code: "session_not_found" } }, { status: 404 }),
+      });
+      expectFullPrompt(body.input);
+      expect(body.input).toBe((await runWake({ strategy: "run" })).body.input);
+      expect(probeCalls).toHaveLength(1);
+    });
+
+    it.each([
+      ["HTTP 500", () => new Response(null, { status: 500 })],
+      ["invalid JSON", () => new Response("{")],
+      ["network failure", () => { throw new TypeError("fetch failed"); }],
+      ["timeout", (init?: RequestInit) => new Promise<Response>((_, reject) => {
+        const signal = init?.signal;
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      })],
+    ] as const)("dispatches with the full prompt after a Hermes conversation probe %s", async (_, probe) => {
+      const { body, result } = await runWake({ probe });
+      expectFullPrompt(body.input);
+      expect(result.resultJson).toMatchObject({
+        hermes_conversation_probe: "error",
+        hermes_conversation_resumed: false,
+      });
+    });
+
+    it("skips the Hermes conversation probe when the runtime session id is set", async () => {
+      const { body, probeCalls, result } = await runWake({ runtimeSessionId: "prior-session" });
+      expect(probeCalls).toHaveLength(0);
+      expectResumePrompt(body.input);
+      expect(result.resultJson).toMatchObject({
+        hermes_conversation_probe: "skipped",
+        hermes_conversation_resumed: true,
+      });
+    });
+
+    it("resumes an agent-scoped conversation with saved runtime state and keeps its session handoff", async () => {
+      const { body, probeCalls, result } = await runWake({ strategy: "agent", runtimeSessionId: "prior-session" });
+      expect(probeCalls).toHaveLength(0);
+      expect(body.session_id).toBe(agentSessionKey);
+      expect(body.input).toContain("## Paperclip Resume Delta");
+      expect(body.input).toContain("Task: PAP-1.");
+      expect(body.input).not.toContain(fullBrief);
+      expect(body.input).not.toContain(freshHandoff);
+      expect(body.input).toContain(compactionHandoff);
+      expect(result.resultJson).toMatchObject({
+        hermes_conversation_probe: "skipped",
+        hermes_conversation_resumed: true,
+      });
+    });
+
+    it.each(["run", "none"] as const)("skips the Hermes conversation probe for the %s strategy and keeps the full prompt", async (strategy) => {
+      const { body, probeCalls, result } = await runWake({ strategy });
+      expect(probeCalls).toHaveLength(0);
+      expectFullPrompt(body.input);
+      expect(result.resultJson).toMatchObject({
+        hermes_conversation_probe: "skipped",
+        hermes_conversation_resumed: false,
+      });
+    });
+
+    it.each([
+      ["session_reset", 12, "not_found"],
+      ["new_session", 12, "not_found"],
+      [null, 0, "not_found"],
+      ["compression", 12, "found"],
+    ] as const)("classifies the Hermes conversation with end reason %s and %i messages as %s", async (reason, count, state) => {
+      const { body, result } = await runWake({ probe: () => sessionResponse(count, reason) });
+      if (state === "found") expectResumePrompt(body.input);
+      else expectFullPrompt(body.input);
+      expect(result.resultJson).toMatchObject({
+        hermes_conversation_probe: state,
+        hermes_conversation_resumed: state === "found",
+      });
+    });
+
+    it.each(["found", "skipped"] as const)("reports Hermes conversation probe state %s in the terminal result and stdout", async (state) => {
+      const { result, onLog } = await runWake({ runtimeSessionId: state === "skipped" ? "prior-session" : " " });
+      expect(result.resultJson).toMatchObject({
+        hermes_conversation_probe: state,
+        hermes_conversation_resumed: true,
+      });
+      expect(onLog).toHaveBeenCalledWith("stdout", `[hermes-gateway] conversation probe: ${state}; resumed prompt: true\n`);
+    });
+
+    it("keeps a configured input override when the Hermes conversation is found", async () => {
+      const { body, probeCalls } = await runWake({ inputOverride: "Configured input." });
+      expect(body.input).toBe("Configured input.");
+      expect(probeCalls).toHaveLength(1);
+    });
+  });
+
   it("keeps consecutive streamed events parseable in the persisted stdout", async () => {
     const ctx = makeCtx({ apiBaseUrl: "http://127.0.0.1:8642", apiKey: "secret-key", timeoutSec: 5 });
     const deltas = ["Hello", " there\n", "world",
@@ -684,7 +881,7 @@ describe("execute", () => {
       throw Object.assign(new Error("fetch failed"), { cause });
     });
     vi.stubGlobal("fetch", fetchMock);
-    const ctx = makeCtx({ apiBaseUrl, apiKey: "gateway-private-key" });
+    const ctx = makeCtx({ apiBaseUrl, apiKey: "gateway-private-key", sessionKeyStrategy: "none" });
     ctx.onDispatch = vi.fn();
     const result = await execute(ctx);
 
@@ -1091,7 +1288,9 @@ describe("execute", () => {
       cacheWriteTokens: 80,
     });
     expect(runStatusGets).toBe(0);
-    expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/api/sessions/"))).toBe(false);
+    expect(fetchMock.mock.calls.filter(([input]) => String(input).includes("/api/sessions/"))).toEqual([
+      ["http://127.0.0.1:8642/api/sessions/paperclip%3Acompany%3Acompany-1%3Aagent%3Aagent-1%3Aissue%3Aissue-1", expect.objectContaining({ method: "GET" })],
+    ]);
   });
 
   it("keeps terminal runtime identity authoritative when session stats are fetched for missing cache tokens", async () => {
@@ -1318,7 +1517,7 @@ describe("execute", () => {
         if (url.endsWith("/v1/runs/run-hermes-1")) {
           return failResolution();
         }
-        if (url.includes("/api/sessions/")) {
+        if (url.endsWith("/api/sessions/hermes-session-1")) {
           sessionStatsGets += 1;
           return new Response(JSON.stringify(cumulativeSessionStats()), { status: 200 });
         }
@@ -1388,7 +1587,7 @@ describe("execute", () => {
           headers: { "content-type": "text/event-stream" },
         });
       }
-      if (url.includes("/api/sessions/")) {
+      if (url.endsWith("/api/sessions/hermes-session-1")) {
         return new Response(JSON.stringify(sessionResponses.shift()), { status: 200 });
       }
       return new Response(JSON.stringify({ status: "completed" }), { status: 200 });
@@ -1657,7 +1856,7 @@ describe("execute", () => {
 });
 
 describe("gateway connection failure reporting", () => {
-  const config = { apiBaseUrl: "https://gateway.example.test", apiKey: "gateway-private-key" };
+  const config = { apiBaseUrl: "https://gateway.example.test", apiKey: "gateway-private-key", sessionKeyStrategy: "none" };
   const marker = (operation: string, reason: string) => ({
     schemaVersion: 1, provider: "hermes_gateway", operation, reason,
   });

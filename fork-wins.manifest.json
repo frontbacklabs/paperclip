@@ -474,5 +474,41 @@
         "backs off consecutive hermes_gateway provider_quota retries per issue (15m, 30m, 1h, 2h cap), respects sooner reset, and resets after success"
       ]
     }
+  },
+  {
+    "rule": 13,
+    "title": "Hermes gateway probes only issue-strategy conversations before sending a fresh prompt.",
+    "files": {
+      "packages/adapters/hermes/src/gateway/server/execute.ts": [
+        {
+          "text": "strategy === \"issue\" && sessionKey && !hasRuntimeSession",
+          "scope": "execute"
+        },
+        {
+          "text": "probeHermesConversation(",
+          "scope": "execute"
+        },
+        {
+          "text": "conversation.resumed",
+          "scope": "buildInput"
+        },
+        "hermes_conversation_probe",
+        "hermes_conversation_resumed"
+      ]
+    },
+    "tests": {
+      "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
+        "resumes a found Hermes conversation for the issue session key without saved runtime state",
+        "keeps the first issue brief in an agent-scoped conversation without saved runtime state",
+        "resumes an agent-scoped conversation with saved runtime state and keeps its session handoff",
+        "preserves the full prompt when the Hermes conversation returns 404",
+        "dispatches with the full prompt after a Hermes conversation probe %s",
+        "skips the Hermes conversation probe when the runtime session id is set",
+        "skips the Hermes conversation probe for the %s strategy and keeps the full prompt",
+        "classifies the Hermes conversation with end reason %s and %i messages as %s",
+        "reports Hermes conversation probe state %s in the terminal result and stdout",
+        "keeps a configured input override when the Hermes conversation is found"
+      ]
+    }
   }
 ]
