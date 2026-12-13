@@ -474,5 +474,14 @@
         "backs off consecutive hermes_gateway provider_quota retries per issue (15m, 30m, 1h, 2h cap), respects sooner reset, and resets after success"
       ]
     }
+  },
+  {
+    "rule": 14,
+    "title": "The fork has no Dependabot version-update config.",
+    "files": {},
+    "tests": {},
+    "absentFiles": [
+      ".github/dependabot.yml"
+    ]
   }
 ]
