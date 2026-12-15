@@ -967,7 +967,7 @@ export function assignedWorkSweep(db: Db, deps: AssignedWorkDeps) {
           const rawNotBefore = resultObj.providerQuotaRetryNotBefore ?? resultObj.retryNotBefore ?? resultObj.transientRetryNotBefore;
           const parsedPersisted = typeof rawNotBefore === "string" || typeof rawNotBefore === "number" ? new Date(rawNotBefore) : null;
           const validPersisted = parsedPersisted && !Number.isNaN(parsedPersisted.getTime()) ? parsedPersisted : null;
-          const statedReset = parseProviderQuotaClockReset(latestRun.error ?? "", at) ?? validPersisted;
+          const statedReset = validPersisted ?? parseProviderQuotaClockReset(latestRun.error ?? "", at);
           const retryAt = computeProviderQuotaRetryAt({
             now: latestRun.finishedAt ?? at,
             consecutiveFailures,

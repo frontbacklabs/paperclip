@@ -151,6 +151,19 @@ describe("Hermes provider_quota recovery classification and backoff", () => {
     expect(classifyContinuationFailure(run as Parameters<typeof classifyContinuationFailure>[0]).kind).toBe("transient_infra");
   });
 
+  it("honors an elapsed persisted reset when recovery rereads a clock-only error", () => {
+    const now = new Date("2026-12-12T04:01:00Z");
+    const run = {
+      errorCode: "hermes_gateway_run_failed",
+      error: "Session limit reached · resets 4am (UTC)",
+      resultJson: { errorFamily: "provider_quota", retryNotBefore: "2026-12-12T04:00:00Z" },
+    };
+    expect(classifyAdapterFailureForRecovery(run, now)).toMatchObject({
+      kind: "provider_quota",
+      retryAt: now,
+    });
+  });
+
   it("uses stated reset when sooner than backoff and never parks past the stated reset", () => {
     const now = new Date("2026-12-12T03:50:00.000Z");
     const run = {
