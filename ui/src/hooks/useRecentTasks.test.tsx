@@ -181,8 +181,16 @@ describe("recent task synchronization", () => {
     vi.useFakeTimers();
     try {
       await act(async () => {
+        // A live event can arrive during a slow full read.
+        summaries.mockImplementationOnce(async (_company, ids: string[]) => {
+          await new Promise(resolve => setTimeout(resolve, 1000));
+          return ids.map(id => ({ ...task(1, id), id }));
+        });
+        const loading = cache.refetchQueries({ queryKey: queryKeys.issues.summaries("company-1") });
+        summaries.mockClear();
         update("task-1");
-        await vi.advanceTimersByTimeAsync(1);
+        await vi.advanceTimersByTimeAsync(1001);
+        await loading;
         update("task-1");
         update("task-2");
         await vi.advanceTimersByTimeAsync(AMBIENT_INVALIDATION_SPACING_MS - 2);
