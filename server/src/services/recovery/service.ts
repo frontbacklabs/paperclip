@@ -775,8 +775,8 @@ export function classifyAdapterFailureForRecovery(
     parsedPersistedRetryAt && !Number.isNaN(parsedPersistedRetryAt.getTime())
       ? parsedPersistedRetryAt
       : null;
-  const parsedClockReset = parseProviderQuotaClockReset(error, now);
-  const statedReset = parsedClockReset ?? validPersistedRetryAt;
+  // A clock-only message would roll forward a day after the recorded reset.
+  const statedReset = validPersistedRetryAt ?? parseProviderQuotaClockReset(error, now);
   const consecutiveFailures = options?.consecutiveFailures ?? 1;
 
   return {
@@ -2960,8 +2960,7 @@ export function recoveryService(
       if (!Number.isNaN(parsed.getTime())) parsedPersisted = parsed;
     }
     const statedReset =
-      parseProviderQuotaClockReset(currentRunFailureText(latestRun) ?? "", now) ??
-      parsedPersisted;
+      parsedPersisted ?? parseProviderQuotaClockReset(currentRunFailureText(latestRun) ?? "", now);
     return computeProviderQuotaRetryAt({
       now,
       consecutiveFailures,
