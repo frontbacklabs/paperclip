@@ -5,6 +5,7 @@ import { ApiError } from "@/api/client";
 import { issuesApi } from "@/api/issues";
 import { queryKeys } from "@/lib/queryKeys";
 import {
+  RECENT_TASKS_DISPLAY_LIMIT,
   RECENT_TASKS_UPDATED_EVENT,
   getRecentTasksStorageKey,
   mergeRecentTaskSnapshot,
@@ -75,7 +76,10 @@ export function useRecentTasks({
     };
   }, [companyId, storageKey]);
 
-  const recentIds = useMemo(() => entries.map((entry) => entry.id).sort(), [entries]);
+  const recentIds = useMemo(
+    () => entries.slice(0, RECENT_TASKS_DISPLAY_LIMIT).map((entry) => entry.id).sort(),
+    [entries],
+  );
   const queryIds = useMemo(() => pinnedTaskIds.length ? [...new Set([...recentIds, ...pinnedTaskIds])].sort() : recentIds, [recentIds, pinnedTaskIds]);
   const scope = JSON.stringify([storageKey, recentIds, queryIds]);
   const summaryKey = queryKeys.issues.summaryBatch(companyId ?? "__none__", userId, queryIds);
@@ -157,6 +161,16 @@ export function useRecentTasks({
     if (omittedIds.size && updateCount <= batchVisit.initialUpdateCount) {
       void summaryQuery.refetch({ cancelRefetch: false });
       return;
+    }
+    // Pruning changes the query key. Reuse the verified subset so an omission
+    // in a live patch does not cause a second, full fetch.
+    if (omittedIds.size) {
+      const remaining = queryIds.filter(id => !omittedIds.has(id) || pinnedTaskIds.includes(id));
+      if (remaining.length && remaining.length < queryIds.length) {
+        const nextKey = queryKeys.issues.summaryBatch(companyId, userId, remaining);
+        const remainingIds = new Set(remaining);
+        queryClient.setQueryData(nextKey, summaries.filter(row => remainingIds.has(row.id)));
+      }
     }
     // Never prune IDs added after this particular batch was requested.
     pruneRecentTasks(storageKey, companyId, omittedIds);

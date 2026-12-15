@@ -1,5 +1,6 @@
 import type { Issue, IssueStatus, IssueSummary } from "@paperclipai/shared";
 
+export const RECENT_TASKS_DISPLAY_LIMIT = 50;
 export const RECENT_TASKS_UPDATED_EVENT = "paperclip:recent-tasks-updated";
 const STORAGE_PREFIX = "paperclip.recentTasks.v3:";
 const LEGACY_STORAGE_PREFIXES = ["paperclip.recentTasks.v2:", "paperclip.recentTasks:"];
@@ -53,12 +54,23 @@ export function readRecentTasks(storageKey: string, companyId: string): RecentTa
     const keys = storageKey.startsWith(STORAGE_PREFIX)
       ? [storageKey, ...LEGACY_STORAGE_PREFIXES.map(prefix => prefix + storageKey.slice(STORAGE_PREFIX.length))]
       : [storageKey];
-    const raw = keys.map(key => window.localStorage.getItem(key)).find(value => value !== null);
+    const source = keys.find(key => window.localStorage.getItem(key) !== null);
+    if (!source) return [];
+    const raw = window.localStorage.getItem(source);
     const parsed = JSON.parse(raw ?? "[]") as unknown;
     if (!Array.isArray(parsed)) return [];
-    return normalizeRecentTasks(
+    const entries = normalizeRecentTasks(
       parsed.filter((entry): entry is RecentTaskEntry => isRecentTaskEntry(entry, companyId)),
     );
+    if (parsed.length > RECENT_TASKS_DISPLAY_LIMIT) {
+      // A read can run during render. Compact the source without publishing an event.
+      try {
+        window.localStorage.setItem(source, JSON.stringify(entries));
+      } catch {
+        // Read-only storage can still supply the bounded list.
+      }
+    }
+    return entries;
   } catch {
     return [];
   }
@@ -83,7 +95,8 @@ function normalizeRecentTasks(entries: RecentTaskEntry[]) {
       if (seen.has(entry.id)) return false;
       seen.add(entry.id);
       return true;
-    });
+    })
+    .slice(0, RECENT_TASKS_DISPLAY_LIMIT);
 }
 
 function publishRecentTasks(storageKey: string, entries: RecentTaskEntry[]) {
