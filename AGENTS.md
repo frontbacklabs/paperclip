@@ -442,6 +442,7 @@ delete the rule instead of carrying a parallel fork divergence.
    `ui/src/hooks/useRecentTasks.test.tsx`
    "requests only 50 Recents plus pins from 500 stored tasks",
    "refreshes only the affected summaries on one live issue update",
-   "defers hidden summary updates until visibility returns".
+   "defers hidden summary updates until visibility returns",
+   "spaces repeated live reads and combines pending task IDs".
    `ui/src/context/LiveUpdatesProvider.fanout.test.ts`
    "refreshes ambient lists after one normal batch when the company is quiet".
