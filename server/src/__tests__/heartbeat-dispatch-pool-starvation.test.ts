@@ -132,7 +132,7 @@ suite("queued dispatch pool starvation", () => {
     })));
     const completed = await Promise.race([
       dispatch.then(() => true),
-      new Promise<false>((resolve) => setTimeout(() => resolve(false), 20_000)),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), 20_000)), // test-budget:allow-sleep: Bound a real PostgreSQL pool deadlock. Successful dispatch wins this race immediately.
     ]);
     held.release();
     if (!completed) throw new Error("dispatch burst exceeded 20s");

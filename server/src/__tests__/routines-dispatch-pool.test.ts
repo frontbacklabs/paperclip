@@ -405,7 +405,7 @@ describeEmbeddedPostgres("routine dispatch on a bounded connection pool", () => 
       const f = await seedFixture({
         maxConnections: 1,
         wakeup: async ({ db, agentId, issueId }) => {
-          await new Promise((resolve) => setTimeout(resolve, 2_500));
+          await new Promise((resolve) => setTimeout(resolve, 2_500)); // test-budget:allow-sleep: PostgreSQL must observe its real one-second idle transaction timeout during the wakeup.
           return linkQueuedRun({ db, companyId: f.companyId, agentId, issueId });
         },
       });
