@@ -156,7 +156,8 @@ describe("open-task request fan-out", () => {
     // Printed for the before/after comparison in the pull request.
     console.info("open-task fan-out (connected, busy company)", JSON.stringify(counts));
     // Ambient lists: the first mount plus at most one refresh per spacing window.
-    for (const name of ["summaries", "agents", "parentList", "createdFromList", "descendantList"]) {
+    expect(counts.summaries).toBe(1); // No event matches a sidebar ID.
+    for (const name of ["agents", "parentList", "createdFromList", "descendantList"]) {
       expect(counts[name], name).toBeLessThanOrEqual(1 + Math.ceil(WINDOW_MS / 5_000));
       expect(counts[name], name).toBeGreaterThan(1);
     }
@@ -180,8 +181,12 @@ describe("open-task request fan-out", () => {
     __liveUpdatesTestUtils.invalidateActivityQueries(live.client, COMPANY,
       { entityType: "issue", entityId: "other-1", action: "issue.updated", actorType: "agent", actorId: "agent-2" }, ACTOR);
     await vi.advanceTimersByTimeAsync(400);
-    expect(task.counters.summaries).toHaveBeenCalledTimes(2);
     expect(task.counters.descendantList).toHaveBeenCalledTimes(2);
+    expect(task.counters.summaries).toHaveBeenCalledTimes(1);
+    __liveUpdatesTestUtils.invalidateActivityQueries(live.client, COMPANY,
+      { entityType: "issue", entityId: "a", action: "issue.updated", actorType: "agent", actorId: "agent-2" }, ACTOR);
+    await vi.advanceTimersByTimeAsync(10_500);
+    expect(task.counters.summaries).toHaveBeenCalledTimes(2);
     task.unmount();
     live.dispose();
     client.clear();

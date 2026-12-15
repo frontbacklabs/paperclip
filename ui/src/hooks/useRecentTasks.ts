@@ -7,6 +7,7 @@ import { recentTasksApi } from "@/api/recentTasks";
 import { queryKeys } from "@/lib/queryKeys";
 import {
   RECENT_TASKS_RESYNC_EVENT,
+  RECENT_TASKS_DISPLAY_LIMIT,
   RECENT_TASKS_UPDATED_EVENT,
   applyServerRecentTasks,
   beginRecentTasksFetch,
@@ -85,6 +86,8 @@ export function useRecentTasks({
     staleTime: 30_000,
   });
   const serverList = listQuery.data;
+  // Wait for the first mirror update to avoid fetching pins twice on cold start.
+  const [loadedScope, setLoadedScope] = useState<string | null>(null);
   useEffect(() => {
     if (!storageKey || !companyId) return;
     const onResync = (event: Event) => {
@@ -97,10 +100,14 @@ export function useRecentTasks({
   useEffect(() => {
     if (storageKey && companyId && serverList) {
       applyServerRecentTasks(storageKey, companyId, serverList.entries, serverList.fetchToken);
+      setLoadedScope(storageKey);
     }
   }, [companyId, serverList, storageKey]);
 
-  const recentIds = useMemo(() => entries.map((entry) => entry.id).sort(), [entries]);
+  const recentIds = useMemo(
+    () => entries.slice(0, RECENT_TASKS_DISPLAY_LIMIT).map((entry) => entry.id).sort(),
+    [entries],
+  );
   const queryIds = useMemo(() => pinnedTaskIds.length ? [...new Set([...recentIds, ...pinnedTaskIds])].sort() : recentIds, [recentIds, pinnedTaskIds]);
   const summaryKey = queryKeys.issues.summaryBatch(companyId ?? "__none__", userId, queryIds);
   const summaryQuery = useQuery({
@@ -123,7 +130,7 @@ export function useRecentTasks({
       await Promise.all(Array.from({ length: Math.min(RECENT_TASK_SUMMARY_CONCURRENCY, chunks.length) }, worker));
       return results.flat();
     },
-    enabled: Boolean(companyId && queryIds.length),
+    enabled: Boolean(companyId && queryIds.length && (entries.length || loadedScope === storageKey || listQuery.isError)),
     staleTime: 30_000,
     // Membership changes can keep already verified personal rows visible while
     // the new candidates load. Never carry facts across account/company scopes.
