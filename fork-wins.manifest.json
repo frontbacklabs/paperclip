@@ -87,35 +87,6 @@
   },
   {
     "rule": 3,
-    "title": "Claude Haiku 5.5 in the claude-local model catalog.",
-    "files": {
-      "packages/adapters/claude-local/src/index.ts": [
-        "{ id: \"claude-haiku-5-5\", label: \"Claude Haiku 5.5\" }"
-      ],
-      "packages/adapters/claude-local/src/server/cli-capabilities.ts": [
-        "if (modelId === \"claude-haiku-5-5\") return \"2.1.293\";"
-      ]
-    },
-    "tests": {
-      "packages/adapters/claude-local/src/index.test.ts": [
-        "requires CLI 2.1.293 and offers no efforts for %s"
-      ],
-      "packages/adapters/claude-local/src/server/model-order.test.ts": [
-        "puts the newest release of each family first, then older releases grouped by family"
-      ],
-      "packages/adapters/claude-local/src/server/test.remote.test.ts": [
-        "fails before the hello probe for %s below CLI %s"
-      ],
-      "packages/adapters/claude-local/src/server/execute.remote.test.ts": [
-        "rejects %s before launch below CLI %s"
-      ],
-      "server/src/__tests__/adapter-models.test.ts": [
-        "falls back to static claude models when Anthropic model discovery fails"
-      ]
-    }
-  },
-  {
-    "rule": 4,
     "title": "RunId-less preservation evidence cannot crash the stale-queued-run cancel.",
     "files": {
       "server/src/modules/run-dispatch/adapters/postgres.ts": [
@@ -146,7 +117,7 @@
     }
   },
   {
-    "rule": 5,
+    "rule": 4,
     "title": "Human-dismissed interaction reminders stay out of inbox and needs-you surfaces.",
     "files": {
       "server/src/services/issue-question-context.ts": [
@@ -155,7 +126,7 @@
           "text": "${issueThreadInteractions.dismissedAt} is null"
         }
       ],
-      "server/src/services/attention.ts": [
+      "server/src/services/attention-source-lanes.ts": [
         "inboxVisibleIssueInteractionCondition()",
         "closed_issue.status in ('done', 'cancelled')"
       ],
@@ -176,7 +147,7 @@
     }
   },
   {
-    "rule": 6,
+    "rule": 5,
     "title": "OAuth reconsent resets the default organization grant's refresh lifecycle.",
     "files": {
       "server/src/services/tool-access/connections/organization-grant.ts": [
@@ -210,7 +181,7 @@
     }
   },
   {
-    "rule": 7,
+    "rule": 6,
     "title": "Keep routine dispatch row-lock transactions on one pooled connection.",
     "files": {
       "server/src/services/routines.ts": [
@@ -236,7 +207,7 @@
     }
   },
   {
-    "rule": 8,
+    "rule": 7,
     "title": "Execute decision-created issues on the decision transaction.",
     "files": {
       "server/src/services/decisions.ts": [
@@ -252,7 +223,7 @@
     }
   },
   {
-    "rule": 9,
+    "rule": 8,
     "title": "Hermes gateway terminal and session usage preserve billing and cache-token accounting.",
     "files": {
       "packages/adapters/hermes/src/gateway/server/execute.ts": [
@@ -294,7 +265,7 @@
     }
   },
   {
-    "rule": 10,
+    "rule": 9,
     "title": "Hermes run replies keep up to 20,000 characters.",
     "files": {
       "packages/adapters/hermes/src/shared/run-summary.ts": [
@@ -320,7 +291,7 @@
     }
   },
   {
-    "rule": 11,
+    "rule": 10,
     "title": "Chat publication commits lock endpoint before conversation and retry transient post-send conflicts.",
     "files": {
       "server/src/services/chat-channels/publications/worker.ts": [
@@ -344,7 +315,7 @@
     }
   },
   {
-    "rule": 12,
+    "rule": 11,
     "title": "Hermes gateway adapter honors operator cancellation with provider stop proof.",
     "files": {
       "packages/adapters/hermes/src/gateway/server/execute.ts": [
@@ -370,7 +341,7 @@
     }
   },
   {
-    "rule": 13,
+    "rule": 12,
     "title": "The fork-wins guard and its manifest stay in sync with these rules.",
     "files": {
       "scripts/check-fork-wins.mjs": [
@@ -402,7 +373,7 @@
     }
   },
   {
-    "rule": 14,
+    "rule": 13,
     "title": "Agent-authored person-addressed interaction cards must open with the BLUF.",
     "files": {
       "server/src/services/card-bluf.ts": [
@@ -449,7 +420,7 @@
     }
   },
   {
-    "rule": 15,
+    "rule": 14,
     "title": "Agent-authored bare frontbacklabs PR references are stored as markdown links.",
     "files": {
       "server/src/services/pr-ref-autolink.ts": [
