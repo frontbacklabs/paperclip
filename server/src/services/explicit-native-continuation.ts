@@ -272,7 +272,10 @@ export async function admitExplicitNativeContinuation(input: {
       restoreHoldPredicate(),
       blocker?.recoveryActionId ? eq(issueRecoveryActions.id, blocker.recoveryActionId) : undefined) : undefined,
     not(restoreHoldReleasedForCurrentOwnerPredicate()),
-    or(executionBlockerPredicate({ excludeOperatorStops: true }), and(
+    // A deferred native chat receipt can predate Stop. Keep its source for
+    // the timestamp and GitHub supersession checks below, even though the
+    // stop itself is not a blocker for fresh person input.
+    or(executionBlockerPredicate({ excludeOperatorStops: !agentIsNative || !savedChatRequestId }), and(
       inArray(issueRecoveryActions.cause, ["native_workspace_sync_out_unrecoverable", "native_workspace_sync_out_retry_exhausted"]),
       sql`${issueRecoveryActions.evidence}#>>'{workspaceRecovery,status}' = 'recovered'`,
       sql`${issueRecoveryActions.evidence}->'executionReconciliation' is null`,
