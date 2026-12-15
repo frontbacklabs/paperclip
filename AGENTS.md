@@ -299,6 +299,14 @@ delete the rule instead of carrying a parallel fork divergence.
    workspace repair evidence keeps the hold. The stop itself is never replayed,
    while crash/process-loss recovery for non-operator failures still uses the
    active hold and cleanup gates.
+   In `admitExplicitNativeContinuation` (`server/src/services/explicit-native-continuation.ts`),
+   the fallback source for a targetless queued Interrupt must be a native run
+   or have a recorded user Stop. A terminal legacy run without such a Stop
+   does not become a new recovery hold once ordinary ownership blockers clear.
+   If this exact Interrupt cancelled a Runner before runtime selection, defer
+   the message until `isCancelledNativeStartup` verifies that preparation is
+   no longer unwinding, even when the operator-stop exemption removes its
+   recovery action from the blocker read.
    The same rule covers the `hermes_gateway` conversation path: because
    upstream now classifies that adapter as conversational, resolved
    `preserve_without_replay_v1` rows whose `automaticRecovery.replay` is
@@ -309,7 +317,8 @@ delete the rule instead of carrying a parallel fork divergence.
    legacy reconciliation row for a terminal legacy run owned by the same agent
    and task from source checks for a verified person comment, board Retry, or
    targetless queued Interrupt. If no other row remains, a queued Interrupt
-   still checks the latest stopped run unless that run was itself exempted;
+   still checks the latest stopped run if it qualifies as an Interrupt source
+   and was not itself exempted;
    this keeps the physical stop gate for a newer run interrupted by a legacy
    receipt with no saved target. The row's resolved `outcome` is irrelevant
    because the blocker keys on `automaticRecovery.replay`, not outcome. Active or escalated holds,
