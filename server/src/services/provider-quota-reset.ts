@@ -1,5 +1,97 @@
 import { readProviderFailure } from "@paperclipai/shared";
 
+export const PROVIDER_QUOTA_BACKOFF_BASE_MS = 15 * 60_000;
+export const PROVIDER_QUOTA_BACKOFF_MAX_MS = 2 * 60 * 60_000;
+
+const HUMAN_OR_AGENT_CHANGE_WAKE_REASONS = new Set([
+  "task_retry",
+  "issue_assigned",
+  "issue_reassigned",
+  "issue_commented",
+  "issue_updated",
+]);
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function readNonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+}
+
+export function readHeartbeatRunErrorFamily(
+  run: { errorCode?: string | null; resultJson?: unknown } | null | undefined,
+): string | null {
+  if (!run) return null;
+  const resultJson = asRecord(run.resultJson);
+  const persistedFamily = readNonEmptyString(resultJson.errorFamily);
+  if (persistedFamily) return persistedFamily;
+
+  if (run.errorCode === "provider_quota") {
+    return "provider_quota";
+  }
+  if (
+    run.errorCode === "codex_transient_upstream" ||
+    run.errorCode === "claude_transient_upstream" ||
+    run.errorCode === "codex_harness_crash"
+  ) {
+    return "transient_upstream";
+  }
+  return null;
+}
+
+export function computeProviderQuotaBackoffMs(consecutiveFailures: number): number {
+  const count = Number.isFinite(consecutiveFailures) ? Math.max(1, Math.floor(consecutiveFailures)) : 1;
+  return Math.min(PROVIDER_QUOTA_BACKOFF_MAX_MS, PROVIDER_QUOTA_BACKOFF_BASE_MS * 2 ** (count - 1));
+}
+
+export function computeProviderQuotaRetryAt(input: {
+  now: Date;
+  consecutiveFailures: number;
+  statedReset?: Date | null;
+}): Date {
+  const backoffAtMs = input.now.getTime() + computeProviderQuotaBackoffMs(input.consecutiveFailures);
+  const statedResetMs = input.statedReset && !Number.isNaN(input.statedReset.getTime())
+    ? input.statedReset.getTime()
+    : null;
+  if (statedResetMs !== null) {
+    return new Date(Math.max(input.now.getTime(), Math.min(statedResetMs, backoffAtMs)));
+  }
+  return new Date(backoffAtMs);
+}
+
+/**
+ * Counts consecutive provider-quota failures from newest to oldest terminal run
+ * on an issue. Stops on a successful run, any non-provider-quota failure, or
+ * before a run triggered by a human/agent change to the task. Skips cancelled
+ * runs that never started (e.g. superseded scheduled retries).
+ */
+export function countConsecutiveProviderQuotaRuns(
+  runs: ReadonlyArray<{
+    status: string;
+    startedAt?: Date | null;
+    errorCode?: string | null;
+    resultJson?: unknown;
+    contextSnapshot?: unknown;
+  }>,
+): number {
+  let count = 0;
+  for (const run of runs) {
+    if (run.status === "succeeded") break;
+    if (run.status === "cancelled" && !run.startedAt) continue;
+    if (readHeartbeatRunErrorFamily(run) !== "provider_quota") break;
+    count += 1;
+    const context = asRecord(run.contextSnapshot);
+    const wakeReason = readNonEmptyString(context.wakeReason);
+    if (context.explicitUserContinuation || (wakeReason && HUMAN_OR_AGENT_CHANGE_WAKE_REASONS.has(wakeReason))) {
+      break;
+    }
+  }
+  return count;
+}
+
 /** An exhausted account with no reported reset needs an account/billing repair. */
 export function isProviderQuotaActionRequired(run: { resultJson?: unknown } | null | undefined, observedAt = new Date()): boolean {
   const result = run?.resultJson;

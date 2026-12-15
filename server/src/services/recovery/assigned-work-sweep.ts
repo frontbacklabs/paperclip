@@ -45,6 +45,13 @@ import { isReattachPhaseActive, reattachPhaseRecheckAt } from "../heartbeat/run-
 import { wakeBecameFreshContinuation } from "./wake-became-fresh-continuation.js";
 import { continueSweepTaskFromSavedWork } from "./sweep-saved-work-continuation.js";
 import { isSetupFailureBeforeProviderWork, setupFailureBeforeProviderWorkSql } from "../continuation-cause.js";
+import {
+  computeProviderQuotaRetryAt,
+  isProviderQuotaActionRequired,
+  parseProviderQuotaClockReset,
+  readHeartbeatRunErrorFamily,
+} from "../provider-quota-reset.js";
+import { countConsecutiveProviderQuotaFailures } from "../provider-quota-backoff.js";
 import { STRANDED_CONTINUATION_MAX_AGE_MS, STRANDED_KIND, STRANDED_PRE_PROVIDER_SETUP_MAX_AGE_MS, strandedHoldContinuesAutomatically,
   type StrandedHoldRun } from "./stranded-hold-continuation.js";
 import { readRemoteWorkspaceWriterHold, REMOTE_WORKSPACE_WRITER_PENDING_MESSAGE,
@@ -902,6 +909,36 @@ export function assignedWorkSweep(db: Db, deps: AssignedWorkDeps) {
         const fence = fences.find(row => row.id === verdict.runId);
         if (!stall || stall.personWork || stall.replacement || !deps.cancelStalledQueuedRun || !fence) return { kind: "changed" as const };
         stalledFence = { version: fence.version, attachedWakes: Number(fence.attachedWakes) };
+      }
+      if (fresh.latestRun && ["failed", "timed_out", "interrupted", "cancelled"].includes(fresh.latestRun.status)) {
+        const [latestRun] = await tx.select({
+          id: heartbeatRuns.id,
+          errorCode: heartbeatRuns.errorCode,
+          error: heartbeatRuns.error,
+          finishedAt: heartbeatRuns.finishedAt,
+          resultJson: heartbeatRuns.resultJson,
+        }).from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, issue.companyId), eq(heartbeatRuns.id, fresh.latestRun.id)));
+        if (latestRun && readHeartbeatRunErrorFamily(latestRun) === "provider_quota" && !isProviderQuotaActionRequired(latestRun, at)) {
+          const consecutiveFailures = await countConsecutiveProviderQuotaFailures(
+            tx as unknown as Db,
+            issue.companyId,
+            issue.id,
+            { includeRunId: latestRun.id },
+          );
+          const resultObj = json(latestRun.resultJson);
+          const rawNotBefore = resultObj.providerQuotaRetryNotBefore ?? resultObj.retryNotBefore ?? resultObj.transientRetryNotBefore;
+          const parsedPersisted = typeof rawNotBefore === "string" || typeof rawNotBefore === "number" ? new Date(rawNotBefore) : null;
+          const validPersisted = parsedPersisted && !Number.isNaN(parsedPersisted.getTime()) ? parsedPersisted : null;
+          const statedReset = parseProviderQuotaClockReset(latestRun.error ?? "", at) ?? validPersisted;
+          const retryAt = computeProviderQuotaRetryAt({
+            now: latestRun.finishedAt ?? at,
+            consecutiveFailures,
+            statedReset,
+          });
+          if (retryAt.getTime() > at.getTime()) {
+            return { kind: "spaced" as const, retryAt };
+          }
+        }
       }
       const attempts = await taskAutomaticAttempts(tx as unknown as Db, issue.companyId, issue.id, at);
       const recent = attempts.continuations;
