@@ -2,6 +2,7 @@ import type { Query, QueryCache, QueryClient } from "@tanstack/react-query";
 import { ISSUE_SUMMARIES_MAX_IDS, type IssueSummary } from "@paperclipai/shared";
 import { issuesApi } from "@/api/issues";
 import { getPageVisibility } from "./page-visibility";
+import { AMBIENT_INVALIDATION_SPACING_MS } from "./query-invalidation-batcher";
 import { queryKeys } from "./queryKeys";
 
 // The dashboard and sidebar can observe overlapping batches. Share one read
@@ -104,7 +105,12 @@ export function refreshRecentTaskSummaries(
       queueMicrotask(async () => {
         try {
           do {
+            // Direct reads bypass the live invalidation batcher. Keep its
+            // spacing while the queue collects further IDs for this viewer.
+            const nextReadAt = Date.now() + AMBIENT_INVALIDATION_SPACING_MS;
             await refreshBatches(client, companyId, pending);
+            const delay = nextReadAt - Date.now();
+            if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
           } while (pending.size);
         } finally {
           scopes.delete(scope);
