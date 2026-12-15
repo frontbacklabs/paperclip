@@ -1707,10 +1707,10 @@ describe("PaperclipControlPlanePort conformance", () => {
 
   it("projects a native Codex chat question without a form description", async () => {
     const identity = CONTROL_PLANE_CONFORMANCE_OPEN.identity;
-    const issueId = "40000000-0000-4000-8000-000000000042";
-    const runId = "41000000-0000-4000-8000-000000000042";
-    const sessionId = "42000000-0000-4000-8000-000000000042";
-    const runnerInstanceId = "43000000-0000-4000-8000-000000000042";
+    const issueId = "40000000-0000-4000-8000-000000000842";
+    const runId = "41000000-0000-4000-8000-000000000842";
+    const sessionId = "42000000-0000-4000-8000-000000000842";
+    const runnerInstanceId = "43000000-0000-4000-8000-000000000842";
     const ownerUserId = "runtime-question-owner-42";
     await db.insert(authUsers).values({
       id: ownerUserId,
