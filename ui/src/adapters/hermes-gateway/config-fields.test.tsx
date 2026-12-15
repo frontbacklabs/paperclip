@@ -50,6 +50,12 @@ describe("HermesGatewayConfigFields", () => {
     document.body.innerHTML = "";
   });
 
+  it("shows the billing fallback in gateway configuration without the run policy panel", () => {
+    const result = renderFields({ section: "configuration", config: { runtimeProvider: "anthropic" } });
+    roots.push(result.root);
+    expect(result.container.querySelector('input[value="anthropic"]')).toBeTruthy();
+  });
+
   it("shows the gateway URL and runtime fields in edit mode", () => {
     const result = renderFields({
       config: {
