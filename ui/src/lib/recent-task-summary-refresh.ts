@@ -24,6 +24,7 @@ async function refreshBatches(client: QueryClient, companyId: string, pending: P
   });
   const requested = new Set(active.flatMap(([, ids]) => [...ids]));
   const revisions = active.map(([batch]) => batch.state.dataUpdateCount);
+  let nextReadAt = 0;
   while (requested.size) {
     if (!getPageVisibility().visible) {
       for (const [batch] of active) batch.invalidate();
@@ -33,6 +34,7 @@ async function refreshBatches(client: QueryClient, companyId: string, pending: P
     for (const id of ids) requested.delete(id);
     let rows: IssueSummary[];
     try {
+      nextReadAt = Date.now() + AMBIENT_INVALIDATION_SPACING_MS;
       rows = await issuesApi.summaries(companyId, ids, { navigation: true });
     } catch {
       // Keep confirmed rows on transient errors and retry on focus.
@@ -61,6 +63,7 @@ async function refreshBatches(client: QueryClient, companyId: string, pending: P
       if (isInvalidated) batch.invalidate();
     });
   }
+  return nextReadAt;
 }
 
 export function refreshRecentTaskSummaries(
@@ -107,8 +110,7 @@ export function refreshRecentTaskSummaries(
           do {
             // Direct reads bypass the live invalidation batcher. Keep its
             // spacing while the queue collects further IDs for this viewer.
-            const nextReadAt = Date.now() + AMBIENT_INVALIDATION_SPACING_MS;
-            await refreshBatches(client, companyId, pending);
+            const nextReadAt = await refreshBatches(client, companyId, pending);
             const delay = nextReadAt - Date.now();
             if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
           } while (pending.size);
