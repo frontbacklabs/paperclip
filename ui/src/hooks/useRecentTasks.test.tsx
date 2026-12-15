@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 
+import { __liveUpdatesTestUtils } from "@/context/LiveUpdatesProvider";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ISSUE_SUMMARIES_MAX_IDS } from "@paperclipai/shared";
 import { ApiError } from "@/api/client";
+import { AMBIENT_INVALIDATION_SPACING_MS } from "@/lib/query-invalidation-batcher";
 import { queryKeys } from "@/lib/queryKeys";
 import {
   getRecentTasksStorageKey,
@@ -75,6 +77,101 @@ describe("recent task synchronization", () => {
     clients.forEach((value) => value.clear());
     container.remove();
     vi.restoreAllMocks();
+  });
+
+  async function mountHistory(count: number, pinnedTaskIds: string[] = []) {
+    const cache = client();
+    const rows = Array.from({ length: count }, (_, index) => ({
+      ...task(index + 1, `Task ${index}`), id: `task-${index}`, recordedAt: index + 1,
+    }));
+    localStorage.setItem(storageKey, JSON.stringify(rows));
+    summaries.mockImplementation(async (_company, ids: string[]) => rows.filter(row => ids.includes(row.id)));
+    await act(async () => root.render(
+      <QueryClientProvider client={cache}><RecentTasks name="full" pinnedTaskIds={pinnedTaskIds} /></QueryClientProvider>,
+    ));
+    await flush();
+    return cache;
+  }
+
+  it("requests only 50 Recents plus pins from 500 stored tasks", async () => {
+    await mountHistory(500, ["task-0"]);
+    const requested = summaries.mock.calls.flatMap(call => call[1]);
+    expect(requested).toHaveLength(51);
+    expect(requested).toContain("task-450");
+    expect(container.querySelector("[data-pins]")?.getAttribute("data-pins")).toBe("Task 0");
+  });
+
+  it("refreshes only the affected summaries on one live issue update", async () => {
+    const cache = await mountHistory(50);
+    const key = queryKeys.issues.summaryBatch("company-1", "user-1", ["task-1"]);
+    const observer = new QueryObserver(cache, { queryKey: key, initialData: [], staleTime: Infinity });
+    const unsubscribe = observer.subscribe(() => {});
+    summaries.mockClear().mockResolvedValue([{ ...task(100, "Updated"), id: "task-1" }]);
+    await act(async () => {
+      __liveUpdatesTestUtils.invalidateActivityQueries(cache, "company-1", {
+        entityType: "issue", entityId: "task-1", action: "issue.updated",
+        actorType: "agent", actorId: "agent-1", recentSubtaskParentIds: ["task-2"],
+      }, { userId: "user-1", agentId: null });
+    });
+    await flush();
+    expect(summaries).toHaveBeenCalledTimes(1);
+    unsubscribe();
+    expect(summaries.mock.calls[0]![1]).toHaveLength(2);
+    expect(cache.getQueryData(key)).toMatchObject([{ id: "task-1", title: "Updated" }]);
+    expect([...summaries.mock.calls[0]![1]].sort()).toEqual(["task-1", "task-2"]);
+    expect(container.textContent).toContain("Updated:");
+    expect(container.textContent).toContain("Task 3:");
+    expect(container.textContent).not.toContain("Task 2:");
+  });
+
+  it("spaces repeated live reads and combines pending task IDs", async () => {
+    const cache = await mountHistory(50);
+    summaries.mockClear();
+    const update = (entityId: string) => __liveUpdatesTestUtils.invalidateActivityQueries(cache, "company-1", {
+      entityType: "issue", entityId, action: "issue.updated", recentSubtaskParentIds: [],
+    }, { userId: "user-1", agentId: null });
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        // A live event can arrive during a slow full read.
+        summaries.mockImplementationOnce(async (_company, ids: string[]) => {
+          await new Promise(resolve => setTimeout(resolve, 1000));
+          return ids.map(id => ({ ...task(1, id), id }));
+        });
+        const loading = cache.refetchQueries({ queryKey: queryKeys.issues.summaries("company-1") });
+        summaries.mockClear();
+        update("task-1");
+        await vi.advanceTimersByTimeAsync(1001);
+        await loading;
+        update("task-1");
+        update("task-2");
+        await vi.advanceTimersByTimeAsync(AMBIENT_INVALIDATION_SPACING_MS - 2);
+        expect(summaries).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(summaries).toHaveBeenCalledTimes(2);
+        expect(summaries.mock.calls[1]![1]).toEqual(["task-1", "task-2"]);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("defers hidden summary updates until visibility returns", async () => {
+    const cache = await mountHistory(50);
+    summaries.mockClear();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+      __liveUpdatesTestUtils.invalidateActivityQueries(cache, "company-1", {
+        entityType: "issue", entityId: "task-1", action: "issue.updated", recentSubtaskParentIds: [],
+      }, { userId: "user-1", agentId: null });
+    });
+    await flush();
+    expect(summaries).not.toHaveBeenCalled();
+    visibility.mockReturnValue("visible");
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange", { bubbles: true })); });
+    await flush();
+    expect(summaries).toHaveBeenCalledTimes(1);
   });
 
   it("restores readable task pins independently of participation and drops tasks omitted by authorization", async () => {
@@ -362,11 +459,12 @@ describe("recent task synchronization", () => {
     expect(summaries.mock.calls[0][1]).toHaveLength(25);
   });
 
-  it.each([false, true])("refreshes long histories in parallel bounded requests without pruning on a partial failure (%s)", async fails => {
+  it.each([false, true])("refreshes long pin lists in parallel bounded requests without pruning on a partial failure (%s)", async fails => {
     // Three chunks, all in flight together within the concurrency limit.
     const count = ISSUE_SUMMARIES_MAX_IDS * 2 + 3;
     const tasks = Array.from({ length: count }, (_, i) => ({ ...task(i + 1, `Task ${i}`), id: `issue-${String(i).padStart(3, "0")}` }));
-    tasks.forEach(issue => recordRecentTask(issue, "user-1"));
+    tasks.slice(0, 50).forEach(issue => recordRecentTask(issue, "user-1"));
+    const pins = tasks.slice(50).map(issue => issue.id);
     const pending: Array<() => void> = [];
     summaries.mockImplementation(async (_company, ids: string[]) => {
       expect(ids.length).toBeLessThanOrEqual(ISSUE_SUMMARIES_MAX_IDS);
@@ -376,14 +474,14 @@ describe("recent task synchronization", () => {
       if (fails && call === 2) throw new ApiError("Unavailable", 500, null);
       return tasks.filter(issue => ids.includes(issue.id)).map(issue => ({ ...issue, title: `Refreshed ${issue.title}`, updatedAt: new Date(10_000) }));
     });
-    await act(async () => root.render(<QueryClientProvider client={client()}><RecentTasks name="long-history" /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client()}><RecentTasks name="long-history" pinnedTaskIds={pins} /></QueryClientProvider>));
     await flush();
     expect(summaries).toHaveBeenCalledTimes(3);
     expect(pending).toHaveLength(3);
     pending.forEach(resolve => resolve());
     await flush();
     const entries = readRecentTasks(storageKey, "company-1");
-    expect(entries).toHaveLength(count);
+    expect(entries).toHaveLength(50);
     expect(entries.every(entry => entry.title.startsWith("Refreshed"))).toBe(!fails);
     expect(getIssue).not.toHaveBeenCalled();
   });
@@ -391,13 +489,14 @@ describe("recent task synchronization", () => {
   it("limits how many summary chunks are in flight at once", async () => {
     const count = ISSUE_SUMMARIES_MAX_IDS * 5;
     const tasks = Array.from({ length: count }, (_, i) => ({ ...task(i + 1, `Task ${i}`), id: `issue-${String(i).padStart(3, "0")}` }));
-    tasks.forEach(issue => recordRecentTask(issue, "user-1"));
+    tasks.slice(0, 50).forEach(issue => recordRecentTask(issue, "user-1"));
+    const pins = tasks.slice(50).map(issue => issue.id);
     const pending: Array<() => void> = [];
     summaries.mockImplementation(async (_company, ids: string[]) => {
       await new Promise<void>(resolve => pending.push(resolve));
       return tasks.filter(issue => ids.includes(issue.id));
     });
-    await act(async () => root.render(<QueryClientProvider client={client()}><RecentTasks name="many" /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client()}><RecentTasks name="many" pinnedTaskIds={pins} /></QueryClientProvider>));
     await flush();
     expect(summaries).toHaveBeenCalledTimes(RECENT_TASK_SUMMARY_CONCURRENCY);
     while (pending.length) {
@@ -405,7 +504,7 @@ describe("recent task synchronization", () => {
       await flush();
     }
     expect(summaries).toHaveBeenCalledTimes(5);
-    expect(readRecentTasks(storageKey, "company-1")).toHaveLength(count);
+    expect(readRecentTasks(storageKey, "company-1")).toHaveLength(50);
   });
 
   it("prunes successful omissions without resurrecting cached full details", async () => {

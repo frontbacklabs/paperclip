@@ -28,6 +28,27 @@ const storageMethods = window.localStorage instanceof window.Storage ? window.St
 describe("recent task persistence", () => {
   beforeEach(() => window.localStorage.clear());
 
+  it("keeps the newest 50 of 500 stored Recents", () => {
+    const key = getRecentTasksStorageKey("company-1", "user-1");
+    const rows = Array.from({ length: 500 }, (_, index) => ({
+      ...issue(`00000000-0000-4000-8000-${String(index).padStart(12, "0")}`),
+      recordedAt: index + 1,
+    }));
+    const expected = rows.slice(-50).reverse().map(row => row.id);
+    for (const source of [key, key.replace(".v3", ".v2"), key.replace(".v3", "")]) {
+      localStorage.clear();
+      localStorage.setItem(source, JSON.stringify(rows));
+      const loaded = readRecentTasks(key, "company-1");
+      expect(loaded).toHaveLength(50);
+      expect(loaded.map(row => row.id)).toEqual(expected);
+      expect(JSON.parse(localStorage.getItem(source)!)).toEqual(loaded);
+      migrateRecentTasks(key, "company-1");
+      expect(JSON.parse(localStorage.getItem(key)!)).toEqual(loaded);
+    }
+    writeRecentTasks(key, rows);
+    expect(JSON.parse(localStorage.getItem(key)!)).toHaveLength(50);
+  });
+
   it("is account and company scoped", () => {
     expect(getRecentTasksStorageKey("company-1", "user-1")).not.toBe(
       getRecentTasksStorageKey("company-1", "user-2"),
@@ -37,7 +58,7 @@ describe("recent task persistence", () => {
     );
   });
 
-  it("retains the full history, deduplicates, and only promotes newer activity", () => {
+  it("retains short histories, deduplicates, and only promotes newer activity", () => {
     for (let index = 0; index < 20; index += 1) {
       recordRecentTask(issue(String(index)), "user-1", index);
     }
