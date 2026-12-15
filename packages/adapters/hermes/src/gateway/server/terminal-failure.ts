@@ -36,6 +36,15 @@ const TERMINAL_GATEWAY_SHUTDOWN_RE =
   /(?:gateway\s+(?:shutdown|restart)|(?:shutdown|restart)\s+interrupted\s+the\s+run)/i;
 
 const MAX_EPOCH_MS = 8_640_000_000_000_000;
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const MONTH_NAMES = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
+const MAX_DATED_RESET_AHEAD_MS = 45 * 24 * 60 * 60_000;
+const PROVIDER_QUOTA_RESET_RE = new RegExp(
+  "(?:try again at|resets?(?:\\s+(?:at|on))?)\\s+" +
+    `(?:(${MONTH_NAMES})\\b\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?,?\\s+(?:at\\s+)?)?` +
+    "(\\d{1,2})(?::(\\d{2}))?\\s*(?:([ap])\\.?\\s*m\\.?)?(?![\\d:])(?:\\s*\\(([^)]+)\\)|\\s+([A-Z]{2,5}))?",
+  "i",
+);
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
@@ -100,10 +109,88 @@ export function parseTerminalRetryNotBefore(payload: Record<string, unknown>, no
   return null;
 }
 
+export function parseProviderQuotaResetNotBefore(errorMessage: string | null, nowMs = Date.now()): string | null {
+  if (!errorMessage) return null;
+  const match = errorMessage.match(PROVIDER_QUOTA_RESET_RE);
+  if (!match) return null;
+
+  const monthIndex = match[1] ? MONTHS.indexOf(match[1].slice(0, 3).toLowerCase()) : null;
+  const dayOfMonth = match[2] ? Number.parseInt(match[2], 10) : null;
+  const statedYear = match[3] ? Number.parseInt(match[3], 10) : null;
+  if (monthIndex !== null && (monthIndex < 0 || !dayOfMonth || dayOfMonth < 1 || dayOfMonth > 31)) return null;
+  const hourValue = Number.parseInt(match[4] ?? "", 10);
+  const minute = Number.parseInt(match[5] ?? "0", 10);
+  const meridiem = (match[6] ?? "").toLowerCase();
+  if (!Number.isInteger(hourValue)) return null;
+  if (meridiem ? hourValue < 1 || hourValue > 12 : hourValue < 0 || hourValue > 23) return null;
+  if (!Number.isInteger(minute) || minute < 0 || minute > 59) return null;
+
+  let hour = meridiem ? hourValue % 12 : hourValue;
+  if (meridiem === "p") hour += 12;
+  const timeZone = (match[7] ?? match[8])?.trim() || "UTC";
+  const now = new Date(nowMs);
+
+  try {
+    const wallClock = (date: Date) =>
+      Object.fromEntries(
+        new Intl.DateTimeFormat("en-US", {
+          timeZone,
+          hourCycle: "h23",
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+          .formatToParts(date)
+          .map((part) => [part.type, part.value]),
+      );
+    const nowParts = wallClock(now);
+    const instant = (year: number, month: number, day: number) => {
+      const target = new Date(Date.UTC(year, month, day, hour, minute));
+      if (monthIndex !== null && target.getUTCDate() !== day) return null;
+      let candidate = target;
+      const targetMs = target.getTime();
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        const actual = wallClock(candidate);
+        const actualMs = Date.UTC(
+          Number(actual.year),
+          Number(actual.month) - 1,
+          Number(actual.day),
+          Number(actual.hour),
+          Number(actual.minute),
+        );
+        const adjustment = targetMs - actualMs;
+        if (adjustment === 0) break;
+        candidate = new Date(candidate.getTime() + adjustment);
+      }
+      return candidate;
+    };
+    const year = Number(nowParts.year);
+    if (monthIndex !== null && dayOfMonth !== null) {
+      const candidates = (statedYear === null ? [year - 1, year, year + 1] : [statedYear])
+        .map((candidateYear) => instant(candidateYear, monthIndex, dayOfMonth))
+        .filter((candidate): candidate is Date => candidate !== null);
+      if (!candidates.length) return null;
+      const nearest = candidates.reduce((best, candidate) =>
+        Math.abs(candidate.getTime() - nowMs) < Math.abs(best.getTime() - nowMs) ? candidate : best);
+      return nearest.getTime() > nowMs + MAX_DATED_RESET_AHEAD_MS ? null : nearest.toISOString();
+    }
+    const month = Number(nowParts.month) - 1;
+    const day = Number(nowParts.day);
+    const sameDay = instant(year, month, day)!;
+    const resolved = sameDay.getTime() > nowMs ? sameDay : instant(year, month, day + 1);
+    return resolved ? resolved.toISOString() : null;
+  } catch {
+    return null;
+  }
+}
+
 export function classifyTerminalFailure(
   status: string,
   payload: Record<string, unknown>,
   errorMessage: string | null,
+  nowMs = Date.now(),
 ): { errorFamily: AdapterExecutionResult["errorFamily"]; retryNotBefore: string | null; gatewayShutdown: boolean } {
   let errorFamily: AdapterExecutionResult["errorFamily"] = null;
   let gatewayShutdown = false;
@@ -140,7 +227,10 @@ export function classifyTerminalFailure(
     errorFamily = "transient_upstream";
     gatewayShutdown = true;
   }
-  const retryNotBefore = errorFamily ? parseTerminalRetryNotBefore(payload) : null;
+  const retryNotBefore = errorFamily
+    ? parseTerminalRetryNotBefore(payload, nowMs)
+      ?? (errorFamily === "provider_quota" ? parseProviderQuotaResetNotBefore(errorMessage, nowMs) : null)
+    : null;
   return { errorFamily, retryNotBefore, gatewayShutdown };
 }
 
