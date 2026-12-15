@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ISSUE_SUMMARIES_MAX_IDS } from "@paperclipai/shared";
 import { ApiError } from "@/api/client";
+import { AMBIENT_INVALIDATION_SPACING_MS } from "@/lib/query-invalidation-batcher";
 import { queryKeys } from "@/lib/queryKeys";
 import {
   getRecentTasksStorageKey,
@@ -169,6 +170,30 @@ describe("recent task synchronization", () => {
     expect(container.textContent).toContain("Updated:");
     expect(container.textContent).toContain("Task 3:");
     expect(container.textContent).not.toContain("Task 2:");
+  });
+
+  it("spaces repeated live reads and combines pending task IDs", async () => {
+    const cache = await mountHistory(50);
+    summaries.mockClear();
+    const update = (entityId: string) => __liveUpdatesTestUtils.invalidateActivityQueries(cache, "company-1", {
+      entityType: "issue", entityId, action: "issue.updated", recentSubtaskParentIds: [],
+    }, { userId: "user-1", agentId: null });
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        update("task-1");
+        await vi.advanceTimersByTimeAsync(1);
+        update("task-1");
+        update("task-2");
+        await vi.advanceTimersByTimeAsync(AMBIENT_INVALIDATION_SPACING_MS - 2);
+        expect(summaries).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(summaries).toHaveBeenCalledTimes(2);
+        expect(summaries.mock.calls[1]![1]).toEqual(["task-1", "task-2"]);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("defers hidden summary updates until visibility returns", async () => {
