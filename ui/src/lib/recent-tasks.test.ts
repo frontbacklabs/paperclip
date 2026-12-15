@@ -44,6 +44,26 @@ describe("recent task client mirror", () => {
     api.remove.mockReset().mockResolvedValue(undefined);
   });
 
+  it("keeps the newest 50 of 500 stored Recents", async () => {
+    const key = getRecentTasksStorageKey("company-1", "user-1");
+    const rows = Array.from({ length: 500 }, (_, index) => ({
+      ...issue(`00000000-0000-4000-8000-${String(index).padStart(12, "0")}`),
+      recordedAt: index + 1,
+    }));
+    const expected = rows.slice(-50).reverse().map(row => row.id);
+    localStorage.setItem(`paperclip.recentTasks.v3:${key}`, JSON.stringify(rows));
+    api.importEntries.mockReset().mockResolvedValue({ entries: [] });
+    await importLegacyRecentTasks("company-1", "user-1");
+    const imported = api.importEntries.mock.calls[0]![1].entries;
+    expect.soft(imported).toHaveLength(50);
+    applyServerRecentTasks(key, "company-1", rows.map(row => ({
+      issueId: row.id, recordedAt: new Date(row.recordedAt).toISOString(),
+    })));
+    expect(readRecentTasks(key, "company-1")).toHaveLength(50);
+    expect(readRecentTasks(key, "company-1").map(row => row.id)).toEqual(expected);
+    expect(imported.map((row: { issueId: string }) => row.issueId)).toEqual(expected);
+  });
+
   it("sends explicit visits as touches and only seeds new passive visits", () => {
     recordRecentTask(issue("1"), "user-1", 10);
     recordRecentTask(issue("2"), "user-1");
@@ -173,7 +193,7 @@ describe("recent task client mirror", () => {
     );
   });
 
-  it("retains the full history, deduplicates, and only promotes newer activity", () => {
+  it("retains short histories, deduplicates, and only promotes newer activity", () => {
     for (let index = 0; index < 20; index += 1) {
       recordRecentTask(issue(String(index)), "user-1", index);
     }
