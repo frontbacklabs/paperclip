@@ -194,7 +194,6 @@ export function HermesGatewayConfigFields({
       </Field>
 
       <Field
-        configSection="runPolicy"
         label="Runtime provider"
         hint="Optional Hermes model route/provider used only as a billing fallback when terminal runs omit runtime.provider, for example claude-subscription-directsdk-experimental."
       >
