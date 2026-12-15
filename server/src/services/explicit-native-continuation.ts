@@ -409,15 +409,18 @@ export async function admitExplicitNativeContinuation(input: {
     }
   }
   if (queuedInterrupt && !sourceChecks.length) {
-    const targetRunId = z.string().guid().safeParse(interruptIntent?.targetRunId);
-    const [stopped] = await db.select({ id: heartbeatRuns.id, status: heartbeatRuns.status, runtimeMode: heartbeatRuns.runtimeMode })
+    const [stopped] = await db.select({
+      id: heartbeatRuns.id, status: heartbeatRuns.status, runtimeMode: heartbeatRuns.runtimeMode,
+      resultJson: sql<Run["resultJson"]>`jsonb_build_object('cancellation', ${heartbeatRuns.resultJson}->'cancellation')`,
+    })
       .from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.agentId, agentId),
         or(eq(heartbeatRuns.nativeIssueId, issueId), eq(heartbeatRuns.issueId, issueId),
           sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${issueId}`),
-        targetRunId.success ? eq(heartbeatRuns.id, targetRunId.data) : undefined,
+        currentInterruptRunId ? eq(heartbeatRuns.id, currentInterruptRunId) : undefined,
         inArray(heartbeatRuns.status, [...terminal, "succeeded"]),
       )).orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id)).limit(1);
-    if (stopped && stopped.status !== "succeeded" && !exemptRunIds.has(stopped.id)) sourceChecks.push({
+    if (stopped && stopped.status !== "succeeded" && !exemptRunIds.has(stopped.id) &&
+        (currentInterruptRunId || stopped.runtimeMode === "native" || recordedUserStop(stopped))) sourceChecks.push({
       cause: stopped.runtimeMode === "native" ? "native_continuation_requires_reconciliation" : "legacy_execution_requires_reconciliation",
       evidence: { runId: stopped.id },
     });
@@ -586,6 +589,10 @@ export async function admitExplicitNativeContinuation(input: {
       return blocked("workspace_repair_required", "Paperclip is recovering saved work before continuing. Your message is saved.");
     }
     const cancelledStartup = await isCancelledNativeStartup(db, run, coordinator);
+    const startupCancellation = run.resultJson?.startupCancellation as Record<string, unknown> | undefined;
+    if (interruptedByThisClick && !cancelledStartup && run.runtimeMode === "legacy" &&
+        startupCancellation?.beforeNativeSelection === true)
+      return blocked("controller_settling", "Waiting for the previous run to stop. Your message will start automatically.");
     if (partiallyDeliveredQueue && run.runtimeMode !== "native" && !unusedAdmission && !cancelledStartup && !failedPreparation) return null;
     if ((queuedInterrupt || queuedRequest) && !legacyUserTurn && !unusedAdmission &&
         !(queuedRequest && run.runtimeMode === "native" &&
