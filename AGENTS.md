@@ -298,6 +298,14 @@ delete the rule instead of carrying a parallel fork divergence.
    workspace repair evidence keeps the hold. The stop itself is never replayed,
    while crash/process-loss recovery for non-operator failures still uses the
    active hold and cleanup gates.
+   In `admitExplicitNativeContinuation` (`server/src/services/explicit-native-continuation.ts`),
+   the fallback source for a targetless queued Interrupt must be a native run
+   or have a recorded user Stop. A terminal legacy run without such a Stop
+   does not become a new recovery hold once ordinary ownership blockers clear.
+   If this exact Interrupt cancelled a Runner before runtime selection, defer
+   the message until `isCancelledNativeStartup` verifies that preparation is
+   no longer unwinding, even when the operator-stop exemption removes its
+   recovery action from the blocker read.
    The same rule covers the `hermes_gateway` conversation path: because
    upstream now classifies that adapter as conversational, resolved
    `preserve_without_replay_v1` rows whose `automaticRecovery.replay` is
@@ -308,7 +316,8 @@ delete the rule instead of carrying a parallel fork divergence.
    legacy reconciliation row for a terminal legacy run owned by the same agent
    and task from source checks for a verified person comment, board Retry, or
    targetless queued Interrupt. If no other row remains, a queued Interrupt
-   still checks the latest stopped run unless that run was itself exempted;
+   still checks the latest stopped run if it qualifies as an Interrupt source
+   and was not itself exempted;
    this keeps the physical stop gate for a newer run interrupted by a legacy
    receipt with no saved target. The row's resolved `outcome` is irrelevant
    because the blocker keys on `automaticRecovery.replay`, not outcome. Active or escalated holds,
@@ -568,7 +577,28 @@ delete the rule instead of carrying a parallel fork divergence.
    `errorFamily` quota classification and per-issue exponential backoff, take
    upstream's version and drop this rule.
 
-13. **Hermes gateway probes only issue-strategy conversations before sending a fresh prompt.**
+13. **Cap sidebar Recents at 50 and refresh only affected summaries.**
+   Unbounded Recents and whole-batch live refetches overloaded the database.
+   Keep `RECENT_TASKS_DISPLAY_LIMIT` in `ui/src/lib/recent-tasks.ts` and
+   enforce it in `normalizeRecentTasks` and legacy reads. In
+   `ui/src/hooks/useRecentTasks.ts`, `useRecentTasks` adds pins outside that limit.
+   Keep `ui/src/context/LiveUpdatesProvider.tsx` routing live events through
+   `refreshRecentTaskSummaries` in `ui/src/lib/recent-task-summary-refresh.ts`.
+   Patch matching rows with `setQueryData`, defer hidden reads and restrict
+   old-server invalidation to matching batches. Taking upstream would restore
+   multi-request bursts per visible window. This is a candidate for upstreaming.
+   Regression coverage:
+   `ui/src/lib/recent-tasks.test.ts`
+   "keeps the newest 50 of 500 stored Recents".
+   `ui/src/hooks/useRecentTasks.test.tsx`
+   "requests only 50 Recents plus pins from 500 stored tasks",
+   "refreshes only the affected summaries on one live issue update",
+   "defers hidden summary updates until visibility returns",
+   "spaces repeated live reads and combines pending task IDs".
+   `ui/src/context/LiveUpdatesProvider.fanout.test.ts`
+   "refreshes ambient lists after one normal batch when the company is quiet".
+
+14. **Hermes gateway probes only issue-strategy conversations before sending a fresh prompt.**
     In `packages/adapters/hermes/src/gateway/server/execute.ts`,
     `execute` calls `probeHermesConversation` only for the `"issue"` strategy
     when Paperclip has no saved runtime session ID. Hermes

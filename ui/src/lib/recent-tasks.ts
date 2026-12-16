@@ -1,5 +1,4 @@
 import type { Issue, IssueStatus, IssueSummary, RecentTaskRecord } from "@paperclipai/shared";
-import { RECENT_TASKS_MAX_ENTRIES } from "@paperclipai/shared";
 import { recentTasksApi } from "@/api/recentTasks";
 
 /**
@@ -9,6 +8,7 @@ import { recentTasksApi } from "@/api/recentTasks";
  * still in flight, and display snapshots (title, status) that the navigation
  * summaries and cached task details supply.
  */
+export const RECENT_TASKS_DISPLAY_LIMIT = 50;
 export const RECENT_TASKS_UPDATED_EVENT = "paperclip:recent-tasks-updated";
 /** Asks mounted Recents to reload the server list after a change failed to save. */
 export const RECENT_TASKS_RESYNC_EVENT = "paperclip:recent-tasks-resync";
@@ -159,7 +159,7 @@ function normalizeRecentTasks(entries: RecentTaskEntry[]) {
       seen.add(entry.id);
       return true;
     })
-    .slice(0, RECENT_TASKS_MAX_ENTRIES);
+    .slice(0, RECENT_TASKS_DISPLAY_LIMIT);
 }
 
 function sameEntries(left: RecentTaskEntry[], right: RecentTaskEntry[]) {
@@ -442,7 +442,7 @@ function readLegacyRecords(companyId: string, keys: string[]) {
   }
   return [...latest.entries()]
     .sort((left, right) => right[1] - left[1])
-    .slice(0, RECENT_TASKS_MAX_ENTRIES)
+    .slice(0, RECENT_TASKS_DISPLAY_LIMIT)
     .map(([issueId, recordedAt]) => ({ issueId, recordedAt: new Date(recordedAt).toISOString() }));
 }
 
