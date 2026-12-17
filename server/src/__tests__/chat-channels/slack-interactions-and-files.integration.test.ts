@@ -1,3 +1,4 @@
+import * as replacement from "../../services/chat-channels/publication-replacement.js";
 import { chatHistoryActionBlocks } from "../helpers/chat-history-proof.js";
 import { subscribeDatabaseWork } from "@paperclipai/db";
 import { idleWorkSnapshot } from "../../services/task-admission.js";
@@ -255,6 +256,43 @@ describeEmbeddedPostgres("chat channels: slack interactions and files", () => {
     };
     return { ...fixture, storage, runtime, service, lanes, enqueue, cleanup };
   }
+
+  it.each(["runOwnershipMilestoneSupersessionReason", "closeProgressToReplace"] as const)(
+    "backs off before provider invocation when %s throws",
+    async (method) => {
+      const create = replacement.createChatPublicationReplacement;
+      const conflict = vi.fn().mockRejectedValue(Object.assign(new Error("deadlock detected"), { code: "40P01" }));
+      const factory = vi.spyOn(replacement, "createChatPublicationReplacement").mockImplementation((...args) => ({
+        ...create(...args),
+        [method]: conflict,
+      }));
+      onTestFinished(() => { factory.mockRestore(); });
+      const fixture = await publicationLaneFixture(1);
+      onTestFinished(fixture.cleanup);
+      const publication = await fixture.enqueue(0, "Retry before send");
+      const post = vi.fn();
+      fixture.lanes[0]!.providerRuntime.postHook = post;
+      const started = Date.now();
+      await fixture.service.processPendingPublications();
+      expect(conflict).toHaveBeenCalled();
+      expect(post).not.toHaveBeenCalled();
+      const [row] = await readChatPublicationsById(publication.id);
+      expect(row).toMatchObject({ state: "retry", attempts: 1 });
+      expect(row!.nextAttemptAt?.getTime()).toBeGreaterThan(started);
+    },
+  );
+
+  it("keeps ambiguous Slack delivery unknown after provider invocation", async () => {
+    const fixture = await publicationLaneFixture(1);
+    onTestFinished(fixture.cleanup);
+    const publication = await fixture.enqueue(0, "Ambiguous send");
+    const post = vi.fn().mockRejectedValue(new Error("socket reset after write"));
+    fixture.lanes[0]!.providerRuntime.postHook = post;
+    await fixture.service.processPendingPublications();
+    expect(post).toHaveBeenCalledTimes(1);
+    const [row] = await readChatPublicationsById(publication.id);
+    expect(row).toMatchObject({ state: "delivery_unknown", attempts: 1, nextAttemptAt: null });
+  });
 
   describe("Slack publication commit lock order", () => {
     async function commitWhileWakeupAuthorizationHoldsEndpoint(input: {
