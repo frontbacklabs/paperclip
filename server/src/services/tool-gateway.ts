@@ -3639,38 +3639,32 @@ export function createToolGatewayService(
     const matches = (candidate: ToolGatewayDescriptor) => candidate.providerType === "mcp_remote_http" &&
       (connectionId ? candidate.name === name || candidate.upstreamToolName === name
         : candidate.name === name && isModelVisibleTool(candidate));
-    const tool = candidates.find(matches);
-    if (!tool?.connectionId) return undefined;
+    return candidates.find(matches);
+  }
 
-    const id = tool.connectionId;
-    const readHealth = async () => (await db.select({
-      healthStatus: toolConnections.healthStatus, lastError: toolConnections.lastError,
-    }).from(toolConnections).where(and(
-      eq(toolConnections.companyId, companyId), eq(toolConnections.id, id),
-      eq(toolConnections.status, "active"), eq(toolConnections.enabled, true),
-      eq(toolConnections.transport, "mcp_remote"), ne(toolConnections.credentialPolicy, "per_user"),
-    )))[0];
-    let current = await readHealth();
-    if (current?.healthStatus === "error") {
-      let check = inlineHealthChecks.get(id);
-      if (!check) {
-        check = checkRemoteHealth(id, session.agentId).finally(() => {
-          setTimeout(() => inlineHealthChecks.delete(id), inlineHealthCooldownMs).unref();
-        });
-        inlineHealthChecks.set(id, check);
-      }
-      await check;
-      current = await readHealth();
+  // Only an admitted invocation with a resolved grant can probe a connection
+  // or see its last error. Discovery and policy evaluation remain read-only.
+  async function ensureRemoteHealth(
+    session: ToolGatewaySession,
+    tool: ToolGatewayDescriptor,
+    connection: typeof toolConnections.$inferSelect,
+  ) {
+    const id = connection.id;
+    let check = inlineHealthChecks.get(id);
+    if (!check) {
+      check = checkRemoteHealth(id, session.agentId).finally(() => {
+        setTimeout(() => inlineHealthChecks.delete(id), inlineHealthCooldownMs).unref();
+      });
+      inlineHealthChecks.set(id, check);
     }
-    if (!current) return undefined;
-    if (current.healthStatus !== "ok" && current.healthStatus !== "healthy") {
+    await check;
+    const current = await resolveConnectedRemoteTool(session, tool);
+    if (current.connection.healthStatus !== "ok" && current.connection.healthStatus !== "healthy") {
       throw new ToolGatewayHttpError(503, "Remote MCP connection is unhealthy", "connection_unhealthy", {
-        connectionId: id, lastError: current.lastError,
+        connectionId: id, lastError: current.connection.lastError,
       });
     }
-    // A live probe can outlast a catalog update or a disconnect.
-    return (await connectedMcpToolsForConnection(companyId, id, tool.upstreamToolName))
-      .find(candidate => candidate.catalogEntryId === tool.catalogEntryId && matches(candidate));
+    return current;
   }
 
   async function findToolForSession(
@@ -8533,10 +8527,13 @@ export function createToolGatewayService(
     /** `run` aborts when the run is stopped (the task is cancelled); `caller` when the caller leaves (it is kept). */
     taskSignals: { run?: AbortSignal; caller?: AbortSignal; attachToTaskRecordId?: string | null } = {},
   ): Promise<RemoteHttpExecutionResult> {
-    const { entry, connection, sourceTemplateKey } = await resolveConnectedRemoteTool(
-      session,
-      tool,
-    );
+    let remote = await resolveConnectedRemoteTool(session, tool);
+    if (tool.providerType === "mcp_remote_http" && remote.connection.credentialPolicy !== "per_user" &&
+        remote.connection.healthStatus === "error") {
+      await resolveConnectionGrant(session, remote.connection, false);
+      remote = await ensureRemoteHealth(session, tool, remote.connection);
+    }
+    const { entry, connection, sourceTemplateKey } = remote;
     await assertApplicationFeatureAvailable(tool.applicationKey);
     // Recheck immediately before dispatch, including previously approved calls
     // and connections whose stored grant/catalog predates scope reduction.
@@ -10655,6 +10652,7 @@ export function createToolGatewayService(
             : {}),
         },
       });
+      if (err instanceof ToolGatewayHttpError && reasonCode === "connection_unhealthy") throw err;
       return {
         decision: "allowed" as const,
         invocationId: args.invocationId,

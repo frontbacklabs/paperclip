@@ -607,7 +607,8 @@ delete the rule instead of carrying a parallel fork divergence.
    error result must not record a successful health check. Keep
    `connectedMcpConnectionFilter` strict for listing and let
    `findToolForSession` and `executeTestCall` use `recoverRemoteTool`
-   on a miss. Share `inlineHealthChecks` for 30 seconds and return
+   on a miss. Probe in `ensureRemoteHealth` after policy and grant checks.
+   Share `inlineHealthChecks` for 30 seconds and return
    `connection_unhealthy` with the connection ID and last error on failure.
    Taking upstream would hide all sibling tools behind misleading 404s
    until the next scheduled check. Candidate for upstreaming.
@@ -615,6 +616,7 @@ delete the rule instead of carrying a parallel fork divergence.
    "keeps the same and sibling tools usable after HTTP 500 and 403",
    "leaves health untouched on a tool error result",
    "recovers an errored remote connection before the next call",
+   "does not probe an errored connection for denied callers",
    "shares one failed inline check across MCP and REST test calls",
    "rechecks an on-demand target after the 30 second cooldown",
    "confirms HTTP %i with a failing connection check".

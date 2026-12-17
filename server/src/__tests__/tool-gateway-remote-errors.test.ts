@@ -298,6 +298,7 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: remote errors and eli
 
   async function remoteHealthFixture() {
     const { company, agent, run } = await createRunFixture(db);
+    await db.insert(companyMemberships).values({ companyId: company.id, principalType: "user", principalId: "board-user", status: "active", membershipRole: "owner" });
     const { application, connection, catalogEntry } = await createRemoteMcpToolFixture(db, company.id);
     await db.update(toolConnections).set({ config: { ...connection.config, mcpSessionRequired: true } })
       .where(eq(toolConnections.id, connection.id));
@@ -333,7 +334,7 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: remote errors and eli
     const sibling = tools.find(tool => tool.upstreamToolName === "read_status")!.name;
     const call = (tool = name, parameters = {}) => gateway.executeTool({ sessionToken: session.token, tool, parameters });
     const testCall = (toolName = catalogEntry.toolName) => gateway.executeTestCall({
-      companyId: company.id, connectionId: connection.id, agentId: agent.id, userId: "board", toolName, parameters: {},
+      companyId: company.id, connectionId: connection.id, agentId: agent.id, userId: "board-user", toolName, parameters: {},
     });
     const health = async () => (await db.select().from(toolConnections).where(eq(toolConnections.id, connection.id)))[0]!;
     const setError = () => db.update(toolConnections).set({ healthStatus: "error", lastError: "stale" })
@@ -370,6 +371,19 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: remote errors and eli
     expect(methods.indexOf("tools/list")).toBeGreaterThan(methods.indexOf("initialize"));
     expect(methods.indexOf("tools/call")).toBeGreaterThan(methods.indexOf("tools/list"));
     expect(await health()).toMatchObject({ healthStatus: "ok", lastError: null });
+  });
+
+  it("does not probe an errored connection for denied callers", async () => {
+    const { call, testCall, connection, setError, methods, health } = await remoteHealthFixture();
+    await setError();
+    await db.insert(toolPolicies).values({
+      companyId: connection.companyId, name: "Block recovery", policyType: "block",
+      priority: 1, selectors: { riskLevel: "read" },
+    });
+    await expect(call()).rejects.toMatchObject({ status: 403 });
+    await expect(testCall()).resolves.toMatchObject({ decision: "off" });
+    expect(methods).toEqual([]);
+    expect((await health()).lastError).toBe("stale");
   });
 
   it("shares one failed inline check across MCP and REST test calls", async () => {
