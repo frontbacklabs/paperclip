@@ -484,6 +484,52 @@
     }
   },
   {
+    "rule": 13,
+    "title": "Cap sidebar Recents at 50 and refresh only affected summaries.",
+    "files": {
+      "ui/src/lib/recent-tasks.ts": [
+        "RECENT_TASKS_DISPLAY_LIMIT = 50",
+        {
+          "text": ".slice(0, RECENT_TASKS_DISPLAY_LIMIT)",
+          "scope": "normalizeRecentTasks"
+        },
+        {
+          "text": ".slice(0, RECENT_TASKS_DISPLAY_LIMIT)",
+          "scope": "readLegacyRecords"
+        }
+      ],
+      "ui/src/hooks/useRecentTasks.ts": [
+        "entries.slice(0, RECENT_TASKS_DISPLAY_LIMIT)",
+        "...recentIds, ...pinnedTaskIds"
+      ],
+      "ui/src/lib/recent-task-summary-refresh.ts": [
+        "ids.filter(id => affected.has(id))",
+        "issuesApi.summaries(companyId, ids, { navigation: true })",
+        "client.setQueryData<IssueSummary[]>",
+        "!getPageVisibility().visible",
+        "Date.now() + AMBIENT_INVALIDATION_SPACING_MS",
+        "queryKey: batch.queryKey, exact: true"
+      ],
+      "ui/src/context/LiveUpdatesProvider.tsx": [
+        "refreshRecentTaskSummaries(queryClient, companyId, entityId, subtaskParents)"
+      ]
+    },
+    "tests": {
+      "ui/src/lib/recent-tasks.test.ts": [
+        "keeps the newest 50 of 500 stored Recents"
+      ],
+      "ui/src/hooks/useRecentTasks.test.tsx": [
+        "requests only 50 Recents plus pins from 500 stored tasks",
+        "refreshes only the affected summaries on one live issue update",
+        "defers hidden summary updates until visibility returns",
+        "spaces repeated live reads and combines pending task IDs"
+      ],
+      "ui/src/context/LiveUpdatesProvider.fanout.test.ts": [
+        "refreshes ambient lists after one normal batch when the company is quiet"
+      ]
+    }
+  },
+  {
     "rule": 14,
     "title": "The fork has no Dependabot version-update config.",
     "files": {},

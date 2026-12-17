@@ -578,6 +578,27 @@ delete the rule instead of carrying a parallel fork divergence.
    `errorFamily` quota classification and per-issue exponential backoff, take
    upstream's version and drop this rule.
 
+13. **Cap sidebar Recents at 50 and refresh only affected summaries.**
+   Unbounded Recents and whole-batch live refetches overloaded the database.
+   Keep `RECENT_TASKS_DISPLAY_LIMIT` in `ui/src/lib/recent-tasks.ts` and
+   enforce it in `normalizeRecentTasks` and legacy reads. In
+   `ui/src/hooks/useRecentTasks.ts`, `useRecentTasks` adds pins outside that limit.
+   Keep `ui/src/context/LiveUpdatesProvider.tsx` routing live events through
+   `refreshRecentTaskSummaries` in `ui/src/lib/recent-task-summary-refresh.ts`.
+   Patch matching rows with `setQueryData`, defer hidden reads and restrict
+   old-server invalidation to matching batches. Taking upstream would restore
+   multi-request bursts per visible window. This is a candidate for upstreaming.
+   Regression coverage:
+   `ui/src/lib/recent-tasks.test.ts`
+   "keeps the newest 50 of 500 stored Recents".
+   `ui/src/hooks/useRecentTasks.test.tsx`
+   "requests only 50 Recents plus pins from 500 stored tasks",
+   "refreshes only the affected summaries on one live issue update",
+   "defers hidden summary updates until visibility returns",
+   "spaces repeated live reads and combines pending task IDs".
+   `ui/src/context/LiveUpdatesProvider.fanout.test.ts`
+   "refreshes ambient lists after one normal batch when the company is quiet".
+
 14. **The fork has no Dependabot version-update config.**
    `.github/dependabot.yml` stays deleted: the fork takes upstream dependency
    bumps through the upstream sync, and upstream's Dependabot config opened PRs
