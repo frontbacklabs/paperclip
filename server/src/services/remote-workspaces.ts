@@ -10,7 +10,7 @@ import path from "node:path";
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { crashPoint } from "@paperclipai/shared/crash-points";
 import { sandboxDiskFullFaultTarget } from "./sandbox-disk-full-fault.js";
-import { retireFullReusableSandbox } from "./full-reusable-sandbox.js";
+import { REUSABLE_SANDBOX_MIN_FREE_BYTES, retireFullReusableSandbox, retireLowSpaceReusableSandbox } from "./full-reusable-sandbox.js";
 import {
   companies, environmentLeases, executionWorkspaces, executionWorkspaceSnapshots, heartbeatRuns, issues, workspaceOperations, type Db,
 } from "@paperclipai/db";
@@ -219,7 +219,10 @@ export async function reserveRemoteWorkspace(input: {
   mode?: string;
   fresh?: { attemptId: string; previousWorkspaceId: string | null; expectedBindingRevision: number };
   recoverySourceRunIds?: string[];
+  /** Leave issues.executionWorkspaceId untouched for detached review runs. */
+  bindIssueWorkspace?: boolean;
 }) {
+  const bindIssueWorkspace = input.bindIssueWorkspace !== false;
   assertRemoteWorkspacePersistence(input.storage ?? getStorageService());
   const source = remoteWorkspaceSourceSchema.parse(input.source);
   // Provisioning rows proven settled commit even when a later reservation
@@ -233,7 +236,9 @@ export async function reserveRemoteWorkspace(input: {
       ![run.nativeIssueId, run.issueId, object(run.contextSnapshot).issueId].includes(input.issueId)) throw forbidden("Workspace preparation requires its current task execution.");
     if (input.fresh && (issue.executionWorkspaceId !== input.fresh.previousWorkspaceId
       || issue.workspaceBindingRevision !== input.fresh.expectedBindingRevision)) throw conflict("The task workspace selection changed.");
-    let selected = input.fresh ? input.fresh.attemptId : input.existingWorkspaceId ?? issue.executionWorkspaceId;
+    let selected = input.fresh
+      ? input.fresh.attemptId
+      : (bindIssueWorkspace ? (input.existingWorkspaceId ?? issue.executionWorkspaceId) : input.existingWorkspaceId);
     // Without a workspace chosen by the caller, a task still bound to a retired
     // workspace gets a new one. The retired row and its snapshot stay unchanged.
     if (!input.fresh && !input.existingWorkspaceId && selected) {
@@ -303,7 +308,7 @@ export async function reserveRemoteWorkspace(input: {
           ? { remoteWorkspaceSnapshotRepositories: { snapshotId: authority.snapshotId, repositories: authority.source.repositories ?? [] } } : {}),
       }, updatedAt: new Date() })
         .where(eq(executionWorkspaces.id, existing.id)).returning();
-      if (issue.executionWorkspaceId !== existing.id) await tx.update(issues).set({ executionWorkspaceId: existing.id,
+      if (bindIssueWorkspace && issue.executionWorkspaceId !== existing.id) await tx.update(issues).set({ executionWorkspaceId: existing.id,
         executionWorkspacePreference: "reuse_existing", workspaceBindingRevision: issue.workspaceBindingRevision + 1,
         updatedAt: new Date() }).where(eq(issues.id, issue.id));
       return saved!;
@@ -319,8 +324,10 @@ export async function reserveRemoteWorkspace(input: {
       metadata: { remoteWorkspace: initial, ...(input.recoverySourceRunIds?.length
         ? { remoteWorkspaceRecoverySourceRunIds: input.recoverySourceRunIds } : {}) },
     }).returning();
-    await tx.update(issues).set({ executionWorkspaceId: id, executionWorkspacePreference: "reuse_existing",
-      workspaceBindingRevision: issue.workspaceBindingRevision + 1, updatedAt: new Date() }).where(eq(issues.id, issue.id));
+    if (bindIssueWorkspace) {
+      await tx.update(issues).set({ executionWorkspaceId: id, executionWorkspacePreference: "reuse_existing",
+        workspaceBindingRevision: issue.workspaceBindingRevision + 1, updatedAt: new Date() }).where(eq(issues.id, issue.id));
+    }
     await persistActivity(tx as unknown as Db, { companyId: input.companyId, actorType: "system", actorId: "remote-workspaces",
       action: "workspace.remote_created", entityType: "execution_workspace", entityId: id, runId: input.runId,
       issueId: input.issueId, details: { authority: "sandbox", epoch: initial.epoch } });
@@ -966,6 +973,15 @@ export async function saveRemoteWorkspace(input: {
         eq(executionWorkspaceSnapshots.companyId, workspace.companyId), eq(executionWorkspaceSnapshots.executionWorkspaceId, workspace.id)));
     });
     timing.publishMs = Math.max(0, Math.round(performance.now() - publishStarted));
+    if (boundary === "final" && captured && (captured.usedReadOnlyFallback
+      || (typeof captured.sandboxAvailableBytes === "number" && captured.sandboxAvailableBytes < REUSABLE_SANDBOX_MIN_FREE_BYTES))) {
+      await retireLowSpaceReusableSandbox(
+        input.db,
+        input.lease,
+        input.runId,
+        captured.usedReadOnlyFallback ? "sandbox_disk_full" : "sandbox_low_space",
+      );
+    }
     return { snapshotId: saved.id, generation: saved.generation, sha256: saved.sha256, savedAt: at.toISOString(),
       ...(unchanged ? { unchanged: true as const } : {}) };
   } catch (error) {
