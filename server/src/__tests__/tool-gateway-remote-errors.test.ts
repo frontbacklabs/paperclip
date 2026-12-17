@@ -309,7 +309,7 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: remote errors and eli
     });
     await db.insert(toolPolicies).values(readPolicyRow(company, "Allow read tools"));
     const methods: string[] = [];
-    const server = { callStatus: 200, listStatus: 200, toolError: false };
+    const server = { callStatus: 200, listStatus: 200, toolError: false, insufficientScope: false };
     const gateway = createTestToolGatewayService(db, {
       remoteHttpRequest: async (_url, init) => {
         const { method, id } = JSON.parse(String(init.body));
@@ -320,6 +320,9 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: remote errors and eli
         }
         if (method === "notifications/initialized") return new Response(null, { status: 202 });
         if (method === "tools/list") {
+          if (server.insufficientScope) return new Response(null, {
+            status: 403, headers: { "www-authenticate": "Bearer error=insufficient_scope" },
+          });
           if (server.listStatus !== 200) return new Response(null, { status: server.listStatus });
           return reply({ tools: [catalogEntry.toolName, "read_status"].map(name => ({ name, inputSchema: { type: "object" } })) });
         }
@@ -384,6 +387,20 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: remote errors and eli
     await expect(testCall()).resolves.toMatchObject({ decision: "off" });
     expect(methods).toEqual([]);
     expect((await health()).lastError).toBe("stale");
+  });
+
+  it("keeps known tools unavailable after an insufficient-scope recovery probe", async () => {
+    const { server, methods, call, testCall, health, setError } = await remoteHealthFixture();
+    await setError();
+    server.insufficientScope = true;
+    await expect(call()).rejects.toMatchObject({ reasonCode: "connection_unhealthy" });
+    const { healthStatus, lastError } = await health();
+    expect(healthStatus).toBe("degraded");
+    const failure = { status: 503, reasonCode: "connection_unhealthy", details: { lastError } };
+    await expect(testCall()).rejects.toMatchObject(failure);
+    await expect(call()).rejects.toMatchObject(failure);
+    expect(methods.filter(method => method === "tools/list")).toHaveLength(1);
+    expect(methods).not.toContain("tools/call");
   });
 
   it("shares one failed inline check across MCP and REST test calls", async () => {

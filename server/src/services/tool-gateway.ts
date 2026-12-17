@@ -1956,7 +1956,7 @@ export function createToolGatewayService(
           eq(toolConnections.transport, "mcp_remote"),
           eq(toolApplications.type, "mcp_http"),
           ne(toolConnections.credentialPolicy, "per_user"),
-          eq(toolConnections.healthStatus, "error"),
+          inArray(toolConnections.healthStatus, ["error", "degraded"]),
         ) : undefined,
         eq(toolConnections.credentialPolicy, "per_user"),
         eq(toolConnections.transport, "plugin"),
@@ -3651,7 +3651,9 @@ export function createToolGatewayService(
   ) {
     const id = connection.id;
     let check = inlineHealthChecks.get(id);
-    if (!check) {
+    // Insufficient scope requires reconnecting. Preserve degraded health and
+    // report the stored failure without starting another discovery request.
+    if (!check && connection.healthStatus === "error") {
       check = checkRemoteHealth(id, session.agentId).finally(() => {
         setTimeout(() => inlineHealthChecks.delete(id), inlineHealthCooldownMs).unref();
       });
@@ -8529,7 +8531,7 @@ export function createToolGatewayService(
   ): Promise<RemoteHttpExecutionResult> {
     let remote = await resolveConnectedRemoteTool(session, tool);
     if (tool.providerType === "mcp_remote_http" && remote.connection.credentialPolicy !== "per_user" &&
-        remote.connection.healthStatus === "error") {
+        ["error", "degraded"].includes(remote.connection.healthStatus)) {
       await resolveConnectionGrant(session, remote.connection, false);
       remote = await ensureRemoteHealth(session, tool, remote.connection);
     }
