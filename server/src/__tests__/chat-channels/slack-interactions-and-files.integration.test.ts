@@ -280,6 +280,33 @@ describeEmbeddedPostgres("chat channels: slack interactions and files", () => {
     return { check, runId, issueId: publication.issueId };
   }
 
+  it("allows issue key share while a milestone snapshot waits for the run", async () => {
+    const { check, runId, issueId } = await terminalMilestoneFixture();
+    let snapshot: Promise<string | null> | undefined;
+    try {
+      await db.transaction(async (tx) => {
+        await tx.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId)).for("update");
+        snapshot = check();
+        // Wait until the snapshot holds the issue and blocks on our run.
+        // NOWAIT exposes the cycle even if a deadlock victim would retry.
+        await vi.waitFor(async () => {
+          const [row] = await tx.execute<{ blocked: boolean }>(sql`
+            select exists (
+              select 1 from pg_locks
+              where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
+            ) as blocked
+          `);
+          expect(row!.blocked).toBe(true);
+        }, { timeout: 5000, interval: 10 });
+        const rows = await tx.select().from(issues).where(eq(issues.id, issueId)).for("key share", { noWait: true });
+        expect(rows).toHaveLength(1);
+      });
+    } finally {
+      // Release the run before joining the blocked transaction, even on failure.
+      if (snapshot) await expect(snapshot).resolves.toBe("Run reached a terminal state before progress delivery");
+    }
+  });
+
   it.each(["40P01", "40001"])("retries a milestone snapshot after %s", async (code) => {
     const { check } = await terminalMilestoneFixture();
     const transaction = vi.spyOn(db, "transaction").mockRejectedValueOnce(
