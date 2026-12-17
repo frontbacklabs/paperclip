@@ -565,6 +565,10 @@ export class ToolGatewayHttpError extends Error {
   }
 }
 
+// Only a local pre-dispatch failure can release a retry key. A provider
+// returning the same reason code may already have performed the action.
+class RemoteHealthCheckError extends ToolGatewayHttpError {}
+
 /** Repeated discovery rows are one tool; conflicting bindings stay ambiguous. */
 export function deduplicateToolDescriptors(tools: readonly ToolGatewayDescriptor[]): ToolGatewayDescriptor[] {
   const unique = new Map<string, ToolGatewayDescriptor>();
@@ -3662,7 +3666,7 @@ export function createToolGatewayService(
     await check;
     const current = await resolveConnectedRemoteTool(session, tool);
     if (current.connection.healthStatus !== "ok" && current.connection.healthStatus !== "healthy") {
-      throw new ToolGatewayHttpError(503, "Remote MCP connection is unhealthy", "connection_unhealthy", {
+      throw new RemoteHealthCheckError(503, "Remote MCP connection is unhealthy", "connection_unhealthy", {
         connectionId: id, lastError: current.connection.lastError,
       });
     }
@@ -10657,7 +10661,7 @@ export function createToolGatewayService(
             : {}),
         },
       });
-      if (!args.approvedClaim && err instanceof ToolGatewayHttpError && reasonCode === "connection_unhealthy") throw err;
+      if (!args.approvedClaim && err instanceof RemoteHealthCheckError) throw err;
       return {
         decision: "allowed" as const,
         invocationId: args.invocationId,
@@ -14702,6 +14706,7 @@ export function createToolGatewayService(
                 : status === 429
                   ? "rate_limited"
                   : "failed",
+            ...(normalizedError instanceof RemoteHealthCheckError ? { idempotencyKey: null } : {}),
             errorCode: reasonCode,
             errorMessage: message,
             completedAt,

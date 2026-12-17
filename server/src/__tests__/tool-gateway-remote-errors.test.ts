@@ -335,7 +335,8 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: remote errors and eli
     const tools = await gateway.listToolsForSession(session.token);
     const name = tools.find(tool => tool.catalogEntryId === catalogEntry.id)!.name;
     const sibling = tools.find(tool => tool.upstreamToolName === "read_status")!.name;
-    const call = (tool = name, parameters = {}) => gateway.executeTool({ sessionToken: session.token, tool, parameters });
+    const call = (tool = name, parameters = {}, idempotencyKey?: string) =>
+      gateway.executeTool({ sessionToken: session.token, tool, parameters, idempotencyKey });
     const testCall = (toolName = catalogEntry.toolName) => gateway.executeTestCall({
       companyId: company.id, connectionId: connection.id, agentId: agent.id, userId: "board-user", toolName, parameters: {},
     });
@@ -419,6 +420,20 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: remote errors and eli
     });
     expect(methods.filter(method => method === "tools/list" || method === "tools/call"))
       .toEqual(["tools/list", "tools/call"]);
+  });
+
+  it("releases the retry key when a health probe prevents dispatch", async () => {
+    const { setError, server, methods, call, connection, name } = await remoteHealthFixture();
+    const key = randomUUID();
+    await setError();
+    server.listStatus = 503;
+    await expect(call(name, {}, key)).rejects.toMatchObject({ reasonCode: "connection_unhealthy" });
+    expect(methods).not.toContain("tools/call");
+    await db.update(toolConnections).set({ healthStatus: "ok", lastError: null })
+      .where(eq(toolConnections.id, connection.id));
+    await expect(call(name, {}, key)).resolves.toMatchObject({ status: "completed" });
+    await expect(call(name, {}, key)).resolves.toMatchObject({ status: "replayed" });
+    expect(methods.filter(method => method === "tools/call")).toHaveLength(1);
   });
 
   it("shares one failed inline check across MCP and REST test calls", async () => {

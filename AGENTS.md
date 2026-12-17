@@ -619,6 +619,7 @@ delete the rule instead of carrying a parallel fork divergence.
    "does not probe an errored connection for denied callers",
    "keeps known tools unavailable after an insufficient-scope recovery probe",
    "recovers an ask-first test call only after approval",
+   "releases the retry key when a health probe prevents dispatch",
    "shares one failed inline check across MCP and REST test calls",
    "rechecks an on-demand target after the 30 second cooldown",
    "confirms HTTP %i with a failing connection check".
