@@ -374,6 +374,42 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: oauth and plugins", (
     expect(refreshed).toEqual(upstreamFailure ? [grants[1]!.id] : [grants[1]!.id, grants[0]!.id]);
   });
 
+  it("keeps personal OAuth retries independent of organization discovery", async () => {
+    const { company, agent, run, issue } = await createRunFixture(db);
+    const { connection } = await createRemoteMcpToolFixture(db, company.id);
+    await db.update(toolConnections).set({ credentialPolicy: "per_user_with_fallback",
+      authKind: "oauth", credentialSource: "paperclip_vault" }).where(eq(toolConnections.id, connection.id));
+    await db.insert(companyMemberships).values({ companyId: company.id, principalId: "owner",
+      principalType: "user", membershipRole: "member", status: "active" });
+    await initializeRunIdentity(db, { companyId: company.id, runId: run.id, issueId: issue.id,
+      responsibleUserId: "owner", cause: "instruction" });
+    const [grant] = await db.insert(connectionGrants).values({ companyId: company.id, connectionId: connection.id,
+      kind: "user", subjectUserId: "owner", status: "active", credentialSecretRefs: [] }).returning();
+    await db.insert(toolPolicies).values(readPolicyRow(company, "Allow reads"));
+    const methods: string[] = [];
+    let refreshed = false;
+    const gateway = createTestToolGatewayService(db, {
+      oauthGrantRefresher: async ({ grantId, forceRefresh }) => {
+        expect(grantId).toBe(grant.id);
+        if (forceRefresh) refreshed = true;
+        return grant;
+      },
+      remoteHttpRequest: async (_url, init) => {
+        const { method, id } = JSON.parse(String(init.body));
+        methods.push(method);
+        if (method !== "tools/call" || !refreshed) return new Response(null, { status: 401 });
+        return Response.json({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "ok" }] } });
+      },
+    });
+    const session = await gateway.createSession(runSessionInput(company, agent, run));
+    const tool = (await gateway.listToolsForSession(session.token)).find(t => t.providerType === "mcp_remote_http")!;
+    const call = () => gateway.executeTool({ sessionToken: session.token, tool: tool.name, parameters: {} });
+    await expect(call()).rejects.toMatchObject({ reasonCode: "oauth_refreshed_retry_required" });
+    expect(methods).toEqual(["tools/call"]);
+    await expect(call()).resolves.toMatchObject({ status: "completed" });
+    expect(methods).toEqual(["tools/call", "tools/call"]);
+  });
+
   it("refreshes customer OAuth after a session 401 without replaying the call, then uses a fresh session on explicit retry", async () => {
     const { company, agent, run } = await createRunFixture(db);
     const { connection } = await createRemoteMcpToolFixture(db, company.id);

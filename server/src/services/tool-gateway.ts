@@ -8579,6 +8579,9 @@ export function createToolGatewayService(
     // unhealthy. The invocation still records/returns its error; catalog refresh
     // handles service availability, and grant checks remain authoritative.
     const confirmCallAuthorization = async () => {
+      // Shared discovery uses the organization grant. A personal token
+      // rejection on a fallback connection says nothing about that grant.
+      if (grant.kind === "user") return;
       if (!workspaceTarget && connection.credentialPolicy !== "per_user") {
         await checkRemoteHealth(connection.id, session.agentId);
       }

@@ -622,4 +622,5 @@ delete the rule instead of carrying a parallel fork divergence.
    "rechecks an on-demand target after the 30 second cooldown",
    "confirms HTTP %i with a failing connection check".
    In `server/src/__tests__/tool-gateway-oauth-and-plugins.test.ts`
+   "keeps personal OAuth retries independent of organization discovery",
    "refreshes customer OAuth after a session 401 without replaying the call, then uses a fresh session on explicit retry".
