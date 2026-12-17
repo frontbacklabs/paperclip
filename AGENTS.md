@@ -446,3 +446,21 @@ delete the rule instead of carrying a parallel fork divergence.
    "spaces repeated live reads and combines pending task IDs".
    `ui/src/context/LiveUpdatesProvider.fanout.test.ts`
    "refreshes ambient lists after one normal batch when the company is quiet".
+
+17. **Chat publication pre-send failures retry instead of delivery_unknown.**
+   Under `server/src/services/chat-channels/`, `processSelectedPublication` in
+   `publications/worker.ts` must report `not_started` through both failure
+   paths until `postSafePublication` starts. Keep ambiguous sends quarantined.
+   In `publication-replacement.ts`, `runOwnershipMilestoneSupersessionReason`
+   uses `retryTransientCommitConflict` from `transient-conflict-retry.ts` for
+   the snapshot only. Lock the issue FOR NO KEY UPDATE before the run FOR
+   UPDATE so run-start foreign key checks can take KEY SHARE.
+   Upstream paperclipai/paperclip#24124 is open. Taking upstream's version
+   can turn a pre-send deadlock into a delivery_unknown head that stalls
+   all later Slack replies in that thread. Candidate for upstreaming.
+   Regression tests in `server/src/__tests__/chat-channels/slack-interactions-and-files.integration.test.ts`:
+   "backs off before provider invocation when %s throws",
+   "keeps ambiguous Slack delivery unknown after provider invocation",
+   "retries a milestone snapshot after %s",
+   "propagates a non-transient milestone snapshot error immediately",
+   "allows issue key share while a milestone snapshot waits for the run".
