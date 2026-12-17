@@ -10657,7 +10657,7 @@ export function createToolGatewayService(
             : {}),
         },
       });
-      if (err instanceof ToolGatewayHttpError && reasonCode === "connection_unhealthy") throw err;
+      if (!args.approvedClaim && err instanceof ToolGatewayHttpError && reasonCode === "connection_unhealthy") throw err;
       return {
         decision: "allowed" as const,
         invocationId: args.invocationId,
@@ -10782,7 +10782,8 @@ export function createToolGatewayService(
       connectionRevision = await toolApprovalConnectionRevision(db, invocation.companyId,
         invocation.connectionId, signedPayload.approvalSnapshot);
       const tool = (await connectedMcpToolsForConnection(invocation.companyId, invocation.connectionId))
-        .find(candidate => candidate.name === invocation.toolName || candidate.upstreamToolName === invocation.toolName);
+        .find(candidate => candidate.name === invocation.toolName || candidate.upstreamToolName === invocation.toolName) ??
+        await recoverRemoteTool(session, invocation.toolName, invocation.connectionId);
       if (!tool) throw new ToolGatewayHttpError(404, `Tool "${invocation.toolName}" is no longer connected`, "tool_not_found");
       // A view's held call runs only while its tool is still callable from apps.
       if (mcpAppViewCall && !mcpAppToolCallableFromApp((asRecord(tool.providerMetadata)?.ui ?? null) as McpAppToolUi | null)) {

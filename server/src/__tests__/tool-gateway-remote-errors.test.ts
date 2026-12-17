@@ -403,6 +403,24 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: remote errors and eli
     expect(methods).not.toContain("tools/call");
   });
 
+  it("recovers an ask-first test call only after approval", async () => {
+    const { connection, setError, methods, testCall, gateway } = await remoteHealthFixture();
+    await setError();
+    await db.insert(toolPolicies).values({
+      companyId: connection.companyId, name: "Ask before recovery", policyType: "require_approval",
+      priority: 1, selectors: { riskLevel: "read" },
+    });
+    const pending = await testCall();
+    expect(pending.decision).toBe("ask_first");
+    if (pending.decision !== "ask_first") throw new Error("Expected pending approval");
+    expect(methods).toEqual([]);
+    await gateway.approveActionRequest({
+      companyId: connection.companyId, actionRequestId: pending.actionRequestId, actor: { userId: "board-user" },
+    });
+    expect(methods.filter(method => method === "tools/list" || method === "tools/call"))
+      .toEqual(["tools/list", "tools/call"]);
+  });
+
   it("shares one failed inline check across MCP and REST test calls", async () => {
     const { server, methods, call, testCall, health, setError, connection, gateway, agent, catalogEntry } = await remoteHealthFixture();
     await setError();
