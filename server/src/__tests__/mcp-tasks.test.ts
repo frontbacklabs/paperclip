@@ -353,6 +353,24 @@ const support = await getEmbeddedPostgresTestSupport();
     expect(row!.deliveredAt).toBeNull();
   });
 
+  it("keeps a pending task's key when health blocks collection", async () => {
+    const server = taskServer();
+    const { call, connected, org } = await setup(server);
+    const idempotencyKey = "pending-build";
+    await expect(call("build", { timeoutMs: 400, idempotencyKey })).rejects.toMatchObject({ reasonCode: "provider_task_pending" });
+    const changeHealth = (healthStatus: "degraded" | "ok") => db.update(toolConnections)
+      .set({ healthStatus }).where(eq(toolConnections.id, connected.connectionId));
+    await changeHealth("degraded");
+    await expect(call("build", { idempotencyKey })).rejects.toMatchObject({ reasonCode: "connection_unhealthy" });
+    const keyed = (await db.select().from(toolInvocations).where(eq(toolInvocations.companyId, org.id)))
+      .find(invocation => invocation.idempotencyKey === idempotencyKey);
+    expect(keyed).toBeDefined();
+    await changeHealth("ok");
+    server.finish();
+    await expect(call("build", { idempotencyKey })).resolves.toMatchObject({ status: "completed" });
+    expect(server.count("tools/call")).toBe(1);
+  });
+
   it("attaches a retry with the same idempotency key to its task", async () => {
     const server = taskServer();
     const { call, rows } = await setup(server);
