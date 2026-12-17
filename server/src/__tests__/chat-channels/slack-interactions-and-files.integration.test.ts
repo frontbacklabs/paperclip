@@ -257,6 +257,48 @@ describeEmbeddedPostgres("chat channels: slack interactions and files", () => {
     return { ...fixture, storage, runtime, service, lanes, enqueue, cleanup };
   }
 
+  async function terminalMilestoneFixture() {
+    const fixture = await publicationLaneFixture(1);
+    onTestFinished(fixture.cleanup);
+    const publication = await fixture.enqueue(0, "Working", 0, { text: "Working", progressState: "working" });
+    const runId = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: runId,
+      companyId: fixture.companyId,
+      agentId: fixture.assignedAgentId,
+      status: "succeeded",
+      contextSnapshot: { issueId: publication.issueId },
+    });
+    const { runOwnershipMilestoneSupersessionReason } = replacement.createChatPublicationReplacement(db, {
+      endpointRecord: async () => null,
+      authorizeRetainedChatSourcePublication: async () => true,
+    });
+    const check = () => runOwnershipMilestoneSupersessionReason({
+      ...publication,
+      idempotencyKey: `run:${runId}:working:${publication.endpointId}`,
+    });
+    return { check, runId, issueId: publication.issueId };
+  }
+
+  it.each(["40P01", "40001"])("retries a milestone snapshot after %s", async (code) => {
+    const { check } = await terminalMilestoneFixture();
+    const transaction = vi.spyOn(db, "transaction").mockRejectedValueOnce(
+      new Error("query failed", { cause: Object.assign(new Error("transaction conflict"), { code }) }),
+    );
+    onTestFinished(() => { transaction.mockRestore(); });
+    await expect(check()).resolves.toBe("Run reached a terminal state before progress delivery");
+    expect(transaction).toHaveBeenCalledTimes(2);
+  });
+
+  it("propagates a non-transient milestone snapshot error immediately", async () => {
+    const { check } = await terminalMilestoneFixture();
+    const error = Object.assign(new Error("query failed"), { code: "P0001" });
+    const transaction = vi.spyOn(db, "transaction").mockRejectedValueOnce(error);
+    onTestFinished(() => { transaction.mockRestore(); });
+    await expect(check()).rejects.toBe(error);
+    expect(transaction).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["runOwnershipMilestoneSupersessionReason", "closeProgressToReplace"] as const)(
     "backs off before provider invocation when %s throws",
     async (method) => {

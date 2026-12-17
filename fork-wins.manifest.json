@@ -297,9 +297,11 @@
       "server/src/services/chat-channels/publications/worker.ts": [
         "lastPublicationAt: committedAt",
         "tx.insert(chatMessageLinks)",
-        "POST_SEND_COMMIT_ATTEMPTS = 4",
-        "code === \"40P01\" || code === \"40001\"",
-        "retryTransientCommitConflict("
+        "retryTransientCommitConflict(() => db.transaction("
+      ],
+      "server/src/services/chat-channels/transient-conflict-retry.ts": [
+        "TRANSIENT_CONFLICT_ATTEMPTS = 4",
+        "code === \"40P01\" || code === \"40001\""
       ],
       "server/src/services/chat-channels/slack/file-receipts.ts": [
         "stageSlackFilePublicationSuccess",
