@@ -252,6 +252,7 @@ import {
   type McpFormElicitation,
 } from "./mcp-elicitation.js";
 import {
+  toolAccessService,
   projectedConnectionHeaders,
   projectedConnectionToolArguments,
   projectedConnectionToolInputSchema,
@@ -1935,7 +1936,7 @@ export function createToolGatewayService(
     return [...BUILTIN_TOOLS, ...plugin.filter((tool) => allowed.has(legacyToolPluginKey(tool) ?? ""))];
   }
 
-  function connectedMcpConnectionFilter(companyId: string) {
+  function connectedMcpConnectionFilter(companyId: string, includeErroredRemote: boolean) {
     return and(
       eq(toolConnections.companyId, companyId),
       inArray(toolConnections.transport, ["mcp_remote", "local_stdio", "rest_api", "plugin"]),
@@ -1951,6 +1952,12 @@ export function createToolGatewayService(
       // retryably while it is down, so a stale error must not hide the tools.
       or(
         inArray(toolConnections.healthStatus, ["ok", "healthy"]),
+        includeErroredRemote ? and(
+          eq(toolConnections.transport, "mcp_remote"),
+          eq(toolApplications.type, "mcp_http"),
+          ne(toolConnections.credentialPolicy, "per_user"),
+          eq(toolConnections.healthStatus, "error"),
+        ) : undefined,
         eq(toolConnections.credentialPolicy, "per_user"),
         eq(toolConnections.transport, "plugin"),
         sql`(exists (select 1 from ${connectionGrants} where ${connectionGrants.companyId} = ${companyId}
@@ -1980,6 +1987,7 @@ export function createToolGatewayService(
     companyId: string,
     scope?: { connectionIds: ReadonlySet<string>; preserveToolNames?: true },
     exact?: ReturnType<typeof exactConnectedToolScope>,
+    includeErroredRemote = false,
   ): Promise<ToolGatewayDescriptor[]> {
     if (scope?.connectionIds.size === 0) return [];
     // Equal gateway base names require the same short connection UUID. Include
@@ -2027,7 +2035,7 @@ export function createToolGatewayService(
               eq(toolCatalogEntries.entryKind, "tool"),
               eq(toolCatalogEntries.status, "active"),
               isNull(toolCatalogEntries.quarantinedAt),
-              connectedMcpConnectionFilter(companyId),
+              connectedMcpConnectionFilter(companyId, includeErroredRemote),
               connectionScope,
             ),
           )
@@ -2052,7 +2060,7 @@ export function createToolGatewayService(
           .where(
             and(
               inArray(toolConnections.id, connectionIds),
-              connectedMcpConnectionFilter(companyId),
+              connectedMcpConnectionFilter(companyId, includeErroredRemote),
             ),
           ));
         return { connectionRows, catalogRows };
@@ -3593,6 +3601,78 @@ export function createToolGatewayService(
     return tool;
   }
 
+  const inlineHealthChecks = new Map<string, Promise<void>>();
+  const inlineHealthCooldownMs = 30_000;
+
+  let healthService: ReturnType<typeof toolAccessService> | undefined;
+  async function checkRemoteHealth(connectionId: string, agentId: string | null) {
+    try {
+      healthService ??= toolAccessService(db, { ...options, now: undefined });
+      await healthService.checkHealth(connectionId, agentId
+        ? { actorType: "agent", actorId: agentId }
+        : { actorType: "system" });
+    } catch {
+      // checkHealth persists the sanitized failure before throwing. Keep the
+      // original call error, and read the current health on a recovery attempt.
+    }
+  }
+
+  // Only retry a catalog miss. Keep normal tool naming, visibility and listing
+  // intact, and never start a probe for an unknown or inactive tool.
+  async function recoverRemoteTool(session: ToolGatewaySession, name: string, connectionId?: string) {
+    const { companyId } = session;
+    if (!connectionId && name !== "run_tool" && !name.startsWith("mcp.") && !mayBeBoundedMcpToolName(name)) {
+      return undefined;
+    }
+    const candidates = await connectedMcpToolsForCompany(
+      companyId,
+      connectionId ? { connectionIds: new Set([connectionId]), preserveToolNames: true } : undefined,
+      connectionId ? undefined : exactConnectedToolScope(name),
+      true,
+    );
+    // An errored connection may be the only source of on-demand tools.
+    // run_tool resolves its named target through findToolForSession as well.
+    if (!connectionId && name === "run_tool" && candidates.some(candidate =>
+      isModelVisibleTool(candidate) && isOnDemandRemoteTool(candidate))) {
+      return VIRTUAL_TOOLS.find(candidate => candidate.name === name);
+    }
+    const matches = (candidate: ToolGatewayDescriptor) => candidate.providerType === "mcp_remote_http" &&
+      (connectionId ? candidate.name === name || candidate.upstreamToolName === name
+        : candidate.name === name && isModelVisibleTool(candidate));
+    const tool = candidates.find(matches);
+    if (!tool?.connectionId) return undefined;
+
+    const id = tool.connectionId;
+    const readHealth = async () => (await db.select({
+      healthStatus: toolConnections.healthStatus, lastError: toolConnections.lastError,
+    }).from(toolConnections).where(and(
+      eq(toolConnections.companyId, companyId), eq(toolConnections.id, id),
+      eq(toolConnections.status, "active"), eq(toolConnections.enabled, true),
+      eq(toolConnections.transport, "mcp_remote"), ne(toolConnections.credentialPolicy, "per_user"),
+    )))[0];
+    let current = await readHealth();
+    if (current?.healthStatus === "error") {
+      let check = inlineHealthChecks.get(id);
+      if (!check) {
+        check = checkRemoteHealth(id, session.agentId).finally(() => {
+          setTimeout(() => inlineHealthChecks.delete(id), inlineHealthCooldownMs).unref();
+        });
+        inlineHealthChecks.set(id, check);
+      }
+      await check;
+      current = await readHealth();
+    }
+    if (!current) return undefined;
+    if (current.healthStatus !== "ok" && current.healthStatus !== "healthy") {
+      throw new ToolGatewayHttpError(503, "Remote MCP connection is unhealthy", "connection_unhealthy", {
+        connectionId: id, lastError: current.lastError,
+      });
+    }
+    // A live probe can outlast a catalog update or a disconnect.
+    return (await connectedMcpToolsForConnection(companyId, id, tool.upstreamToolName))
+      .find(candidate => candidate.catalogEntryId === tool.catalogEntryId && matches(candidate));
+  }
+
   async function findToolForSession(
     session: ToolGatewaySession,
     toolName: string,
@@ -3613,7 +3693,8 @@ export function createToolGatewayService(
           (candidate.providerType !== "paperclip_self" &&
             candidate.providerType !== "paperclip_plugin"),
       )
-      .find((candidate) => candidate.name === toolName);
+      .find((candidate) => candidate.name === toolName) ??
+      await recoverRemoteTool(session, toolName);
     if (!tool) {
       throw new ToolGatewayHttpError(
         404,
@@ -8498,6 +8579,11 @@ export function createToolGatewayService(
     // One service's call failure is not evidence that every Google endpoint is
     // unhealthy. The invocation still records/returns its error; catalog refresh
     // handles service availability, and grant checks remain authoritative.
+    const confirmCallAuthorization = async () => {
+      if (!workspaceTarget && connection.credentialPolicy !== "per_user") {
+        await checkRemoteHealth(connection.id, session.agentId);
+      }
+    };
     const markCallHealth = (status: Parameters<typeof markRemoteConnectionHealth>[1], message: string) =>
       workspaceTarget && status !== "ok" ? Promise.resolve() : markRemoteConnectionHealth(connection, status, message);
     if (isGoogleWorkspaceUnifiedSlug(connection.config.sourceTemplateKey)
@@ -8595,6 +8681,7 @@ export function createToolGatewayService(
             refreshedResponse.headers.get("x-request-id") ??
             refreshedResponse.headers.get("traceparent"),
         };
+        await confirmCallAuthorization();
         // AWS credentials are minted, not OAuth tokens: say what actually happened.
         const minted = isAwsMcpConnection(connection);
         throw new ToolGatewayHttpError(
@@ -9098,10 +9185,14 @@ export function createToolGatewayService(
         });
       }
       if (!response.ok) {
-        // Session expiration is recoverable on an explicit retry. Marking the
-        // connection unhealthy here would hide every tool and prevent it.
+        // A filter can reject just this request body. Confirm shared health
+        // with a live list, without replaying the potentially mutating call.
         if (response.status === 401 || response.status === 403) {
-          await markCallHealth("error", "Remote MCP server returned an HTTP error.");
+          if (connection.credentialPolicy === "per_user") {
+            await markCallHealth("error", "Remote MCP server returned an HTTP error.");
+          } else {
+            await confirmCallAuthorization();
+          }
         }
         throw new ToolGatewayHttpError(
           502,
@@ -9300,10 +9391,9 @@ export function createToolGatewayService(
               suspendedOwner ? { suspendedOwner } : undefined,
             )
           : undefined;
-        await markCallHealth(
-          "ok",
-          "Remote MCP server responded to tools/call.",
-        );
+        if (!result.data.isError || connection.credentialPolicy === "per_user") {
+          await markCallHealth("ok", "Remote MCP server responded to tools/call.");
+        }
         const errorDetails = workspaceTarget?.transport === "google_mcp" && result.data.isError ? googleWorkspaceMcpErrorDetails(callResult, { readOnly: tool.risk === "read" }) : undefined;
         return { result, sourceTemplateKey, ...(errorDetails ? { errorDetails } : {}), failureInstructions, headerSummary, execution };
       }
@@ -9322,7 +9412,8 @@ export function createToolGatewayService(
           execution: error.details.execution ?? execution,
         });
       }
-      if (controller.signal.aborted || (error instanceof Error && error.name === "AbortError")) {
+      if (!(error instanceof ToolGatewayHttpError && error.reasonCode === "mcp_remote_status") &&
+          (controller.signal.aborted || (error instanceof Error && error.name === "AbortError"))) {
         if (mcpSession) forgetMcpHttpSession(mcpSession);
         execution.failureKind = "invocation_timeout";
         const timeoutMessage = workspaceTarget?.write
@@ -12683,7 +12774,7 @@ export function createToolGatewayService(
         (candidate) =>
           candidate.name === input.toolName ||
           candidate.upstreamToolName === input.toolName,
-      );
+      ) ?? await recoverRemoteTool(session, input.toolName, input.connectionId);
       if (!tool) {
         throw new ToolGatewayHttpError(
           404,

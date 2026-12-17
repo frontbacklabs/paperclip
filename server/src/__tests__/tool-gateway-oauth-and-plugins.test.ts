@@ -179,17 +179,16 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: oauth and plugins", (
       evict,
     };
     const authorizationHeaders: string[] = [];
+    const methods: string[] = [];
     const gateway = createTestToolGatewayService(db, {
       vercelConnectClient,
       remoteHttpRequest: async (_url, init) => {
         authorizationHeaders.push(new Headers(init.headers).get("authorization") ?? "");
-        if (authorizationHeaders.length === 1) return new Response(null, { status: 401 });
-        const requestBody = JSON.parse(String(init.body)) as { id: string };
-        return new Response(JSON.stringify({
-          jsonrpc: "2.0",
-          id: requestBody.id,
-          result: { content: [{ type: "text", text: "posthog result" }] },
-        }), { status: 200, headers: { "content-type": "application/json" } });
+        const { method, id } = JSON.parse(String(init.body));
+        methods.push(method);
+        if (method === "tools/list") return Response.json({ jsonrpc: "2.0", id, result: { tools: [] } });
+        if (method === "tools/call") return new Response(null, { status: 401 });
+        return new Response(null, { status: 400 });
       },
     });
     const session = await gateway.createSession(runSessionInput(company, agent, run));
@@ -217,8 +216,11 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: oauth and plugins", (
       reasonCode: "oauth_refreshed_retry_required",
     });
 
-    expect(authorizationHeaders).toEqual(["Bearer stale-provider-bearer"]);
-    expect(getToken).toHaveBeenCalledTimes(2);
+    expect(methods.filter(method => method === "tools/call")).toHaveLength(1);
+    expect(methods.at(-1)).toBe("tools/list");
+    expect(authorizationHeaders[0]).toBe("Bearer stale-provider-bearer");
+    expect(authorizationHeaders.slice(1).every(header => header === "Bearer fresh-provider-bearer")).toBe(true);
+    expect(getToken).toHaveBeenCalledTimes(3);
     expect(getToken.mock.calls[1]?.[1]).toEqual({ forceRefresh: true });
     expect(evict).toHaveBeenCalledTimes(1);
 
@@ -459,6 +461,9 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: oauth and plugins", (
           } });
         }
         if (requestBody.method === "notifications/initialized") return new Response(null, { status: 202 });
+        if (requestBody.method === "tools/list") {
+          return Response.json({ jsonrpc: "2.0", id: requestBody.id, result: { tools: [] } });
+        }
         callDispatches += 1;
         if (callDispatches === 1) return new Response(null, { status: 401 });
         return new Response(JSON.stringify({
@@ -485,8 +490,9 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: oauth and plugins", (
     expect(callDispatches).toBe(1);
     expect(requests.map(({ method }) => method)).toEqual([
       "initialize", "notifications/initialized", "tools/call",
+      "initialize", "notifications/initialized", "tools/list",
     ]);
-    expect(requests.every((request) => request.authorization === "Bearer stale-customer-token")).toBe(true);
+    expect(requests.slice(0, 3).every((request) => request.authorization === "Bearer stale-customer-token")).toBe(true);
     expect(requests[2]).toMatchObject({ sessionId: "stale-session", protocolVersion: "2025-06-18" });
 
     const result = await execute();
@@ -494,10 +500,11 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: oauth and plugins", (
     expect(callDispatches).toBe(2);
     expect(requests.map(({ method }) => method)).toEqual([
       "initialize", "notifications/initialized", "tools/call",
+      "initialize", "notifications/initialized", "tools/list",
       "initialize", "notifications/initialized", "tools/call",
     ]);
     expect(requests.slice(3).every((request) => request.authorization === "Bearer fresh-customer-token")).toBe(true);
-    expect(requests[5]).toMatchObject({ sessionId: "fresh-session", protocolVersion: "2025-06-18" });
+    expect(requests[8]).toMatchObject({ sessionId: "fresh-session", protocolVersion: "2025-06-18" });
     expect(oauthGrantRefresher).toHaveBeenCalledTimes(3);
     expect(vi.mocked(oauthGrantRefresher).mock.calls.some(([input]) => input.forceRefresh === true)).toBe(true);
   });

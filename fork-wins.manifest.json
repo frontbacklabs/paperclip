@@ -528,5 +528,36 @@
         "refreshes ambient lists after one normal batch when the company is quiet"
       ]
     }
+  },
+  {
+    "rule": 14,
+    "title": "Isolate remote MCP call errors and recover known tools inline.",
+    "files": {
+      "server/src/services/tool-gateway.ts": [
+        "await confirmCallAuthorization();",
+        "await healthService.checkHealth(connectionId",
+        "if (!result.data.isError || connection.credentialPolicy === \"per_user\")",
+        "includeErroredRemote ? and(",
+        "await recoverRemoteTool(session, toolName)",
+        "await recoverRemoteTool(session, input.toolName, input.connectionId)",
+        "inlineHealthCooldownMs = 30_000",
+        "inlineHealthChecks.get(id)",
+        "\"connection_unhealthy\"",
+        "connectionId: id, lastError: current.lastError"
+      ]
+    },
+    "tests": {
+      "server/src/__tests__/tool-gateway-remote-errors.test.ts": [
+        "keeps the same and sibling tools usable after HTTP 500 and 403",
+        "leaves health untouched on a tool error result",
+        "recovers an errored remote connection before the next call",
+        "shares one failed inline check across MCP and REST test calls",
+        "rechecks an on-demand target after the 30 second cooldown",
+        "confirms HTTP %i with a failing connection check"
+      ],
+      "server/src/__tests__/tool-gateway-oauth-and-plugins.test.ts": [
+        "refreshes customer OAuth after a session 401 without replaying the call, then uses a fresh session on explicit retry"
+      ]
+    }
   }
 ]

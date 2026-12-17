@@ -598,3 +598,25 @@ delete the rule instead of carrying a parallel fork divergence.
    "spaces repeated live reads and combines pending task IDs".
    `ui/src/context/LiveUpdatesProvider.fanout.test.ts`
    "refreshes ambient lists after one normal batch when the company is quiet".
+
+14. **Isolate remote MCP call errors and recover known tools inline.**
+   A provider can reject one request body with 403 while accepting other
+   calls. In `server/src/services/tool-gateway.ts`, keep
+   `executeRemoteHttpTool` and `confirmCallAuthorization` using the live
+   `toolAccessService.checkHealth` probe after a shared 401/403. A tool
+   error result must not record a successful health check. Keep
+   `connectedMcpConnectionFilter` strict for listing and let
+   `findToolForSession` and `executeTestCall` use `recoverRemoteTool`
+   on a miss. Share `inlineHealthChecks` for 30 seconds and return
+   `connection_unhealthy` with the connection ID and last error on failure.
+   Taking upstream would hide all sibling tools behind misleading 404s
+   until the next scheduled check. Candidate for upstreaming.
+   Regression coverage in `server/src/__tests__/tool-gateway-remote-errors.test.ts`
+   "keeps the same and sibling tools usable after HTTP 500 and 403",
+   "leaves health untouched on a tool error result",
+   "recovers an errored remote connection before the next call",
+   "shares one failed inline check across MCP and REST test calls",
+   "rechecks an on-demand target after the 30 second cooldown",
+   "confirms HTTP %i with a failing connection check".
+   In `server/src/__tests__/tool-gateway-oauth-and-plugins.test.ts`
+   "refreshes customer OAuth after a session 401 without replaying the call, then uses a fresh session on explicit retry".
