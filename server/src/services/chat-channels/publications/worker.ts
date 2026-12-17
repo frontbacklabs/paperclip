@@ -443,6 +443,7 @@ export function createChatPublicationWorker(db: Db, options: PublicationWorkerOp
     if (earlierOpenPublication) return;
     if (await tryProcessTeamsFilePublication(publication)) return;
     await withPublicationAttemptLease(publication, async (publicationLease) => {
+      let providerInvocation: "possible" | "not_started" = "not_started";
       let providerAccepted = false;
       let publicationRuntimeContext: RuntimeContext | null = null;
       let failureHandledWithinCredentialLease = false;
@@ -450,7 +451,6 @@ export function createChatPublicationWorker(db: Db, options: PublicationWorkerOp
       const settlePublicationFailure = async (
         error: unknown,
         credentialLease?: CredentialMutationLeaseGuard,
-        providerInvocation: "possible" | "not_started" = "possible",
         preparationWait?: ChatPublicationPreparationWait,
       ) => {
         try {
@@ -822,13 +822,15 @@ export function createChatPublicationWorker(db: Db, options: PublicationWorkerOp
                 if (preparation == null || typeof preparation === "function") {
                   stageSlackForm = preparation;
                 } else {
-                  await settlePublicationFailure(new Error(preparation.reason), credentialLease, "not_started", preparation);
+                  await settlePublicationFailure(new Error(preparation.reason), credentialLease, preparation);
                   return;
                 }
               } catch (error) {
-                await settlePublicationFailure(error, credentialLease, "not_started");
+                await settlePublicationFailure(error, credentialLease);
                 return;
               }
+              // Draft reservation only prepares local state. Transport can now write to the provider.
+              providerInvocation = "possible";
               const sent = await postSafePublication({
                 endpoint: authorizationClaim.endpoint,
                 conversation: authorizationClaim.conversation,
