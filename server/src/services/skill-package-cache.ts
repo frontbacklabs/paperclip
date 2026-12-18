@@ -54,12 +54,12 @@ export async function trimSkillPackageCache(db: Db, companyId: string, directory
   let count = entries.length;
   const timeout = AbortSignal.timeout(10_000);
   const signal = cancellation ? AbortSignal.any([cancellation, timeout]) : timeout;
-  let attempted = 0;
+  // The last reader may need to trim a whole burst. Keep the time budget
+  // and stop on contention instead of limiting each successful pass to two.
   for (const entry of entries.sort((a, b) => a.lastUsed - b.lastUsed)) {
     if (bytes <= MAX_BYTES && count <= MAX_PACKAGES) break;
-    if (signal.aborted || attempted >= 2) break;
+    if (signal.aborted) break;
     if (entry.location === directory) continue;
-    attempted++;
     // A storage outage must not discard the last recoverable copy. Keep the
     // excess until the next cold fill can confirm a durable copy independently.
     if (byId.has(entry.id) && !await verifyDurable(entry.id, signal)) break;
@@ -71,7 +71,7 @@ export async function trimSkillPackageCache(db: Db, companyId: string, directory
       used.delete(entry.location);
       removed = true;
     });
-    if (!removed) continue;
+    if (!removed) break;
     bytes -= entry.bytes;
     count--;
   }
