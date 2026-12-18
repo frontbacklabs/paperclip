@@ -573,5 +573,58 @@
     "absentFiles": [
       ".github/dependabot.yml"
     ]
+  },
+  {
+    "rule": 16,
+    "title": "Chat publication pre-send failures retry instead of delivery_unknown.",
+    "files": {
+      "server/src/services/chat-channels/publications/worker.ts": [
+        {
+          "text": "let providerInvocation: \"possible\" | \"not_started\" = \"not_started\"",
+          "scope": "processSelectedPublication"
+        },
+        {
+          "text": "providerInvocation = \"possible\"",
+          "scope": "processSelectedPublication"
+        },
+        {
+          "text": "const sent = await postSafePublication(",
+          "scope": "processSelectedPublication"
+        },
+        {
+          "text": "credentialLease ?? publicationLease,\n            providerInvocation,",
+          "scope": "processSelectedPublication"
+        }
+      ],
+      "server/src/services/chat-channels/publication-replacement.ts": [
+        {
+          "text": "retryTransientCommitConflict(() => db.transaction(",
+          "scope": "runOwnershipMilestoneSupersessionReason"
+        },
+        {
+          "text": ".for(\"no key update\")",
+          "scope": "runOwnershipMilestoneSupersessionReason"
+        },
+        {
+          "text": ".for(\"update\")",
+          "scope": "runOwnershipMilestoneSupersessionReason"
+        }
+      ],
+      "server/src/services/chat-channels/transient-conflict-retry.ts": [
+        "TRANSIENT_CONFLICT_ATTEMPTS = 4",
+        "code === \"40P01\" || code === \"40001\"",
+        "!isTransientCommitConflict(error)",
+        "TRANSIENT_CONFLICT_RETRY_DELAY_MS * attempt"
+      ]
+    },
+    "tests": {
+      "server/src/__tests__/chat-channels/slack-interactions-and-files.integration.test.ts": [
+        "backs off before provider invocation when %s throws",
+        "keeps ambiguous Slack delivery unknown after provider invocation",
+        "retries a milestone snapshot after %s",
+        "propagates a non-transient milestone snapshot error immediately",
+        "allows issue key share while a milestone snapshot waits for the run"
+      ]
+    }
   }
 ]
