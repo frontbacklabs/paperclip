@@ -106,6 +106,40 @@ describe("LiveUpdatesProvider connection recovery", () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
+  it("reconciles final cost totals when the last subtask finishes before focus", async () => {
+    vi.stubGlobal("WebSocket", Socket);
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    client = createAppQueryClient({ connectivity: createConnectivityStore({ browserOnline: true }) });
+    client.setQueryData(queryKeys.auth.session, await sessionRead());
+    client.setQueryData(queryKeys.health, await healthRead());
+    function Costs({ running }: { running: boolean }) {
+      useQuery({
+        queryKey: queryKeys.issues.costSummary("parent", { excludeRoot: true }),
+        queryFn: read,
+        refetchInterval: running ? 5000 : false,
+      });
+      return null;
+    }
+    const show = (running: boolean) => act(async () => root.render(
+      <QueryClientProvider client={client}><LiveUpdatesProvider><Costs running={running} /></LiveUpdatesProvider></QueryClientProvider>,
+    ));
+    await show(true);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    await act(async () => Socket.instances[0].onopen?.());
+    read.mockClear();
+    for (const state of ["hidden", "visible"] as const) {
+      await act(async () => {
+        visibility.mockReturnValue(state);
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+    }
+    await act(async () => Socket.instances[1].onopen?.());
+    await show(false);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
   async function render() {
     function Tasks() {
       const { data } = useQuery({ queryKey: ["company-1", "tasks"], queryFn: read });
