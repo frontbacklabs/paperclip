@@ -34,7 +34,7 @@ export function readLogPage(
       };
       const timer = window.setTimeout(() => {
         signal.removeEventListener("abort", abort);
-        resolve(readLogPage(runId, offset, limit, signal, { align, poll: true, clock }));
+        resolve(readLogPage(runId, offset, limit, signal, { align, poll, clock }));
       }, clock.retryAt - Date.now());
       if (signal.aborted) abort();
       else signal.addEventListener("abort", abort, { once: true });

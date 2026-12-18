@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { HeartbeatRun } from "@paperclipai/shared";
+import { RunLogPoll, readLogPage } from "../components/transcript/run-log-poll";
 import { LogViewer } from "../components/run-log/LogViewer";
 import { ApiError } from "../api/client";
 import { heartbeatsApi } from "../api/heartbeats";
@@ -273,4 +274,21 @@ it("honors a conditional poll deadline on visibility restore", async () => {
   expect(read).toHaveBeenCalledTimes(2);
   await advance(3998);
   expect(read).toHaveBeenCalledTimes(3);
+});
+
+it("admits explicit gap repairs after backoff while blurred", async () => {
+  const clock = new RunLogPoll();
+  clock.schedule(2000, true, vi.fn());
+  clock.clear();
+  focus(false);
+  const log = vi.mocked(heartbeatsApi.log).mockReset().mockImplementation(async runId =>
+    ({ runId, content: "", store: "local", logRef: runId }));
+  const controller = new AbortController();
+  const repair = readLogPage("gap", 0, 100, controller.signal, { clock }).catch(() => {});
+  await advance(3999);
+  expect(log).not.toHaveBeenCalled();
+  await advance(1);
+  controller.abort();
+  await repair;
+  expect(log).toHaveBeenCalledTimes(1);
 });
