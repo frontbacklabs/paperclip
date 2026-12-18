@@ -157,13 +157,16 @@ export function shouldToastMutationError(
   return kind !== "transient" || !connectionDown;
 }
 
+// The next foreground interval owns the retry and observes the full backoff.
+const pollRetry = retryTransientOnly(0);
+
 class AppQueryClient extends QueryClient {
   private mounts = 0;
   private stopPolling?: () => void;
 
   override mount() {
     super.mount();
-    if (++this.mounts === 1) this.stopPolling = bindBoardPolling(this);
+    if (++this.mounts === 1) this.stopPolling = bindBoardPolling(this, pollRetry);
   }
 
   override unmount() {
@@ -176,7 +179,7 @@ class AppQueryClient extends QueryClient {
     options: QueryObserverOptions<TFn, TError, TData, TQuery, TKey, TPage>,
   ) {
     const defaults = super.defaultQueryOptions(options);
-    if (!options._defaulted) manageBoardInterval(defaults);
+    if (!options._defaulted) manageBoardInterval(defaults, pollRetry);
     return defaults;
   }
 
