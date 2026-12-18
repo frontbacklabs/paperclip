@@ -686,7 +686,8 @@
         "pauses ten live fallback logs for a blurred minute and catches up once",
         "coalesces invalidations during a poll into one trailing live refresh",
         "shares the same log page between mounted transcript consumers",
-        "holds queued fallback pages on blur and keeps timed out logs in backoff"
+        "holds queued fallback pages on blur and keeps timed out logs in backoff",
+        "retries the first interaction read before a conditional interval exists"
       ]
     }
   }
