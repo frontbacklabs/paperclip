@@ -768,7 +768,8 @@
         "retries the first interaction read before a conditional interval exists",
         "keeps a live log deadline across hidden tab cleanup",
         "measures log latency from admission instead of queue entry",
-        "holds LogViewer continuation pages on blur"
+        "holds LogViewer continuation pages on blur",
+        "honors a conditional poll deadline on visibility restore"
       ]
     }
   }
