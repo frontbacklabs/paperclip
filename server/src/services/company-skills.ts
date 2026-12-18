@@ -438,6 +438,12 @@ type BundledSkillReleaseManifestEntry = {
   dir: string;
 };
 
+class ExecutionSnapshotChanged extends HttpError {
+  constructor() {
+    super(409, "Linked skill changed during snapshot preparation. Retry the operation.");
+  }
+}
+
 type CreateVersionOptions = {
   executionSnapshot?: boolean;
   publication?: SkillContentPublication;
@@ -3870,7 +3876,8 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
         for update
       `);
       // A concurrent start can publish the same edit while we prepare its package.
-      if (options.executionSnapshot && locked?.current_id && locked.current_id !== skill.currentVersionId) {
+      if (options.executionSnapshot && locked?.current_id !== skill.currentVersionId) {
+        if (!locked?.current_id) throw new ExecutionSnapshotChanged();
         const [current] = await tx.select().from(companySkillVersions).where(and(
           eq(companySkillVersions.companyId, companyId), eq(companySkillVersions.companySkillId, skillId),
           eq(companySkillVersions.id, locked.current_id)));
@@ -3880,6 +3887,9 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
             : skillSnapshotHash(toCompanySkillVersion(current).fileInventory) === skillSnapshotHash(fileInventory);
           if (matches) return current;
         }
+        // Upload order does not establish edit order. Read the linked files
+        // again outside this transaction before publishing a different edit.
+        throw new ExecutionSnapshotChanged();
       }
       if (options.release) {
         const [existing] = await tx.select().from(companySkillVersions).where(and(
@@ -6214,8 +6224,12 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
       // Recheck scope on the full row read: a public-to-project change between
       // the probe and consumption must fail closed.
       const runtimeOptions = preparedSelection ? { ...selected, onlyKeys: requested } : selected;
-      const entries = await listRuntimeSkillEntriesLocked(companyId, runtimeOptions,
+      const readEntries = () => listRuntimeSkillEntriesLocked(companyId, runtimeOptions,
         Boolean(preparedSelection && installed.every(skill => skill.accessSourceId === null)));
+      const entries = await readEntries().catch(error => {
+        if (!(error instanceof ExecutionSnapshotChanged)) throw error;
+        return readEntries();
+      });
       return measureRunPhase("skills.consume", () => consume(entries));
     };
     // Saved versions only: nothing is published to or pinned in the cache, so

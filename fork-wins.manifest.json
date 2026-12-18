@@ -713,7 +713,8 @@
         "code !== \"ENOTDIR\""
       ],
       "server/src/services/company-skills.ts": [
-        "options.executionSnapshot && locked?.current_id"
+        "options.executionSnapshot && locked?.current_id",
+        "throw new ExecutionSnapshotChanged()"
       ],
       "server/src/services/skill-package-cache.ts": [
         "if (!acquired) break;"
@@ -725,7 +726,8 @@
         "keeps dedicated backends out of the advisory wait queue during same-company skill preparation"
       ],
       "server/src/__tests__/company-skills-runtime-concurrency.test.ts": [
-        "records one revision when concurrent starts snapshot the same linked edit"
+        "records one revision when concurrent starts snapshot the same linked edit",
+        "does not overwrite a newer linked edit when an earlier snapshot finishes last"
       ],
       "server/src/__tests__/skill-package-store.test.ts": [
         "catches up after overlapping cold fills miss their exclusive trim",
