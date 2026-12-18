@@ -1,3 +1,4 @@
+import { retryTransientOnly } from "@/lib/query-client";
 import { readLogPage, RunLogPoll } from "../transcript/run-log-poll";
 import { useResilientFetch } from "@/hooks/useResilientFetch";
 import { QueryErrorState } from "@/components/QueryView";
@@ -374,7 +375,7 @@ export function LogViewer({ run, adapterType }: { run: HeartbeatRun; adapterType
   const persistedLog = useResilientFetch({
     key: ["run-log", run.companyId, run.id, run.logRef ?? null, isLive ? null : run.logBytes, shouldPollShellLog],
     enabled: visible && logSourceEnabled,
-    retry: () => false,
+    retry: retryTransientOnly(0),
     fetcher: async (signal) => {
       logPoll.clear();
       const poll = fromTimer.current;

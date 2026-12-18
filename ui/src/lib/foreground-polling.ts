@@ -25,19 +25,20 @@ export function isBoardRead(key: QueryKey, companyId?: string) {
 
 // Keep each observer's dynamic interval, but schedule only the shortest active
 // one per cache entry. A second observer must not start its own retry clock.
+type PollRetry = (failureCount: number, error: unknown) => boolean;
 type Interval = QueryObserverOptions["refetchInterval"];
 
 export function manageBoardInterval(options: {
   queryKey: QueryKey;
   refetchIntervalInBackground?: boolean;
   refetchInterval?: unknown;
-}) {
+}, retry: PollRetry) {
   if (!isBoardRead(options.queryKey) || options.refetchIntervalInBackground || !options.refetchInterval) return;
   Object.assign(options, {
     boardPollInterval: options.refetchInterval,
     refetchInterval: false,
     refetchOnWindowFocus: false,
-    retry: false,
+    retry,
   });
 }
 
@@ -98,7 +99,7 @@ export function setBoardFallback(client: QueryClient, interval: number, companyI
   fallback.refresh?.();
 }
 
-export function bindBoardPolling(client: QueryClient) {
+export function bindBoardPolling(client: QueryClient, retry: PollRetry) {
   const cache = client.getQueryCache();
   const schedules = new Map<Query, Schedule>();
   const fallback: Fallback = fallbackByClient.get(client) ?? { interval: 0 };
@@ -133,7 +134,7 @@ export function bindBoardPolling(client: QueryClient) {
       if (!observer) return;
       // The interval owns retries. Keep reconnect, live invalidations and
       // user-initiated reads on their normal path.
-      const request = query.fetch({ ...observer.options, retry: false }, { cancelRefetch: false });
+      const request = query.fetch({ ...observer.options, retry }, { cancelRefetch: false });
       polling.add(query);
       void request.catch(() => {}).finally(() => polling.delete(query));
     };
