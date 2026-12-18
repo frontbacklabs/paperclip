@@ -626,5 +626,68 @@
         "allows issue key share while a milestone snapshot waits for the run"
       ]
     }
+  },
+  {
+    "rule": 17,
+    "title": "Pause background board polling and back off slow reads.",
+    "files": {
+      "ui/src/lib/page-visibility.ts": [
+        "!document.hidden",
+        "document.hasFocus()"
+      ],
+      "ui/src/lib/foreground-polling.ts": [
+        "bindBoardPolling",
+        "MAX_DELAY_MS = 60_000",
+        "SLOW_READ_MS = 5000",
+        "nextPollDelay",
+        "subscribePageVisibility",
+        "cancelRefetch: false",
+        "afterBoardPoll"
+      ],
+      "ui/src/lib/query-client.ts": [
+        "bindBoardPolling(this)",
+        "manageBoardInterval(defaults)",
+        "afterBoardPoll(this, query)"
+      ],
+      "ui/src/context/LiveUpdatesProvider.tsx": [
+        "setBoardFallback(queryClient, DISCONNECTED_POLL_INTERVAL_MS",
+        "!isBoardRead(query.queryKey"
+      ],
+      "ui/src/components/transcript/run-log-poll.ts": [
+        "MAX_LOG_READS = 3",
+        "readLogPage",
+        "RunLogPoll",
+        "nextPollDelay",
+        "getPageVisibility().focused"
+      ],
+      "ui/src/components/transcript/useLiveRunTranscripts.ts": [
+        "!finished.has(run.id)",
+        "readLogPage(",
+        "poll.schedule("
+      ],
+      "ui/src/components/run-log/LogViewer.tsx": [
+        "readLogPage(",
+        "logPoll.schedule(",
+        "finishedLogRun === run.id"
+      ],
+      "ui/src/components/useSummaryDraftStream.ts": [
+        "readLogPage(",
+        "new RunLogPoll()",
+        "runId !== finishedRun"
+      ]
+    },
+    "tests": {
+      "ui/src/lib/foreground-polling.test.tsx": [
+        "pauses visible blurred decisions reads and resumes once per key",
+        "holds hidden lists and summaries until visible and focused",
+        "backs off slow reads without overlap through focus and resets after fast success",
+        "doubles timeout abort and server error delays to sixty seconds",
+        "limits ten simultaneous transcript reads to three",
+        "pauses ten live fallback logs for a blurred minute and catches up once",
+        "coalesces invalidations during a poll into one trailing live refresh",
+        "shares the same log page between mounted transcript consumers",
+        "holds queued fallback pages on blur and keeps timed out logs in backoff"
+      ]
+    }
   }
 ]
