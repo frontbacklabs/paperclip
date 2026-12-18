@@ -1,3 +1,4 @@
+import { retryTransientCommitConflict } from "./transient-conflict-retry.js";
 import { slackPublicProgressReceiptToReplace, slackPublicProgressSupersessionReason, isSlackPublicProgress, slackProgressCompletionTarget } from "./slack/public-progress.js";
 import { imessageProgressSupersessionReason } from "./imessage-photon/publications.js";
 import { fastResponseRequests } from "@paperclipai/db";
@@ -91,11 +92,11 @@ export function createChatPublicationReplacement(db: Db, options: ChatPublicatio
     }
     const runId = runIdFromMilestonePublication(publication);
     if (!runId) return null;
-    const run = await db.transaction(async (tx) => {
-      // Use native finalization's issue -> run lock order. If terminalization
-      // won, the current status suppresses this obsolete provider update. If
-      // this short authorization snapshot wins, the progress was still true
-      // at its durable send boundary and the later final remains authoritative.
+    const run = await retryTransientCommitConflict(() => db.transaction(async (tx) => {
+      // Keep native finalization's issue -> run order. NO KEY UPDATE still
+      // conflicts with its FOR UPDATE, but lets run start check issue foreign
+      // keys (KEY SHARE) while holding the run. If finalization won, suppress
+      // stale progress using the terminal status below.
       const currentIssue = await tx
         .select({ id: issues.id })
         .from(issues)
@@ -105,7 +106,7 @@ export function createChatPublicationReplacement(db: Db, options: ChatPublicatio
             eq(issues.companyId, publication.companyId),
           ),
         )
-        .for("update")
+        .for("no key update")
         .then((rows) => rows[0] ?? null);
       if (!currentIssue) return null;
       return tx
@@ -123,7 +124,7 @@ export function createChatPublicationReplacement(db: Db, options: ChatPublicatio
         )
         .for("update")
         .then((rows) => rows[0] ?? null);
-    });
+    }));
     if ((await endpointRecord(publication.endpointId))?.endpoint.provider === "slack") {
       const reason = await slackPublicProgressSupersessionReason(db, publication, runId);
       if (reason) return reason;
