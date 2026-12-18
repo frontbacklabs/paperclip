@@ -1,3 +1,4 @@
+import { isBoardRead, setBoardFallback } from "../lib/foreground-polling";
 import { LiveTranscriptInterests, DISCONNECTED_TRANSCRIPT_STREAM } from "../lib/live-transcript-interests";
 import { RUN_STARTUP_STAGES, resolveAgentAppearance, TASK_IDENTITY_CHANGED_FIELD, issueActivityChangesTaskIdentity, type RunStartupStage } from "@paperclipai/shared";
 import { getPageVisibility, usePageVisibility } from "../lib/page-visibility";
@@ -2659,6 +2660,7 @@ export function LiveUpdatesProvider({ children }: { children: ReactNode }) {
     const stopPolling = () => {
       if (pollTimer !== null) {
         window.clearInterval(pollTimer);
+        setBoardFallback(queryClient, 0);
         pollTimer = null;
       }
     };
@@ -2666,8 +2668,12 @@ export function LiveUpdatesProvider({ children }: { children: ReactNode }) {
     const startPolling = () => {
       if (closed || pollTimer !== null) return;
       // Visible queries still need fresh state when realtime is unavailable.
+      setBoardFallback(queryClient, DISCONNECTED_POLL_INTERVAL_MS, liveCompanyId);
       pollTimer = window.setInterval(() => {
-        void queryClient.invalidateQueries({ type: "active", predicate: isLiveReconciledQuery }, { cancelRefetch: false });
+        void queryClient.invalidateQueries({
+          type: "active",
+          predicate: query => !isBoardRead(query.queryKey, liveCompanyId) && isLiveReconciledQuery(query),
+        }, { cancelRefetch: false });
       }, DISCONNECTED_POLL_INTERVAL_MS);
     };
 
