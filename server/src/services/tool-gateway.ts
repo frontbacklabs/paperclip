@@ -7837,6 +7837,11 @@ export function createToolGatewayService(
       "The app no longer has this action's result: it expired or was removed. Run the action again to start it over.",
       "provider_task_expired");
   }
+  function mcpTaskAlreadyDeliveredError() {
+    return new ToolGatewayHttpError(409,
+      "Another call already collected this action's outcome. Check that call before starting any new work.",
+      "provider_task_already_delivered");
+  }
   function mcpTaskCancelledError(byRun = false) {
     return new ToolGatewayHttpError(409, byRun
       ? "The run was stopped, so Paperclip asked the app to cancel this action."
@@ -8097,18 +8102,22 @@ export function createToolGatewayService(
     connectionId: string | null; argumentsIdentity: string; callerHeaders: ExecuteGatewayToolInput["callerHeaders"];
   }) {
     if (invocation.errorCode === "provider_task_expired") throw mcpTaskExpiredError();
+    if (invocation.errorCode === "provider_task_already_delivered") throw mcpTaskAlreadyDeliveredError();
     const interrupted = invocation.status === "executing" && !invocation.errorCode;
     if (!interrupted && (!invocation.errorCode || !MCP_TASK_RETRY_CODES.has(invocation.errorCode))) return null;
+    // A health failure retains the key only when collecting an existing task.
+    // Another call may have collected it while this key was blocked.
+    const healthBlocked = invocation.errorCode === "connection_unhealthy";
     const [row] = await db.select({ id: toolMcpTasks.id, companyId: toolMcpTasks.companyId, connectionId: toolMcpTasks.connectionId,
+      deliveredAt: toolMcpTasks.deliveredAt,
       argumentsIdentity: toolMcpTasks.argumentsIdentity, sealedCallerHeaders: toolMcpTasks.sealedCallerHeaders })
       .from(toolMcpTasks).where(and(
         eq(toolMcpTasks.companyId, companyId),
         or(eq(toolMcpTasks.invocationId, invocation.id), eq(toolMcpTasks.lastInvocationId, invocation.id)),
-        mcpTaskCollectable(),
+        healthBlocked ? or(mcpTaskCollectable(), isNotNull(toolMcpTasks.deliveredAt)) : mcpTaskCollectable(),
       )).orderBy(desc(toolMcpTasks.createdAt)).limit(1);
-    // A health failure retains the key only when collecting an existing task.
-    // Once it ages out there is no successful result to replay.
-    if (!row && invocation.errorCode === "connection_unhealthy") throw mcpTaskExpiredError();
+    if (row?.deliveredAt) throw mcpTaskAlreadyDeliveredError();
+    if (!row && healthBlocked) throw mcpTaskExpiredError();
     if (!row) return null;
     // The forwarded routing headers (such as a tenant) must match too, checked
     // before anything changes so a mismatch leaves the original retry intact.

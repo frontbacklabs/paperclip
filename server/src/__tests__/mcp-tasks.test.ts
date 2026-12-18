@@ -353,9 +353,9 @@ const support = await getEmbeddedPostgresTestSupport();
     expect(row!.deliveredAt).toBeNull();
   });
 
-  it("keeps a pending task's key when health blocks collection", async () => {
+  async function healthBlockedTask() {
     const server = taskServer();
-    const { call, connected, org } = await setup(server);
+    const { call, connected, org, rows } = await setup(server);
     const idempotencyKey = "pending-build";
     await expect(call("build", { timeoutMs: 400, idempotencyKey })).rejects.toMatchObject({ reasonCode: "provider_task_pending" });
     const changeHealth = (healthStatus: "degraded" | "ok") => db.update(toolConnections)
@@ -366,25 +366,33 @@ const support = await getEmbeddedPostgresTestSupport();
       .find(invocation => invocation.idempotencyKey === idempotencyKey);
     expect(keyed).toBeDefined();
     await changeHealth("ok");
+    return { server, call, idempotencyKey, rows };
+  }
+
+  it("keeps a pending task's key when health blocks collection", async () => {
+    const { server, call, idempotencyKey } = await healthBlockedTask();
     server.finish();
     await expect(call("build", { idempotencyKey })).resolves.toMatchObject({ status: "completed" });
     expect(server.count("tools/call")).toBe(1);
   });
 
-  it("reports expiry on keyed retries after health blocked task collection", async () => {
-    const server = taskServer();
-    const { call, connected, rows } = await setup(server);
-    const idempotencyKey = "expired-build";
-    await expect(call("build", { timeoutMs: 400, idempotencyKey })).rejects.toMatchObject({ reasonCode: "provider_task_pending" });
-    await db.update(toolConnections).set({ healthStatus: "degraded" }).where(eq(toolConnections.id, connected.connectionId));
-    await expect(call("build", { idempotencyKey })).rejects.toMatchObject({ reasonCode: "connection_unhealthy" });
+  it("reports delivery under another key after health blocked task collection", async () => {
+    const { server, call, idempotencyKey } = await healthBlockedTask();
+    server.finish();
+    await expect(call("build", { idempotencyKey: "resumed-build" })).resolves.toMatchObject({ status: "completed" });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(call("build", { idempotencyKey })).rejects.toMatchObject({ status: 409, reasonCode: "provider_task_already_delivered" });
+    }
+    expect(server.count("tools/call")).toBe(1);
+  });
 
+  it("reports expiry on keyed retries after health blocked task collection", async () => {
+    const { server, call, idempotencyKey, rows } = await healthBlockedTask();
     const [task] = await rows();
     await db.update(toolMcpTasks).set({
       status: "expired",
       updatedAt: new Date(Date.now() - 61 * 60_000),
     }).where(eq(toolMcpTasks.id, task!.id));
-    await db.update(toolConnections).set({ healthStatus: "ok" }).where(eq(toolConnections.id, connected.connectionId));
     for (let attempt = 0; attempt < 2; attempt++) {
       await expect(call("build", { idempotencyKey })).rejects.toMatchObject({ status: 410, reasonCode: "provider_task_expired" });
     }
