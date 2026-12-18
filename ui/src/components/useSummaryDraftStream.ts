@@ -191,7 +191,6 @@ export function useSummaryDraftStream(
     let cancelled = false;
     const controller = new AbortController();
     const read = async (fromTimer = false) => {
-      const started = Date.now();
       let failed = false;
       try {
         for (;;) {
@@ -214,7 +213,7 @@ export function useSummaryDraftStream(
         failed = true;
       }
       if (!cancelled && runId !== finishedRun && (!stream.healthy || failed)) {
-        poll.schedule(LOG_POLL_INTERVAL_MS, started, failed, () => void read(true));
+        poll.schedule(LOG_POLL_INTERVAL_MS, failed, () => void read(true));
       }
     };
     void read();
