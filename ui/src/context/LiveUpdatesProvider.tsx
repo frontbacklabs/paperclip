@@ -2645,7 +2645,12 @@ export function LiveUpdatesProvider({ children }: { children: ReactNode }) {
       // Reconcile events missed while hidden, including completed runs/issues.
       void queryClient.invalidateQueries({
         type: "active",
-        predicate: query => isLiveReconciledQuery(query) && !hasBoardInterval(query),
+        // A returning subtask list can disable the cost timer before focus.
+        // Join any in-flight cost read while reconciling the final totals.
+        predicate: query => isLiveReconciledQuery(query) && (
+          !hasBoardInterval(query) ||
+          (query.queryKey[0] === "issues" && query.queryKey[1] === "cost-summary")
+        ),
       }, { cancelRefetch: false });
     }
 

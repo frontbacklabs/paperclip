@@ -696,7 +696,8 @@
         "admits explicit gap repairs after backoff while blurred"
       ],
       "ui/src/context/LiveUpdatesProvider.recovery.test.tsx": [
-        "refreshes a paused badge once across tab restore and socket reopen"
+        "refreshes a paused badge once across tab restore and socket reopen",
+        "reconciles final cost totals when the last subtask finishes before focus"
       ]
     }
   }
