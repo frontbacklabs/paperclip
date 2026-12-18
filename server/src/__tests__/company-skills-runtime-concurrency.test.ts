@@ -52,6 +52,26 @@ describeDatabase("concurrent runtime skill preparation", () => {
     }, config));
   }
 
+  it("records one revision when concurrent starts snapshot the same linked edit", async () => {
+    const companyId = randomUUID();
+    await db.insert(companies).values({ id: companyId, name: "Linked readers", issuePrefix: `SL${companyId.slice(0, 6)}` });
+    const directory = await fs.mkdtemp(path.join(home, "linked-"));
+    const file = path.join(directory, "SKILL.md");
+    await fs.writeFile(file, "# Original");
+    const [skill] = await db.insert(companySkills).values({
+      companyId, key: "linked", slug: "linked", name: "Linked", markdown: "# Original",
+      sourceType: "local_path", sourceLocator: directory, fileInventory: [{ path: "SKILL.md", kind: "skill" }],
+    }).returning();
+    const original = await companySkillService(db).createVersion(companyId, skill!.id);
+    await fs.writeFile(file, "# Edited");
+    const results = await Promise.all(Array.from({ length: 6 }, () =>
+      companySkillService(db).listRuntimeSkillEntries(companyId, { onlyKeys: new Set(["linked"]), snapshotLatest: true })));
+    const versions = await db.select().from(companySkillVersions).where(eq(companySkillVersions.companySkillId, skill!.id));
+    expect(versions).toHaveLength(2);
+    const edited = versions.find(version => version.id !== original.id)!;
+    for (const entries of results) expect(entries).toMatchObject([{ versionId: edited.id, sourceStatus: "available" }]);
+  });
+
   it("shares an in-flight inventory refresh across service instances before snapshot locking", async () => {
     const companyId = randomUUID();
     await db.insert(companies).values({ id: companyId, name: "Concurrent skill readers", issuePrefix: `SC${companyId.slice(0, 6)}` });
