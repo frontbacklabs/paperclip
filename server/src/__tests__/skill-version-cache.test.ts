@@ -46,6 +46,33 @@ describePostgres("immutable skill version cache", () => {
     await database?.cleanup();
   });
 
+  it("keeps dedicated backends out of the advisory wait queue during same-company skill preparation", async () => {
+    const companyId = randomUUID();
+    const count = 6;
+    const release = Promise.withResolvers<void>();
+    const readers = Array.from({ length: count }, () =>
+      withSkillVersionCacheLock(db, companyId, () => release.promise, false, "shared"),
+    );
+    try {
+      // Wait for every backend to reach PostgreSQL, including any blocked before action entry.
+      const sample = async () => {
+        const [row] = await db.$client`
+          select count(*)::int as total, count(*) filter (where not l.granted)::int as waiting
+          from pg_locks l join pg_stat_activity a using (pid)
+          where a.application_name = 'paperclip-workspace-finalization-lock'
+            and a.datname = current_database() and l.locktype = 'advisory' and l.objsubid = 1
+            and (l.classid::bigint << 32 | l.objid::bigint) = hashtextextended(${`skill_version_cache:${companyId}`}, 0)
+        `;
+        return row;
+      };
+      await expect.poll(async () => (await sample())?.total, { timeout: 5000 }).toBe(count);
+      expect((await sample())?.waiting).toBe(0);
+    } finally {
+      release.resolve();
+      await Promise.all(readers);
+    }
+  });
+
   async function fixture() {
     const companyId = randomUUID();
     const skillId = randomUUID();
