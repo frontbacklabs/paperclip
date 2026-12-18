@@ -242,7 +242,8 @@ an upstream merge or new-tag port is to run `node scripts/check-fork-wins.mjs`
 on that result before opening the PR. The `fork-wins` job checks it on the PR.
 
 Manifest literals are exact substrings. Use `{ "text": "...", "scope": "name" }`
-to restrict a literal to a function. The guard uses declaration and
+to restrict a literal to a function. Use `"absentFiles": ["path"]` on an entry
+to require that a path stays deleted. The guard uses declaration and
 indentation boundaries, not a JavaScript parser; keep scoped declarations in
 the usual multiline form. Test names use the exact quoted title in the
 source, including the title template for parameterized tests. The guard
@@ -625,3 +626,11 @@ delete the rule instead of carrying a parallel fork divergence.
     "keeps a configured input override when the Hermes conversation is found".
     Candidate for upstreaming; drop this rule when upstream adopts
     equivalent conversation detection.
+
+15. **The fork has no Dependabot version-update config.**
+   `.github/dependabot.yml` stays deleted: the fork takes upstream dependency
+   bumps through the upstream sync, and upstream's Dependabot config opened PRs
+   for upstream dependencies on our fork. When an upstream sync brings a
+   modify/delete conflict on this file, keep it deleted. Dependabot alerts
+   remain on as a repo setting. This rule is specific to the fork and is not a
+   candidate for upstreaming.

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const agentsPath = "AGENTS.md";
@@ -104,14 +104,22 @@ function testTitles(source) {
 }
 
 function checkArtifacts(rule, entry) {
-  const { files, tests } = entry;
+  const { files, tests, absentFiles = [] } = entry;
   if (!files || typeof files !== "object" || Array.isArray(files) ||
       !tests || typeof tests !== "object" || Array.isArray(tests)) {
     fail(rule, "expected files and tests objects", manifestPath);
     return;
   }
-  if (entry.process === true ? !entry.reason?.trim?.() : Object.keys(files).length === 0) {
+  if (Object.hasOwn(entry, "absentFiles") && (!Array.isArray(absentFiles) || absentFiles.length === 0 ||
+      absentFiles.some((file) => typeof file !== "string" || !file))) {
+    fail(rule, "expected absentFiles to be a nonempty array of paths", manifestPath);
+    return;
+  }
+  if (entry.process === true ? !entry.reason?.trim?.() : Object.keys(files).length + absentFiles.length === 0) {
     fail(rule, "expected a guarded file or a process rule with a reason", manifestPath);
+  }
+  for (const file of absentFiles) {
+    if (existsSync(resolve(file))) fail(rule, "file must not exist", file);
   }
   for (const file of new Set(rule.body.match(/[\w./-]+\.(?:test|spec)\.[cm]?[jt]sx?/g))) {
     if (!Object.hasOwn(tests, file)) fail(rule, "documented regression test file is not listed in manifest", file);
