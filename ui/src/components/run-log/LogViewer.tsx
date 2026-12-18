@@ -371,7 +371,7 @@ export function LogViewer({ run, adapterType }: { run: HeartbeatRun; adapterType
   const logSourceEnabled = Boolean(run.logRef) || shouldPollShellLog;
   const logPoll = useMemo(() => new RunLogPoll(), [run.id, run.logRef]);
   const fromTimer = useRef(false);
-  const lastAttempt = useRef<{ started: number; failed: boolean } | null>(null);
+  const lastReadFailed = useRef(false);
   const persistedLog = useResilientFetch({
     key: ["run-log", run.companyId, run.id, run.logRef ?? null, isLive ? null : run.logBytes, shouldPollShellLog],
     enabled: visible && logSourceEnabled,
@@ -380,7 +380,6 @@ export function LogViewer({ run, adapterType }: { run: HeartbeatRun; adapterType
       logPoll.clear();
       const poll = fromTimer.current;
       fromTimer.current = false;
-      const started = Date.now();
       const offset = logOffsetRef.current;
       let failed = false;
       try {
@@ -393,7 +392,7 @@ export function LogViewer({ run, adapterType }: { run: HeartbeatRun; adapterType
         if (shouldPollShellLog && isRunLogUnavailable(error)) return { offset, result: null };
         throw error;
       } finally {
-        if (!signal.aborted) lastAttempt.current = { started, failed };
+        if (!signal.aborted) lastReadFailed.current = failed;
       }
     },
     onSuccess: ({ offset, result }) => {
@@ -426,9 +425,8 @@ export function LogViewer({ run, adapterType }: { run: HeartbeatRun; adapterType
   }, [persistedLog.refetch, persistedLog.isFetching]);
   useEffect(() => {
     if (!visible || !shouldPollShellLog || finishedLogRun === run.id || persistedLog.isFetching || persistedLog.isPaused) return;
-    const attempt = lastAttempt.current;
-    if (stream.healthy && !logSequenceRef.current.needsCatchup && !attempt?.failed) return;
-    logPoll.schedule(2000, attempt?.started ?? Date.now(), attempt?.failed ?? false, () => {
+    if (stream.healthy && !logSequenceRef.current.needsCatchup && !lastReadFailed.current) return;
+    logPoll.schedule(2000, lastReadFailed.current, () => {
       fromTimer.current = true;
       persistedLog.refetch();
     });

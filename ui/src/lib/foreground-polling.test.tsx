@@ -225,3 +225,11 @@ it("keeps a live log deadline across hidden tab cleanup", async () => {
   await act(async () => advance(1));
   expect(log).toHaveBeenCalledTimes(20);
 });
+
+it("measures log latency from admission instead of queue entry", async () => {
+  const log = vi.mocked(heartbeatsApi.log).mockReset().mockImplementation(runId =>
+    new Promise(resolve => window.setTimeout(() => resolve({ runId, content: "", store: "local", logRef: runId }), 2000)));
+  await renderLogs();
+  await act(async () => advance(38_000));
+  expect(log).toHaveBeenCalledTimes(20);
+});
