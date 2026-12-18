@@ -73,6 +73,7 @@ node scripts/agent-preflight.mjs   # prepare a new or updated worktree
 pnpm dev                           # API and UI at http://localhost:3100
 ```
 
+For JavaScript-only work, use `node scripts/agent-preflight.mjs --deps-only` to skip the Rust and Runner builds.
 Leave `DATABASE_URL` unset to use the embedded database. See "Agent worktree
 preflight", "Start Dev", "Quick Health Checks", and "Database in Dev" in
 `doc/DEVELOPING.md`.
@@ -599,7 +600,34 @@ delete the rule instead of carrying a parallel fork divergence.
    `ui/src/context/LiveUpdatesProvider.fanout.test.ts`
    "refreshes ambient lists after one normal batch when the company is quiet".
 
-14. **The fork has no Dependabot version-update config.**
+14. **Hermes gateway probes only issue-strategy conversations before sending a fresh prompt.**
+    In `packages/adapters/hermes/src/gateway/server/execute.ts`,
+    `execute` calls `probeHermesConversation` only for the `"issue"` strategy
+    when Paperclip has no saved runtime session ID. Hermes
+    keys its conversation by the stable session key, so a Paperclip-side
+    reset does not reset the Hermes conversation. `buildInput` selects the
+    resumed prompt and omits both session handoffs when Hermes has retained
+    the issue conversation. Missing or inconclusive probes keep the full prompt.
+    The `"agent"`, `"run"`, and `"none"` strategies skip the probe and retain
+    upstream prompt behavior; agent-wide history is not proof that Hermes
+    received this issue's brief.
+    Taking upstream's runtime-ID-only check would send tens of MB per week
+    of duplicate wake prompts into live Hermes conversations. Regression
+    tests in `packages/adapters/hermes/src/gateway/server/execute.test.ts`:
+    "resumes a found Hermes conversation for the issue session key without saved runtime state",
+    "keeps the first issue brief in an agent-scoped conversation without saved runtime state",
+    "resumes an agent-scoped conversation with saved runtime state and keeps its session handoff",
+    "preserves the full prompt when the Hermes conversation returns 404",
+    "dispatches with the full prompt after a Hermes conversation probe %s",
+    "skips the Hermes conversation probe when the runtime session id is set",
+    "skips the Hermes conversation probe for the %s strategy and keeps the full prompt",
+    "classifies the Hermes conversation with end reason %s and %i messages as %s",
+    "reports Hermes conversation probe state %s in the terminal result and stdout",
+    "keeps a configured input override when the Hermes conversation is found".
+    Candidate for upstreaming; drop this rule when upstream adopts
+    equivalent conversation detection.
+
+15. **The fork has no Dependabot version-update config.**
    `.github/dependabot.yml` stays deleted: the fork takes upstream dependency
    bumps through the upstream sync, and upstream's Dependabot config opened PRs
    for upstream dependencies on our fork. When an upstream sync brings a
