@@ -386,21 +386,24 @@ export function LogViewer({ run, adapterType }: { run: HeartbeatRun; adapterType
         const result = await readLogPage(run.id, offset, RUN_LOG_PAGE_BYTES, signal, {
           poll, clock: shouldPollShellLog && finishedLogRun !== run.id ? logPoll : undefined,
         });
-        return { offset, result };
+        return { offset, result, poll };
       } catch (error) {
         failed = true;
-        if (shouldPollShellLog && isRunLogUnavailable(error)) return { offset, result: null };
+        if (shouldPollShellLog && isRunLogUnavailable(error)) return { offset, result: null, poll };
         throw error;
       } finally {
         if (!signal.aborted) lastReadFailed.current = failed;
       }
     },
-    onSuccess: ({ offset, result }) => {
+    onSuccess: ({ offset, result, poll }) => {
       if (!result) return;
       const binding = bindLog(result.logRef);
       if (binding === "stale") return;
       if (binding === "changed" && offset !== 0) {
-        queueMicrotask(() => persistedLog.refetch());
+        queueMicrotask(() => {
+          fromTimer.current = poll;
+          persistedLog.refetch();
+        });
         return;
       }
       appendLogContent(result.content, result.nextOffset === undefined);
@@ -409,7 +412,10 @@ export function LogViewer({ run, adapterType }: { run: HeartbeatRun; adapterType
       setHasMoreLog(!wasLiveRef.current && result.nextOffset !== undefined && !!result.content);
       if (pendingLogRefresh.current || (wasLiveRef.current && result.nextOffset !== undefined && !!result.content && next > offset)) {
         pendingLogRefresh.current = false;
-        queueMicrotask(() => persistedLog.refetch());
+        queueMicrotask(() => {
+          fromTimer.current = poll;
+          persistedLog.refetch();
+        });
       }
     },
   });

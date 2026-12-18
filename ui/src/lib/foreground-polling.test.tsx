@@ -3,6 +3,8 @@ import { QueryClientProvider, QueryObserver, type QueryClient } from "@tanstack/
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { HeartbeatRun } from "@paperclipai/shared";
+import { LogViewer } from "../components/run-log/LogViewer";
 import { ApiError } from "../api/client";
 import { heartbeatsApi } from "../api/heartbeats";
 import { useLiveRunTranscripts } from "../components/transcript/useLiveRunTranscripts";
@@ -16,7 +18,7 @@ vi.mock("../adapters", () => ({
   getUIAdapter: vi.fn(), buildTranscript: () => [], onAdapterChange: () => () => {},
 }));
 vi.mock("../api/instanceSettings", () => ({ instanceSettingsApi: { getGeneral: async () => ({}) } }));
-vi.mock("../api/heartbeats", () => ({ heartbeatsApi: { log: vi.fn() } }));
+vi.mock("../api/heartbeats", () => ({ heartbeatsApi: { log: vi.fn(), events: async () => [], workspaceOperations: async () => [] } }));
 
 let client: QueryClient;
 let root: Root;
@@ -232,4 +234,23 @@ it("measures log latency from admission instead of queue entry", async () => {
   await renderLogs();
   await act(async () => advance(38_000));
   expect(log).toHaveBeenCalledTimes(20);
+});
+
+it("holds LogViewer continuation pages on blur", async () => {
+  const run = { id: "live", status: "running", logRef: "live" } as HeartbeatRun;
+  const page = { runId: run.id, content: "", store: "local", logRef: "live" } as const;
+  const log = vi.mocked(heartbeatsApi.log).mockReset()
+    .mockResolvedValueOnce(page)
+    .mockImplementationOnce(async () => {
+      focus(false);
+      return { ...page, content: " ", nextOffset: 1 };
+    })
+    .mockResolvedValue(page);
+  await act(async () => root.render(
+    <QueryClientProvider client={client}><LogViewer run={run} adapterType="process" /></QueryClientProvider>,
+  ));
+  await act(async () => advance(2000));
+  expect(log).toHaveBeenCalledTimes(2);
+  await act(async () => focus(true));
+  expect(log).toHaveBeenCalledTimes(3);
 });
