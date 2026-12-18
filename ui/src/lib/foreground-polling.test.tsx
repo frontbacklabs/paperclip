@@ -254,3 +254,23 @@ it("holds LogViewer continuation pages on blur", async () => {
   await act(async () => focus(true));
   expect(log).toHaveBeenCalledTimes(3);
 });
+
+it("honors a conditional poll deadline on visibility restore", async () => {
+  const read = vi.fn(async () => 1).mockResolvedValueOnce(1).mockRejectedValueOnce(new ApiError("timeout", 408, null));
+  const observer = new QueryObserver(client, {
+    queryKey: ["issues", "interactions", "conditional"],
+    queryFn: read,
+    staleTime: 0,
+    refetchInterval: query => query.state.data ? 2000 : false,
+  });
+  unsubscribe.push(observer.subscribe(() => {}));
+  await advance(2000);
+  for (const value of [true, false]) {
+    hidden = value;
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    await advance(1);
+  }
+  expect(read).toHaveBeenCalledTimes(2);
+  await advance(3998);
+  expect(read).toHaveBeenCalledTimes(3);
+});
