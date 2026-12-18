@@ -43,14 +43,14 @@ export function manageBoardInterval(options: {
     // Keep normal request recovery then. Timer reads set their own policy.
     ...(typeof options.refetchInterval === "function" ? {} : { retry }),
     refetchOnWindowFocus(query: Query) {
-      if (intervalFor(query, 0)) return false;
+      if (intervalFor(query)) return false;
       return typeof focusPolicy === "function" ? focusPolicy(query) : focusPolicy;
     },
   });
 }
 
-function intervalFor(query: Query, fallback: number) {
-  let base = fallback;
+function intervalFor(query: Query) {
+  let base = 0;
   for (const observer of query.observers) {
     const enabled = observer.options.enabled;
     if ((typeof enabled === "function" ? enabled(query) : enabled) === false) continue;
@@ -65,10 +65,11 @@ function intervalFor(query: Query, fallback: number) {
 // These observers already catch up on focus, including when the socket
 // reopens after a tab switch. Ordinary reconnects and live events still reconcile.
 export function hasBoardInterval(query: Query) {
-  return isBoardRead(query.queryKey) && intervalFor(query, 0) > 0;
+  return isBoardRead(query.queryKey) && intervalFor(query) > 0;
 }
 
 interface Schedule {
+  pausedInterval?: number;
   timer?: ReturnType<typeof setTimeout>;
   started?: number;
   delay: number;
@@ -127,11 +128,18 @@ export function bindBoardPolling(client: QueryClient, retry: PollRetry) {
       return;
     }
     schedules.set(query, state);
+    // A live update can remove the last observer interval during blur.
+    // Keep one catch-up until a foreground read starts, even across backoff.
+    const interval = intervalFor(query);
+    if (!focused && interval) state.pausedInterval = interval;
     if (query.state.fetchStatus !== "idle") {
+      if (focused) state.pausedInterval = undefined;
       state.started ??= Date.now();
       return;
     }
-    const base = intervalFor(query, fallback.interval);
+    const base = interval && fallback.interval
+      ? Math.min(interval, fallback.interval)
+      : interval || fallback.interval || state.pausedInterval || 0;
     if (state.started !== undefined) {
       state.settled = Date.now();
       state.backedOff = query.state.status === "error" || Date.now() - state.started >= SLOW_READ_MS;

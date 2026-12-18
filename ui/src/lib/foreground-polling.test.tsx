@@ -77,6 +77,28 @@ it("pauses visible blurred decisions reads and resumes once per key", async () =
   expect([badge.mock.calls.length, interaction.mock.calls.length]).toEqual([3, 2]);
 });
 
+it("refreshes final subtask costs once when polling stops during visible blur", async () => {
+  const read = vi.fn(async () => 1);
+  const options = { queryKey: ["issues", "cost-summary", "parent"], queryFn: read };
+  const costs = new QueryObserver(client, { ...options, refetchInterval: 5000 });
+  unsubscribe.push(costs.subscribe(() => {}));
+  await advance(0);
+  read.mockClear();
+
+  focus(false);
+  costs.setOptions({ ...options, refetchInterval: false });
+  await advance(60_000);
+  expect(read).not.toHaveBeenCalled();
+
+  focus(true);
+  await advance(0);
+  expect(read).toHaveBeenCalledTimes(1);
+  focus(false);
+  focus(true);
+  await advance(60_000);
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
 it("holds hidden lists and summaries until visible and focused", async () => {
   const list = observe(["issues", "c"]);
   const summary = observe(["issues", "c", "summaries"]);
