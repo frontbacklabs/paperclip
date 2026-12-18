@@ -62,6 +62,12 @@ function intervalFor(query: Query, fallback: number) {
   return base;
 }
 
+// These observers already catch up on focus, including when the socket
+// reopens after a tab switch. Ordinary reconnects and live events still reconcile.
+export function hasBoardInterval(query: Query) {
+  return isBoardRead(query.queryKey) && intervalFor(query, 0) > 0;
+}
+
 interface Schedule {
   timer?: ReturnType<typeof setTimeout>;
   started?: number;
