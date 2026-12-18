@@ -504,6 +504,7 @@ delete the rule instead of carrying a parallel fork divergence.
    delays after slow or failed reads, live refreshes, and the three-read
    log limit. Poll only live logs. Candidate for upstreaming.
    Keep "refreshes a paused badge once across tab restore and socket reopen"
+   and "reconciles final cost totals when the last subtask finishes before focus"
    in `ui/src/context/LiveUpdatesProvider.recovery.test.tsx`.
    Regression tests in `ui/src/lib/foreground-polling.test.tsx` include
    "pauses visible blurred decisions reads and resumes once per key",
