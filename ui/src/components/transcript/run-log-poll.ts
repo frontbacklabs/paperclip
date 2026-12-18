@@ -21,8 +21,24 @@ const waiting = new Set<() => void>();
 // up the slot between pages so a long catch-up cannot monopolize the queue.
 export function readLogPage(
   runId: string, offset: number, limit: number, signal: AbortSignal,
-  { align = false, poll = false } = {},
-) {
+  { align = false, poll = false, clock }: { align?: boolean; poll?: boolean; clock?: RunLogPoll } = {},
+): Promise<Page> {
+  // A visibility effect may remount before the previous attempt's deadline.
+  // Wait outside the queue so an idle tab cannot hold a network slot.
+  if (clock && clock.retryAt > Date.now()) {
+    return new Promise<Page>((resolve, reject) => {
+      const abort = () => {
+        window.clearTimeout(timer);
+        reject(new DOMException("Log read cancelled", "AbortError"));
+      };
+      const timer = window.setTimeout(() => {
+        signal.removeEventListener("abort", abort);
+        resolve(readLogPage(runId, offset, limit, signal, { align, poll: true, clock }));
+      }, clock.retryAt - Date.now());
+      if (signal.aborted) abort();
+      else signal.addEventListener("abort", abort, { once: true });
+    });
+  }
   const key = JSON.stringify([runId, offset, limit, align]);
   const entry = pages.get(key) ?? createEntry();
   if (!poll) entry.foregroundOnly = false;
@@ -88,6 +104,7 @@ export function readLogPage(
 
 /** One pending fallback per live log. Explicit stream gap reads bypass the timer. */
 export class RunLogPoll {
+  retryAt = 0;
   private delay = 0;
   private cancel?: () => void;
 
@@ -100,6 +117,7 @@ export class RunLogPoll {
     this.clear();
     this.delay = nextPollDelay(base, this.delay, started, failed);
     const due = Date.now() + this.delay;
+    this.retryAt = this.delay > base ? due : 0;
     let timer: number | undefined;
     const fire = () => {
       if (!getPageVisibility().focused) return;

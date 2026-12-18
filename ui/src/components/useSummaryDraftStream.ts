@@ -184,19 +184,19 @@ export function useSummaryDraftStream(
     ]);
   });
 
+  const poll = useMemo(() => new RunLogPoll(), [companyId, runId]);
   // Hydrate already-emitted output and fill any gaps from the persisted run log.
   useEffect(() => {
     if (!visible || !runId) return;
     let cancelled = false;
     const controller = new AbortController();
-    const poll = new RunLogPoll();
     const read = async (fromTimer = false) => {
       const started = Date.now();
       let failed = false;
       try {
         for (;;) {
           const offset = logOffsetRef.current;
-          const result = await readLogPage(runId, offset, LOG_READ_LIMIT_BYTES, controller.signal, { poll: fromTimer });
+          const result = await readLogPage(runId, offset, LOG_READ_LIMIT_BYTES, controller.signal, { poll: fromTimer, clock: runId === finishedRun ? undefined : poll });
           if (cancelled) return;
           const binding = bindLog(result.store, result.logRef);
           if (binding === "stale") { failed = true; break; }
@@ -222,7 +222,7 @@ export function useSummaryDraftStream(
       cancelled = true; controller.abort();
       poll.clear();
     };
-  }, [visible, companyId, runId, appendChunks, stream.healthy, stream.epoch, catchupGeneration, finishedRun]);
+  }, [visible, companyId, runId, appendChunks, stream.healthy, stream.epoch, catchupGeneration, finishedRun, poll]);
 
   const parse = useMemo(() => parseSummaryDraftStream(extractAssistantOutputText(chunks)), [chunks]);
 
