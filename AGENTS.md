@@ -510,3 +510,10 @@ delete the rule instead of carrying a parallel fork divergence.
    "pauses visible blurred decisions reads and resumes once per key",
    "doubles timeout abort and server error delays to sixty seconds" and
    "limits ten simultaneous transcript reads to three".
+
+19. **Concurrent runtime skill preparation must converge after cold fills.**
+    Keep the shared-reader waiter regression and the fork fixes for upstream #25298.
+    In `skill-version-cache.ts`, `publishSkillDirectoryAtomically` must repair ENOTDIR collisions or a file or symlink can block every later read.
+    In `company-skills.ts`, `createVersion` must recheck execution snapshots under the skill row lock to avoid duplicate revisions.
+    In `skill-package-cache.ts`, `trimSkillPackageCache` must handle a burst within its time budget because other readers can skip eviction.
+    Candidates for upstreaming. Drop each override when upstream provides equivalent coverage and behavior.

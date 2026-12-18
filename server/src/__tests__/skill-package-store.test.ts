@@ -1081,6 +1081,36 @@ describe.skipIf(!support.supported)("external skill packages", () => {
     } finally { release(); await Promise.allSettled([...occupied, ...herd]); }
   });
 
+  it("catches up after overlapping cold fills miss their exclusive trim", async () => {
+    const f = await fixture();
+    const paths = skillPackagePaths(f.companyId, f.id);
+    await fs.mkdir(paths.parent, { recursive: true });
+    for (let index = 0; index < 64; index++) {
+      const orphan = path.join(paths.parent, randomUUID());
+      await fs.mkdir(orphan);
+      await fs.utimes(orphan, 1, 1);
+    }
+    const ids = await Promise.all([1, 2, 3].map(index => f.store.prepare(f.companyId,
+      [{ ...files[0]!, content: `# Edited ${index}` }])));
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holder = f.store.withPackage(f.companyId, f.id, async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    try {
+      await entered.promise;
+      await Promise.all(ids.map(id => f.store.files(f.companyId, id)));
+      expect((await fs.readdir(paths.parent)).filter(name => /^[a-f0-9-]{36}$/i.test(name))).toHaveLength(68);
+    } finally {
+      release.resolve();
+      await holder;
+    }
+    const remaining = (await fs.readdir(paths.parent)).filter(name => /^[a-f0-9-]{36}$/i.test(name));
+    expect(remaining.length).toBeLessThanOrEqual(64);
+    expect(remaining).toContain(f.id);
+  });
+
   it("trims obsolete package cache directories after releasing the outer shared lock on runtime fills", async () => {
     const f = await fixture();
     const paths = skillPackagePaths(f.companyId, f.id);
@@ -1101,7 +1131,7 @@ describe.skipIf(!support.supported)("external skill packages", () => {
     expect(entries.map(entry => entry.sourceStatus)).toEqual(["available", "available"]);
 
     // Verify that deferred trimming actually acquired the exclusive lock and removed
-    // obsolete directories (trim removes up to 2 per cold fill).
+    // obsolete directories.
     const remaining = (await fs.readdir(paths.parent)).filter(name => /^[a-f0-9-]{36}$/i.test(name));
     expect(remaining).toContain(f.id);
     expect(remaining.length).toBeLessThan(66);
