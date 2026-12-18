@@ -386,13 +386,16 @@ const support = await getEmbeddedPostgresTestSupport();
     expect(server.count("tools/call")).toBe(1);
   });
 
-  it("reports expiry on keyed retries after health blocked task collection", async () => {
+  it.each(["aged out", "reported under another key"])("reports expiry after blocked collection when expiry was %s", async (expiry) => {
     const { server, call, idempotencyKey, rows } = await healthBlockedTask();
     const [task] = await rows();
     await db.update(toolMcpTasks).set({
       status: "expired",
-      updatedAt: new Date(Date.now() - 61 * 60_000),
+      updatedAt: expiry === "aged out" ? new Date(Date.now() - 61 * 60_000) : new Date(),
     }).where(eq(toolMcpTasks.id, task!.id));
+    if (expiry === "reported under another key") {
+      await expect(call("build", { idempotencyKey: "resumed-build" })).rejects.toMatchObject({ status: 410, reasonCode: "provider_task_expired" });
+    }
     for (let attempt = 0; attempt < 2; attempt++) {
       await expect(call("build", { idempotencyKey })).rejects.toMatchObject({ status: 410, reasonCode: "provider_task_expired" });
     }

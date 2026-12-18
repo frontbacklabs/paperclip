@@ -8109,14 +8109,18 @@ export function createToolGatewayService(
     // Another call may have collected it while this key was blocked.
     const healthBlocked = invocation.errorCode === "connection_unhealthy";
     const [row] = await db.select({ id: toolMcpTasks.id, companyId: toolMcpTasks.companyId, connectionId: toolMcpTasks.connectionId,
-      deliveredAt: toolMcpTasks.deliveredAt,
+      deliveredAt: toolMcpTasks.deliveredAt, status: toolMcpTasks.status,
       argumentsIdentity: toolMcpTasks.argumentsIdentity, sealedCallerHeaders: toolMcpTasks.sealedCallerHeaders })
       .from(toolMcpTasks).where(and(
         eq(toolMcpTasks.companyId, companyId),
         or(eq(toolMcpTasks.invocationId, invocation.id), eq(toolMcpTasks.lastInvocationId, invocation.id)),
         healthBlocked ? or(mcpTaskCollectable(), isNotNull(toolMcpTasks.deliveredAt)) : mcpTaskCollectable(),
       )).orderBy(desc(toolMcpTasks.createdAt)).limit(1);
-    if (row?.deliveredAt) throw mcpTaskAlreadyDeliveredError();
+    if (row?.deliveredAt) {
+      // Reporting expiry also marks the task delivered.
+      if (row.status === "expired") throw mcpTaskExpiredError();
+      throw mcpTaskAlreadyDeliveredError();
+    }
     if (!row && healthBlocked) throw mcpTaskExpiredError();
     if (!row) return null;
     // The forwarded routing headers (such as a tenant) must match too, checked
