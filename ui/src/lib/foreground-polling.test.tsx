@@ -211,3 +211,17 @@ it("retries the first interaction read before a conditional interval exists", as
   await advance(1001);
   expect(read).toHaveBeenCalledTimes(2);
 });
+
+it("keeps a live log deadline across hidden tab cleanup", async () => {
+  const log = vi.mocked(heartbeatsApi.log).mockReset().mockRejectedValue(new Error("timeout"));
+  await renderLogs();
+  expect(log).toHaveBeenCalledTimes(10);
+  for (const value of [true, false]) {
+    hidden = value;
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+  }
+  await act(async () => advance(59_999));
+  expect(log).toHaveBeenCalledTimes(10);
+  await act(async () => advance(1));
+  expect(log).toHaveBeenCalledTimes(20);
+});
