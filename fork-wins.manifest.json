@@ -758,6 +758,7 @@
     "tests": {
       "ui/src/lib/foreground-polling.test.tsx": [
         "pauses visible blurred decisions reads and resumes once per key",
+        "refreshes final subtask costs once when polling stops during visible blur",
         "holds hidden lists and summaries until visible and focused",
         "backs off slow reads without overlap through focus and resets after fast success",
         "doubles timeout abort and server error delays to sixty seconds",
