@@ -384,7 +384,9 @@ export function LogViewer({ run, adapterType }: { run: HeartbeatRun; adapterType
       const offset = logOffsetRef.current;
       let failed = false;
       try {
-        const result = await readLogPage(run.id, offset, RUN_LOG_PAGE_BYTES, signal, { poll });
+        const result = await readLogPage(run.id, offset, RUN_LOG_PAGE_BYTES, signal, {
+          poll, clock: shouldPollShellLog && finishedLogRun !== run.id ? logPoll : undefined,
+        });
         return { offset, result };
       } catch (error) {
         failed = true;

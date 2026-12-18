@@ -765,7 +765,8 @@
         "coalesces invalidations during a poll into one trailing live refresh",
         "shares the same log page between mounted transcript consumers",
         "holds queued fallback pages on blur and keeps timed out logs in backoff",
-        "retries the first interaction read before a conditional interval exists"
+        "retries the first interaction read before a conditional interval exists",
+        "keeps a live log deadline across hidden tab cleanup"
       ]
     }
   }

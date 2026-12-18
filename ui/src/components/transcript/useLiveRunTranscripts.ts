@@ -146,6 +146,7 @@ export function useLiveRunTranscripts({
     return value;
   };
   const gapPendingRef = useRef(new Set<string>());
+  const pollsRef = useRef(new Map<string, RunLogPoll>());
   const refreshByRunRef = useRef(new Map<string, (force?: boolean) => void>());
   const requestCatchUp = (runId: string) => {
     if (gapPendingRef.current.has(runId)) return;
@@ -198,6 +199,7 @@ export function useLiveRunTranscripts({
     if (previousCompanyRef.current === companyId) return;
     previousCompanyRef.current = companyId;
     setChunksByRun(new Map()); setHydratedRunIds(new Set()); setErrorsByRun(new Map());
+    pollsRef.current.clear();
     seenChunkKeysRef.current.clear(); trimmedSeqFloorByRunRef.current.clear();
     pendingLogRowsByRunRef.current.clear(); logOffsetByRunRef.current.clear(); logReadLimitByRunRef.current.clear();
     logIdentityRef.current.clear(); retiredLogIdentitiesRef.current.clear(); sequencesRef.current.clear();
@@ -312,6 +314,9 @@ export function useLiveRunTranscripts({
         pendingLogRowsByRunRef.current.delete(key);
       }
     }
+    for (const runId of pollsRef.current.keys()) {
+      if (!retainedRunIds.has(runId)) pollsRef.current.delete(runId);
+    }
     for (const runId of logOffsetByRunRef.current.keys()) {
       if (!retainedRunIds.has(runId)) {
         logOffsetByRunRef.current.delete(runId);
@@ -417,7 +422,7 @@ export function useLiveRunTranscripts({
     let cancelled = false;
     const controller = new AbortController();
     const inFlightRunIds = new Set<string>();
-    const polls = new Map<string, RunLogPoll>();
+    const polls = pollsRef.current;
     const fallbackMs = enableRealtimeUpdates
       ? Math.max(logPollIntervalMs, REALTIME_FALLBACK_POLL_INTERVAL_MS)
       : logPollIntervalMs;
@@ -452,7 +457,8 @@ export function useLiveRunTranscripts({
         for (;;) {
           const result = await readLogPage(
             run.id, offset, logReadLimitBytes, controller.signal,
-            { align: alignStartToRecord && offset > 0, poll: fromTimer },
+            { align: alignStartToRecord && offset > 0, poll: fromTimer,
+              clock: run.status === "running" && !finished.has(run.id) ? poll : undefined },
           );
           if (cancelled) return;
           const binding = bindLog(run.id, result.store, result.logRef);
