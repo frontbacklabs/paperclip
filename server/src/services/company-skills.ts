@@ -439,6 +439,7 @@ type BundledSkillReleaseManifestEntry = {
 };
 
 type CreateVersionOptions = {
+  executionSnapshot?: boolean;
   publication?: SkillContentPublication;
   repositorySnapshotId?: string;
   repositorySkillPath?: string;
@@ -3861,13 +3862,25 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
     const persist = async (tx: DbOrTransaction) => {
       await notifyDeliveryWork(tx, DELIVERY_QUEUES.skillPackages);
       await notifySkillVersionRetention(tx, companyId);
-      await tx.execute(sql`
-        select ${companySkills.id}
+      const [locked] = await tx.execute<{ current_id: string | null }>(sql`
+        select ${companySkills.currentVersionId} as current_id
         from ${companySkills}
         where ${companySkills.id} = ${skillId}
           and ${companySkills.companyId} = ${companyId}
         for update
       `);
+      // A concurrent start can publish the same edit while we prepare its package.
+      if (options.executionSnapshot && locked?.current_id && locked.current_id !== skill.currentVersionId) {
+        const [current] = await tx.select().from(companySkillVersions).where(and(
+          eq(companySkillVersions.companyId, companyId), eq(companySkillVersions.companySkillId, skillId),
+          eq(companySkillVersions.id, locked.current_id)));
+        if (current && current.packageSnapshotId === packageSnapshotId) {
+          const matches = packageSnapshotId
+            ? skillVersionUsesWholePackage(current, { files: fileInventory })
+            : skillSnapshotHash(toCompanySkillVersion(current).fileInventory) === skillSnapshotHash(fileInventory);
+          if (matches) return current;
+        }
+      }
       if (options.release) {
         const [existing] = await tx.select().from(companySkillVersions).where(and(
           eq(companySkillVersions.companyId, companyId), eq(companySkillVersions.companySkillId, skillId),
@@ -6276,7 +6289,7 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
             : previous ? skillSnapshotHash(await packages.versionFiles(previous)) : null;
           if (previousHash !== skillSnapshotHash(inventory)) {
             const version = await createVersion(companyId, skill.id, { label: "Execution snapshot" }, { type: "system" },
-              { skipInventoryRefresh: true, skill, fileInventory: inventory });
+              { skipInventoryRefresh: true, skill, fileInventory: inventory, executionSnapshot: true });
             skill = { ...skill, currentVersionId: version.id };
           }
         } else installedResolution = installed;
