@@ -199,3 +199,15 @@ it("holds queued fallback pages on blur and keeps timed out logs in backoff", as
   await act(async () => advance(1));
   expect(first()).toBe(2);
 });
+
+it("retries the first interaction read before a conditional interval exists", async () => {
+  const read = vi.fn(async () => 1).mockRejectedValueOnce(new ApiError("timeout", 408, null));
+  const observer = new QueryObserver(client, {
+    queryKey: ["issues", "interactions", "decision"],
+    queryFn: read,
+    refetchInterval: query => query.state.data ? 2000 : false,
+  });
+  unsubscribe.push(observer.subscribe(() => {}));
+  await advance(1001);
+  expect(read).toHaveBeenCalledTimes(2);
+});

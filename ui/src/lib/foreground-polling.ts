@@ -37,8 +37,9 @@ export function manageBoardInterval(options: {
   Object.assign(options, {
     boardPollInterval: options.refetchInterval,
     refetchInterval: false,
-    refetchOnWindowFocus: false,
-    retry,
+    // A conditional interval may need a successful load before it exists.
+    // Keep normal request recovery then. Timer reads set their own policy.
+    ...(typeof options.refetchInterval === "function" ? {} : { refetchOnWindowFocus: false, retry }),
   });
 }
 
