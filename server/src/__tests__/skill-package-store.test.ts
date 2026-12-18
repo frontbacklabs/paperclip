@@ -696,6 +696,8 @@ describe.skipIf(!support.supported)("external skill packages", () => {
       release();
       expect((await reading)[0]!.content).toBe(changed[0]!.content);
       expect((await fs.stat(paths.directory)).isDirectory()).toBe(true);
+      const remaining = (await fs.readdir(paths.parent)).filter(name => /^[a-f0-9-]{36}$/i.test(name));
+      expect(remaining.length).toBeLessThanOrEqual(64);
     } finally { clearTimeout(timeout); release(); await Promise.allSettled([reading, warming]); }
   });
 
