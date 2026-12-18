@@ -917,7 +917,8 @@ describe.skipIf(!support.supported)("external skill packages", () => {
   });
 
   it("cancels queued and active uploads without publishing or leaking I/O capacity", async () => {
-    const ids = await Promise.all([company(), company(), company()]);
+    const ids = await Promise.all(Array.from({ length: SKILL_PACKAGE_STORAGE_IO_CONCURRENCY }, () => company()));
+    const queuedId = await company();
     const active = new AbortController();
     const queued = new AbortController();
     const put = vi.spyOn(storage, "putFile").mockImplementation(async input => {
@@ -928,21 +929,20 @@ describe.skipIf(!support.supported)("external skill packages", () => {
       throw new Error("Unreachable cancelled upload");
     });
     const store = skillPackageStore(db, storage);
-    const running = ids.slice(0, 2).map(id => store.prepare(id!, files, false, active.signal).catch(error => error));
+    const running = ids.map(id => store.prepare(id, files, false, active.signal).catch(error => error));
     try {
-      await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(2));
-      const waiting = store.prepare(ids[2]!, files, false, queued.signal).catch(error => error);
-      await vi.waitFor(async () => expect(await db.select({ id: snapshots.id }).from(snapshots)
-        .where(eq(snapshots.companyId, ids[2]!))).toHaveLength(1));
+      await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(ids.length));
+      const waiting = store.prepare(queuedId, files, false, queued.signal).catch(error => error);
+      await vi.waitFor(() => expect(skillPackageStorageIoDepth().waiting).toBe(1));
       queued.abort(new Error("queued cancellation"));
       expect((await waiting).message).toBe("queued cancellation");
-      expect(put).toHaveBeenCalledTimes(2);
+      expect(put).toHaveBeenCalledTimes(ids.length);
     } finally {
       active.abort(new Error("active cancellation"));
       await Promise.all(running);
       put.mockRestore();
     }
-    for (const id of ids) {
+    for (const id of [...ids, queuedId]) {
       const [row] = await db.select().from(snapshots).where(eq(snapshots.companyId, id!));
       expect(row!.storage).toBeNull();
       expect(row!.upload).not.toBeNull();
