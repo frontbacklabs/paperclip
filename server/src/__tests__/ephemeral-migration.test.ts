@@ -29,6 +29,7 @@ import { skillInstallationMaintenance } from "../services/skill-installation-mai
 import { migrateLocalSkillPackageObjects } from "../services/skill-package-storage-migration.js";
 import { companySkills, companySkillRepositorySnapshots, nativeRunFinalizations } from "@paperclipai/db";
 import { materializeAsset } from "../services/native-runtime/runtime-context.js";
+import { removeRuntimeAssetTree } from "../services/native-runtime/runtime-asset-retention.js";
 import { nativeRuntimeContextFixture } from "../services/native-runtime/runtime-context.test-fixture.js";
 import { canonicalNativeRuntimeContextDigest, parseNativeExecutionInput } from "../vendor/paperclip-runner/index.js";
 import { snapshotFile } from "../services/skill-snapshot.js";
@@ -341,6 +342,7 @@ describe.skipIf(!process.env.PAPERCLIP_TEST_S3_ENDPOINT)("existing-volume enroll
         .toMatchObject({ provider: "s3", durable: true });
     } finally {
       await db.delete(nativeRunFinalizations).where(eq(nativeRunFinalizations.runId, runId));
+      await removeRuntimeAssetTree(bundle.rootPath);
     }
   }, 120_000);
 });
