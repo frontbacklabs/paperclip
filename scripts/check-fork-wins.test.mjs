@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
@@ -10,7 +10,7 @@ const guard = fileURLToPath(new URL("./check-fork-wins.mjs", import.meta.url));
 const section = "## Fork-wins rules (upstream sync guardrails)";
 const title = "Keep the fork fix.";
 
-function fixture(t, { rules, entries, source, tests } = {}) {
+function fixture(t, { rules, entries, source, tests, extraFiles = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "fork-wins-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, "AGENTS.md"), `
@@ -32,6 +32,10 @@ ${rules ?? ""}
   }]));
   writeFileSync(join(dir, "fix.ts"), source ?? "function keepFix() {\n  keepThis();\n}\n");
   writeFileSync(join(dir, "fix.test.ts"), tests ?? 'it("keeps the fix", () => {});\n');
+  for (const [file, content] of Object.entries(extraFiles)) {
+    mkdirSync(dirname(join(dir, file)), { recursive: true });
+    writeFileSync(join(dir, file), content);
+  }
   const { status, stdout, stderr, error } = spawnSync(process.execPath, [guard], { cwd: dir, encoding: "utf8" });
   if (error) throw error;
   return { status, stdout, stderr };
@@ -135,4 +139,36 @@ test("fails if the manifest and AGENTS rule titles differ", (t) => {
   assert.equal(status, 1);
   assert.match(stderr, /FORK-WINS FAIL rule 1 "Retitled rule\.": manifest entry has no matching rule number and title/);
   assert.match(stderr, /FORK-WINS FAIL rule 1 "Keep the fork fix\.": missing manifest entry/);
+});
+
+const absentEntry = (absentFiles) => [{
+  rule: 1,
+  title,
+  files: {},
+  tests: { "fix.test.ts": ["keeps the fix"] },
+  absentFiles,
+}];
+
+test("passes when every absentFiles path is missing", (t) => {
+  const { status, stdout, stderr } = fixture(t, { entries: absentEntry([".github/dependabot.yml"]) });
+  assert.deepEqual({ status, stdout, stderr }, {
+    status: 0, stdout: `FORK-WINS OK rule 1 "${title}"\n`, stderr: "",
+  });
+});
+
+test("fails with the rule name if an absentFiles path exists", (t) => {
+  const { status, stderr } = fixture(t, {
+    entries: absentEntry([".github/dependabot.yml"]),
+    extraFiles: { ".github/dependabot.yml": "version: 2\n" },
+  });
+  assert.equal(status, 1);
+  assert.match(stderr, /FORK-WINS FAIL rule 1 "Keep the fork fix\.": file must not exist \(\.github\/dependabot\.yml\)/);
+});
+
+test("fails if absentFiles is not an array of nonempty paths", (t) => {
+  for (const absentFiles of ["", [], [""], [1], ".github/dependabot.yml"]) {
+    const { status, stderr } = fixture(t, { entries: absentEntry(absentFiles) });
+    assert.equal(status, 1, JSON.stringify(absentFiles));
+    assert.match(stderr, /FORK-WINS FAIL rule 1 "Keep the fork fix\.": expected absentFiles to be a nonempty array of paths/);
+  }
 });

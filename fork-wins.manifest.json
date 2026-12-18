@@ -567,6 +567,15 @@
   },
   {
     "rule": 15,
+    "title": "The fork has no Dependabot version-update config.",
+    "files": {},
+    "tests": {},
+    "absentFiles": [
+      ".github/dependabot.yml"
+    ]
+  },
+  {
+    "rule": 16,
     "title": "Chat publication pre-send failures retry instead of delivery_unknown.",
     "files": {
       "server/src/services/chat-channels/publications/worker.ts": [
