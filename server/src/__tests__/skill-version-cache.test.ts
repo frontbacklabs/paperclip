@@ -675,6 +675,21 @@ describePostgres("immutable skill version cache", () => {
     expect(sharedAcquired).toBe(true);
   });
 
+  it.each(["file", "symlink"])("repairs a %s at the version directory without touching external files", async kind => {
+    const f = await fixture();
+    const version = f.versions[0]!;
+    const { source } = await f.resolve(version.id);
+    await fs.rm(source, { recursive: true });
+    const outside = await fs.mkdtemp(path.join(home, "outside-"));
+    await fs.writeFile(path.join(outside, "marker"), "keep");
+    if (kind === "symlink") await fs.symlink(outside, source);
+    else await fs.writeFile(source, "invalid");
+
+    await f.resolve(version.id);
+    expect((await fs.lstat(source)).isDirectory()).toBe(true);
+    expect(await fs.readFile(path.join(outside, "marker"), "utf8")).toBe("keep");
+  });
+
   it("serializes concurrent corrupt-directory repair and never moves a freshly repaired valid directory", async () => {
     const parent = await fs.mkdtemp(path.join(home, "repair-race-"));
     const target = path.join(parent, "target");
