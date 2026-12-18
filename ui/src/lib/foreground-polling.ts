@@ -32,14 +32,20 @@ export function manageBoardInterval(options: {
   queryKey: QueryKey;
   refetchIntervalInBackground?: boolean;
   refetchInterval?: unknown;
+  refetchOnWindowFocus?: unknown;
 }, retry: PollRetry) {
   if (!isBoardRead(options.queryKey) || options.refetchIntervalInBackground || !options.refetchInterval) return;
+  const focusPolicy = options.refetchOnWindowFocus;
   Object.assign(options, {
     boardPollInterval: options.refetchInterval,
     refetchInterval: false,
     // A conditional interval may need a successful load before it exists.
     // Keep normal request recovery then. Timer reads set their own policy.
-    ...(typeof options.refetchInterval === "function" ? {} : { refetchOnWindowFocus: false, retry }),
+    ...(typeof options.refetchInterval === "function" ? {} : { retry }),
+    refetchOnWindowFocus(query: Query) {
+      if (intervalFor(query, 0)) return false;
+      return typeof focusPolicy === "function" ? focusPolicy(query) : focusPolicy;
+    },
   });
 }
 
