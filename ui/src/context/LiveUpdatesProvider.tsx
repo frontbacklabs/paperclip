@@ -1,4 +1,4 @@
-import { isBoardRead, setBoardFallback } from "../lib/foreground-polling";
+import { hasBoardInterval, isBoardRead, setBoardFallback } from "../lib/foreground-polling";
 import { LiveTranscriptInterests, DISCONNECTED_TRANSCRIPT_STREAM } from "../lib/live-transcript-interests";
 import { RUN_STARTUP_STAGES, resolveAgentAppearance, TASK_IDENTITY_CHANGED_FIELD, issueActivityChangesTaskIdentity, type RunStartupStage } from "@paperclipai/shared";
 import { getPageVisibility, usePageVisibility } from "../lib/page-visibility";
@@ -2638,10 +2638,14 @@ export function LiveUpdatesProvider({ children }: { children: ReactNode }) {
       return;
     }
     if (!canConnectSocket || !liveCompanyId) return;
-    if (wasHidden.current) {
+    let restoringTab = wasHidden.current;
+    if (restoringTab) {
       wasHidden.current = false;
       // Reconcile events missed while hidden, including completed runs/issues.
-      void queryClient.invalidateQueries({ type: "active", predicate: isLiveReconciledQuery }, { cancelRefetch: false });
+      void queryClient.invalidateQueries({
+        type: "active",
+        predicate: query => isLiveReconciledQuery(query) && !hasBoardInterval(query),
+      }, { cancelRefetch: false });
     }
 
     let closed = false;
@@ -2667,6 +2671,7 @@ export function LiveUpdatesProvider({ children }: { children: ReactNode }) {
 
     const startPolling = () => {
       if (closed || pollTimer !== null) return;
+      restoringTab = false;
       // Visible queries still need fresh state when realtime is unavailable.
       setBoardFallback(queryClient, DISCONNECTED_POLL_INTERVAL_MS, liveCompanyId);
       pollTimer = window.setInterval(() => {
@@ -2742,8 +2747,9 @@ export function LiveUpdatesProvider({ children }: { children: ReactNode }) {
               isRestoredSavedRead: isRestoredSavedRead(queryClient, query.queryKey),
               onAttentionSurface: isAttentionSurfaceLocation(pathnameRef.current, searchRef.current),
             })
-            : isLiveReconciledQuery,
+            : (query) => isLiveReconciledQuery(query) && (!restoringTab || !hasBoardInterval(query)),
         }, { cancelRefetch: false });
+        restoringTab = false;
         reconnectAttempt = 0;
       };
 
