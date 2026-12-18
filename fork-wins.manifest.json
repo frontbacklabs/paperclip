@@ -766,7 +766,8 @@
         "shares the same log page between mounted transcript consumers",
         "holds queued fallback pages on blur and keeps timed out logs in backoff",
         "retries the first interaction read before a conditional interval exists",
-        "keeps a live log deadline across hidden tab cleanup"
+        "keeps a live log deadline across hidden tab cleanup",
+        "measures log latency from admission instead of queue entry"
       ]
     }
   }

@@ -437,7 +437,6 @@ export function useLiveRunTranscripts({
       const poll = polls.get(run.id) ?? new RunLogPoll();
       polls.set(run.id, poll);
       poll.clear();
-      const started = Date.now();
       inFlightRunIds.add(run.id);
       let failed = false;
       let alignStartToRecord = !logOffsetByRunRef.current.has(run.id);
@@ -524,7 +523,7 @@ export function useLiveRunTranscripts({
             void readRunLog(run);
           } else if (run.status === "running" && !finished.has(run.id)) {
             const interval = stream.healthy ? (failed ? LOG_POLL_INTERVAL_MS : 0) : fallbackMs;
-            if (interval > 0) poll.schedule(interval, started, failed, () => void readRunLog(run, true));
+            if (interval > 0) poll.schedule(interval, failed, () => void readRunLog(run, true));
           }
           setHydratedRunIds((prev) => {
             if (prev.has(run.id)) return prev;

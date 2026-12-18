@@ -7,6 +7,7 @@ const MAX_LOG_READS = 3;
 type Page = Awaited<ReturnType<typeof heartbeatsApi.log>>;
 type Consumer = { resolve: (page: Page) => void; reject: (error: unknown) => void };
 interface Read {
+  started?: number;
   controller: AbortController;
   consumers: Set<Consumer>;
   start: () => void;
@@ -43,9 +44,13 @@ export function readLogPage(
   const entry = pages.get(key) ?? createEntry();
   if (!poll) entry.foregroundOnly = false;
   return new Promise<Page>((resolve, reject) => {
+    const settle = () => {
+      signal.removeEventListener("abort", abort);
+      if (clock && entry.started !== undefined) clock.started = entry.started;
+    };
     const consumer = {
-      resolve: (result: Page) => { signal.removeEventListener("abort", abort); resolve(result); },
-      reject: (error: unknown) => { signal.removeEventListener("abort", abort); reject(error); },
+      resolve: (result: Page) => { settle(); resolve(result); },
+      reject: (error: unknown) => { settle(); reject(error); },
     };
     const abort = () => {
       entry.consumers.delete(consumer);
@@ -77,6 +82,7 @@ export function readLogPage(
         read.stopWaiting?.();
         waiting.delete(read.start);
         reading.add(runId);
+        read.started = Date.now();
         void fetchPage();
       },
     };
@@ -104,6 +110,7 @@ export function readLogPage(
 
 /** One pending fallback per live log. Explicit stream gap reads bypass the timer. */
 export class RunLogPoll {
+  started = Date.now();
   retryAt = 0;
   private delay = 0;
   private cancel?: () => void;
@@ -113,9 +120,9 @@ export class RunLogPoll {
     this.cancel = undefined;
   }
 
-  schedule(base: number, started: number, failed: boolean, read: () => void) {
+  schedule(base: number, failed: boolean, read: () => void) {
     this.clear();
-    this.delay = nextPollDelay(base, this.delay, started, failed);
+    this.delay = nextPollDelay(base, this.delay, this.started, failed);
     const due = Date.now() + this.delay;
     this.retryAt = this.delay > base ? due : 0;
     let timer: number | undefined;
