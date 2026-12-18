@@ -99,7 +99,7 @@ export async function publishSkillDirectoryAtomically(
     return true;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "EEXIST" && code !== "ENOTEMPTY" && code !== "EACCES") throw error;
+    if (code !== "EEXIST" && code !== "ENOTEMPTY" && code !== "EACCES" && code !== "ENOTDIR") throw error;
     if (await verifyTarget()) return false;
     return withDedicatedDbConnection(db, connection => connection.transaction(async tx => {
       const repairKey = `skill_dir_repair:${path.resolve(directory)}`;
