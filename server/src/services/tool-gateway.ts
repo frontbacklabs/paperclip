@@ -8096,6 +8096,7 @@ export function createToolGatewayService(
   async function mcpTaskForKeyedRetry(companyId: string, invocation: typeof toolInvocations.$inferSelect, current: {
     connectionId: string | null; argumentsIdentity: string; callerHeaders: ExecuteGatewayToolInput["callerHeaders"];
   }) {
+    if (invocation.errorCode === "provider_task_expired") throw mcpTaskExpiredError();
     const interrupted = invocation.status === "executing" && !invocation.errorCode;
     if (!interrupted && (!invocation.errorCode || !MCP_TASK_RETRY_CODES.has(invocation.errorCode))) return null;
     const [row] = await db.select({ id: toolMcpTasks.id, companyId: toolMcpTasks.companyId, connectionId: toolMcpTasks.connectionId,
@@ -8105,6 +8106,9 @@ export function createToolGatewayService(
         or(eq(toolMcpTasks.invocationId, invocation.id), eq(toolMcpTasks.lastInvocationId, invocation.id)),
         mcpTaskCollectable(),
       )).orderBy(desc(toolMcpTasks.createdAt)).limit(1);
+    // A health failure retains the key only when collecting an existing task.
+    // Once it ages out there is no successful result to replay.
+    if (!row && invocation.errorCode === "connection_unhealthy") throw mcpTaskExpiredError();
     if (!row) return null;
     // The forwarded routing headers (such as a tenant) must match too, checked
     // before anything changes so a mismatch leaves the original retry intact.
