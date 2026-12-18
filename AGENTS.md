@@ -635,7 +635,25 @@ delete the rule instead of carrying a parallel fork divergence.
    remain on as a repo setting. This rule is specific to the fork and is not a
    candidate for upstreaming.
 
-16. **Isolate remote MCP call errors and recover known tools inline.**
+16. **Chat publication pre-send failures retry instead of delivery_unknown.**
+   Under `server/src/services/chat-channels/`, `processSelectedPublication` in
+   `publications/worker.ts` must report `not_started` through both failure
+   paths until `postSafePublication` starts. Keep ambiguous sends quarantined.
+   In `publication-replacement.ts`, `runOwnershipMilestoneSupersessionReason`
+   uses `retryTransientCommitConflict` from `transient-conflict-retry.ts` for
+   the snapshot only. Lock the issue FOR NO KEY UPDATE before the run FOR
+   UPDATE so run-start foreign key checks can take KEY SHARE.
+   Upstream paperclipai/paperclip#24124 is open. Taking upstream's version
+   can turn a pre-send deadlock into a delivery_unknown head that stalls
+   all later Slack replies in that thread. Candidate for upstreaming.
+   Regression tests in `server/src/__tests__/chat-channels/slack-interactions-and-files.integration.test.ts`:
+   "backs off before provider invocation when %s throws",
+   "keeps ambiguous Slack delivery unknown after provider invocation",
+   "retries a milestone snapshot after %s",
+   "propagates a non-transient milestone snapshot error immediately",
+   "allows issue key share while a milestone snapshot waits for the run".
+
+17. **Isolate remote MCP call errors and recover known tools inline.**
    A provider can reject one request body with 403 while accepting other
    calls. In `server/src/services/tool-gateway.ts`, keep
    `executeRemoteHttpTool` and `confirmCallAuthorization` using the live
