@@ -651,7 +651,8 @@
       ],
       "ui/src/context/LiveUpdatesProvider.tsx": [
         "setBoardFallback(queryClient, DISCONNECTED_POLL_INTERVAL_MS",
-        "!isBoardRead(query.queryKey"
+        "!isBoardRead(query.queryKey",
+        "!hasBoardInterval(query)"
       ],
       "ui/src/components/transcript/run-log-poll.ts": [
         "MAX_LOG_READS = 3",
@@ -693,6 +694,9 @@
         "holds LogViewer continuation pages on blur",
         "honors a conditional poll deadline on visibility restore",
         "admits explicit gap repairs after backoff while blurred"
+      ],
+      "ui/src/context/LiveUpdatesProvider.recovery.test.tsx": [
+        "refreshes a paused badge once across tab restore and socket reopen"
       ]
     }
   }

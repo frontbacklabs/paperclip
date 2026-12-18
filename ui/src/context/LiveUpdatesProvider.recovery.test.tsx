@@ -3,6 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createAppQueryClient } from "../lib/query-client";
+import { createConnectivityStore } from "../lib/connectivity";
 import { queryKeys } from "../lib/queryKeys";
 
 const { pushToast, companySelection, routeSelection } = vi.hoisted(() => ({
@@ -72,6 +74,36 @@ describe("LiveUpdatesProvider connection recovery", () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it("refreshes a paused badge once across tab restore and socket reopen", async () => {
+    vi.stubGlobal("WebSocket", Socket);
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    client = createAppQueryClient({ connectivity: createConnectivityStore({ browserOnline: true }) });
+    client.setQueryData(queryKeys.auth.session, await sessionRead());
+    client.setQueryData(queryKeys.health, await healthRead());
+    function Badge() {
+      useQuery({ queryKey: queryKeys.attention("company-1"), queryFn: read, refetchInterval: 60_000 });
+      return null;
+    }
+    await act(async () => root.render(
+      <QueryClientProvider client={client}><LiveUpdatesProvider><Badge /></LiveUpdatesProvider></QueryClientProvider>,
+    ));
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    await act(async () => Socket.instances[0].onopen?.());
+    read.mockClear();
+    for (const state of ["hidden", "visible"] as const) {
+      await act(async () => {
+        visibility.mockReturnValue(state);
+        document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+      });
+      await act(async () => vi.advanceTimersByTimeAsync(state === "hidden" ? 70_000 : 421));
+    }
+    await act(async () => Socket.instances[1].onopen?.());
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => client.invalidateQueries({ queryKey: ["attention"] }));
+    expect(read).toHaveBeenCalledTimes(2);
   });
 
   async function render() {
