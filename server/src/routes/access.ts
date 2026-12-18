@@ -1968,7 +1968,8 @@ export function buildInviteOnboardingTextDocument(
       "agentDefaultsPayload": {
         "apiBaseUrl": "http://127.0.0.1:8642",
         "apiKey": "<same-value-as-API_SERVER_KEY>",
-        "paperclipApiUrl": "http://localhost:3100"
+        "paperclipApiUrl": "http://localhost:3100",
+        "runtimeProvider": "claude-subscription-directsdk-experimental"
       }
     }
 

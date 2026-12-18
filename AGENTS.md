@@ -219,3 +219,229 @@ A change is done when all are true:
 3. Contracts are synced across db/shared/server/ui
 4. Docs updated when behavior or commands change. `doc/DEVELOPING.md` holds setup, commands, and everyday workflow only, and `doc/DATABASE.md` holds database setup and the rules for every schema change. Put a note about how a subsystem behaves in that subsystem's doc (see "More documentation" in `doc/DEVELOPING.md`), or leave it in the PR description when the code and tests already say it.
 5. PR description follows the [PR template](.github/PULL_REQUEST_TEMPLATE.md) with all sections filled in (including Model Used)
+
+## Fork-wins rules (upstream sync guardrails)
+
+This repo is the `frontbacklabs/paperclip` fork of `paperclipai/paperclip`,
+merged from upstream periodically. The rules below record deliberate fork
+divergences. **On every upstream merge and every review or edit touching these
+areas, preserve them — do not silently adopt upstream's version.** When
+upstream lands a feature that conflicts with a fork rule, gate or adapt the
+feature rather than dropping the rule.
+
+**Maintaining the rules:** whenever a change diverges the fork from upstream —
+a fork-only fix, a deliberately different implementation, or behavior upstream
+lacks — add or update a rule here in the same change. Name the symbols and
+files, state *why* the divergence exists and what silently taking upstream's
+version would break, and mark upstreamable divergences as candidates for
+upstreaming. Every rule also needs a matching entry in
+`fork-wins.manifest.json` in the same change, or the guard fails. When you
+remove a rule, remove its manifest entry too. The first step after producing
+an upstream merge or new-tag port is to run `node scripts/check-fork-wins.mjs`
+on that result before opening the PR. The `fork-wins` job checks it on the PR.
+
+Manifest literals are exact substrings. Use `{ "text": "...", "scope": "name" }`
+to restrict a literal to a function. The guard uses declaration and
+indentation boundaries, not a JavaScript parser; keep scoped declarations in
+the usual multiline form. Test names use the exact quoted title in the
+source, including the title template for parameterized tests. The guard
+checks that these artifacts exist; it does not run the regression suites.
+
+Treat these entries as interim overrides, not permanent forks: keep the fork
+behavior only while upstream lacks an equivalent implementation. When upstream
+ships its own implementation for the same issue, take upstream's version and
+delete the rule instead of carrying a parallel fork divergence.
+
+1. **Deploy branches track upstream release tags, never upstream master.**
+   The running instance (`paperclip.ren.so`) deploys upstream `v*` release builds, while fork `master` tracks upstream master and can be far ahead of any deployed tag. Fork fixes ship by cherry-picking onto the deployed tag on a branch named `deploy/<release-number>-fork.N` (for example `deploy/2026.1214.0-fork.1`), building `--target production` for `linux/amd64` with `PAPERCLIP_BUILD_COMMIT` set, pushing to ECR `frontbacklabs/paperclip:<release-number>-fork.N`, and bumping `paperclip_image_tag` in `ren-infra` + `terraform apply`. Never build a deploy image straight from `master`; upstream's own CI releases from tags, and the gap between master and the deployed release is not ours to ship.
+
+2. **Resolved no-replay recovery holds do not fence verified person wakes.**
+   `executionBlockerPredicate({ includeResolvedReplayHolds, excludeOperatorStops })` in `server/src/services/execution-blocker.ts` composes `effectiveReconciliationHoldPredicate({ includeResolvedReplayHolds })` from `server/src/services/pre-dispatch-execution-evidence.ts` so resolved `replay:"blocked"` evidence remains authoritative for automatic continuation, while `getExecutionBlocker`'s `userInitiated` option drops the resolved-residue arm for verified human input. `enqueueWakeup` in `server/src/services/heartbeat/queue.ts` validates a task-Retry receipt before recording its `taskRetryRequestId`; the wake-admission `readBlocker` in `server/src/modules/wake-queue/adapters/postgres.ts` treats only an authored user wake comment (`authorUserId` match, `authorType:"user"`, not deleted, not run-authored), one of those validated Retry receipts, or an exact queued-message Interrupt receipt as user-initiated. `verifiedPersonWake` in `server/src/modules/run-dispatch/adapters/postgres.ts` re-verifies the run's own wake receipt at dispatch, including the coalesced `task_retry` receipt recorded as `contextSnapshot.taskRetryRequestId`, so admission's relaxed read cannot produce runs dispatch cancels with `execution_reconciliation_required`. A board operator's exact queued-message Interrupt receipt is verified person authority at admission and dispatch even when the saved comments have another author; dropping that second lookup re-cancels resumed Retries or interrupts behind a resolved hold.
+   A recovery action whose source run carries durable `resultJson.cancellation` evidence for a user/operator Stop or queued-message interrupt likewise must not fence verified person input: `executionBlockerPredicate`'s `excludeOperatorStops` arm, the user-initiated blocker read and operator-stop continuation path in `server/src/services/explicit-native-continuation.ts`, and the `readCommentCandidates` adoption read in `server/src/modules/wake-queue/adapters/postgres.ts` form one contract. The exemption is only recovery bookkeeping: physical stop-proof gates (`remote_cleanup`, `local_cleanup`, process identity/running checks, retained native-session cleanup, and `cleanup_pending`) still apply, and workspace repair evidence keeps the hold. The stop itself is never replayed, while crash/process-loss recovery for non-operator failures still uses the active hold and cleanup gates.
+   On this deploy line those operator-stop rows still feed explicit admission's physical stop-proof source checks: an exact queued-message Interrupt for the run it just stopped may continue only after the source satisfies the gates, and for a legacy `hermes_gateway` run that means terminal gateway proof in `resultJson.status`.
+   Older resolved `preserve_without_replay_v1` rows whose `automaticRecovery.replay` is `blocked` are different: when the wake queue's `userInitiated` blocker read is null, `admitExplicitNativeContinuation` verifies their terminal legacy source rows and omits them from source checks for a verified person comment, board Retry, or targetless queued Interrupt; if no other row remains it admits without `onBlocked`. The row's resolved `outcome` is irrelevant because the blocker keys on `automaticRecovery.replay`, not outcome. Active/escalated holds, automatic/system wakes, native runs, and the exact current Interrupt target keep the physical gates.
+   These tests cover "admits a verified person comment behind a resolved
+   no-replay hold and claims it at dispatch", "verifies a resumed person Retry
+   through its receipt wake behind a resolved no-replay hold", "a recorded
+   operator stop remains an automatic hold but not a fence for new human
+   input", and "admits a verified person comment behind a resolved Hermes
+   no-replay hold with outcome %s".
+   The v2026.1214.0 tag matches resolved `replay:"blocked"` rows regardless of status in `effectiveReconciliationHoldPredicate()` and has no `userInitiated` or `excludeOperatorStops` blocker read. Taking that shape fences every wake permanently; a predicate-only port without dispatch-gate verification reintroduces admit-then-cancel. Regression coverage: `server/src/services/execution-blocker-read.test.ts`, `server/src/modules/run-dispatch/adapters/postgres.test.ts`, `server/src/modules/wake-queue/adapters/postgres.test.ts`, `server/src/services/heartbeat/queue.test.ts`, and `server/src/services/explicit-native-continuation.test.ts`. Candidate for upstreaming (upstream PR #22344); until upstream lands an equivalent covering both gates, keep all pieces through merges.
+
+3. **RunId-less preservation evidence cannot crash the stale-queued-run cancel.**
+   `deferUnstartedUserComment` in `server/src/modules/run-dispatch/adapters/postgres.ts` resolves the run-scoped `heartbeatRuns` arm from `issueRecoveryActions.evidence` through `readNonEmptyString(evidence.runId) ?? readNonEmptyString(evidence.sourceRunId)` and passes `undefined` to `and()` when neither key holds a non-empty string, so the arm is skipped instead of interpolating `id::text = ` with an empty parameter (a `= )` syntax error that aborted the whole cancel transaction). With the arm skipped the candidate scan can match several stopped native runs, so it orders by `finished_at desc nulls last` and takes the most recently finished one — the active hold tracks the latest interruption and its stop boundary is the strictest. `evidence` is free-form JSONB defaulting to `{}`, so a preservation action can legitimately carry no run id. The v2026.1214.0 tag still interpolates `evidence.runId` unguarded. Candidate for upstreaming; if upstream ships an equivalent guard, take upstream's version and drop this rule.
+   Regression coverage in `server/src/modules/run-dispatch/adapters/postgres.test.ts`:
+   "defers a queued user comment when the blocking preservation action's
+   evidence has no runId", "defers a queued user comment against the stopped
+   run named only by sourceRunId", and "bounds a queued user comment by the
+   most recently finished matching run when evidence has no runId".
+
+4. **Human-dismissed interaction reminders stay out of inbox and needs-you surfaces.**
+   `inboxVisibleIssueInteractionCondition` in `server/src/services/issue-question-context.ts` is the visibility predicate for `server/src/services/attention-source-lanes.ts` and `server/src/services/issue-participation.ts`; the blocked-inbox query in `server/src/services/issues.ts` carries it as a projection bit. It is intentionally narrower than `activeIssueInteractionCondition`: every row with `dismissedAt` leaves the reminders, while governed requests keep their execution gate and remain answerable on the task. The blocked inbox still reads those rows for graph liveness and applies the bit only when it builds reminder attention; filtering them out of the liveness input creates false missing-review-path warnings. `server/src/services/attention-source-lanes.ts` also excludes pending interaction rows left behind on done or cancelled tasks while the closed-issue sweep expires them. The v2026.1214.0 tag treats dismissal as deferral only for deferrable interactions, the blocked inbox does not apply that predicate, and attention labels those closed-task leftovers instead of hiding them, so taking those versions can resurrect dismissed or stale cards in Mine or Decisions. Candidate for upstreaming; if upstream ships equivalent inbox visibility without weakening execution gates, take upstream's version and drop this rule.
+
+5. **OAuth reconsent resets the default organization grant's refresh lifecycle.**
+   `providerTenantWithOauth` in `ensureDefaultOrganizationGrant` (`server/src/services/tool-access/connections/organization-grant.ts`) drops `refreshLease`, `accessTokenExpiresAt` and `refreshedAt` from the carried-over grant `oauth` before writing consent provenance; every other grant `oauth` field is kept. `oauthGrantExpiresAtMs` (`server/src/services/tool-access/oauth/client-settings.ts`) prefers the grant's `accessTokenExpiresAt` over the connection's, and `acquireOAuthGrantRefreshLease` (`server/src/services/tool-access/oauth/refresh-leases.ts`) rejects an expired lease with `oauth_refresh_outcome_unknown` (422). Carrying either forward makes the fresh reconnect token look expired or its refresh unfinished forever, so reconnect, the only user-facing recovery after an interrupted refresh, can never repair the connection. The v2026.1214.0 tag still spreads `current?.oauth` unfiltered. Regression test: "reconnecting organization OAuth drops stale refresh lease state before token use" in `server/src/__tests__/tool-access-oauth-protocol.integration.test.ts`. Taking upstream's version reintroduces the permanent 422. Candidate for upstreaming; if upstream ships an equivalent reset of grant refresh state on reconsent, take upstream's version and drop this rule.
+
+6. **Keep routine dispatch row-lock transactions on one pooled connection.**
+   `dispatchRoutineRun` in `server/src/services/routines.ts` must use `withRoutineDispatchLock` from `server/src/services/routine-dispatch-lock.ts`: a dedicated-connection advisory lock serializes a routine's dispatches, the first transaction only validates/opens the dispatch, issue creation and assignment wakeups run after that transaction commits, and a separate short transaction records the run. Silently taking the v2026.1214.0 upstream shape would put `issueService(db).create` and heartbeat wakeups back inside a transaction that holds `routines` and interaction-policy issue row locks while those services use outer pool connections, recreating the client-side self-deadlock/pool wedge. Secret resolution during trigger verification must keep using the transaction executor passed to `resolveTriggerSecret`. The post-wakeup recording transaction must lock the routine before reading or referencing its trigger, matching trigger edit/delete lock order, and must not rewrite a scheduler-claimed `nextRunAt` after the wakeup window because a schedule edit may have committed meanwhile. Regression coverage: `server/src/__tests__/routines-dispatch-pool.test.ts`. Candidate for upstreaming; upstream PR #21208 proposed the same architecture and closed without merging. Keep this rule until a release includes equivalent transaction boundaries.
+
+7. **Execute decision-created issues on the decision transaction.**
+   In `server/src/services/decisions.ts`, the `create_issue` decision effect must pass the active transaction as the third argument to `svc.create`, use a transaction-scoped authorization service inside the effect transaction, and keep issue-create validation, workspace-resolution settings, and assignability reads on that executor. Silently taking upstream's current shape would construct or validate the child issue through the outer pool while the decision transaction holds interaction-policy row locks on its parent, recreating the same client-side self-deadlock class as routine dispatch. Regression coverage: `server/src/__tests__/decisions-service.test.ts` — "executes a create_issue effect without re-entering the connection pool" with a one-connection pool. Candidate for upstreaming; the v2026.1214.0 tag still has the outer-pool call.
+
+8. **Hermes gateway terminal and session usage preserve billing and cache-token accounting.**
+   `parseUsage`, `resolveRuntimeBilling`, and `extractModel` in `packages/adapters/hermes/src/gateway/server/execute.ts` must read Hermes terminal `usage.cache_read_tokens` / `usage.cache_write_tokens` and `runtime.provider` / `runtime.model`: subtract cache reads from Hermes' total prompt-token count, keep cache writes inside `inputTokens`, populate `cachedInputTokens` and `cacheWriteTokens`, prefer the runtime model over the `hermes-agent` placeholder, strip only a trailing context-window suffix for pricing while retaining `resultJson.model_raw`, classify the explicit Claude subscription route — or a route whose hyphen/underscore-delimited tokens include both `subscription` and `claude`/`anthropic` — as Anthropic `subscription_included`, classify direct `anthropic` / `openai` routes as `api`, and emit terminal usage with `usageBasis: "per_run"`. Unrecognized routes must keep provider `hermes_gateway` and unknown billing. When terminal runtime identity or cache tokens are incomplete, the adapter must best-effort read `GET /api/sessions/{session_id}`; `packages/adapters/hermes/src/gateway/server/session-usage.ts` treats Hermes session input/output/cache/reasoning counters as cumulative, and only a nonnegative same-session delta whose reconstructed prompt tokens (input+cache-read+cache-write) and output tokens exactly match the terminal run's per-run totals may populate per-run `cachedInputTokens` and `cacheWriteTokens`. First snapshots, rotated session ids, negative deltas, intervening shared-session work, stale counters, malformed responses, and fetch failures leave the split unknown while preserving successful run results. When the terminal payload lacks `session_id` but still needs this fallback, `execute.ts` must make one bounded `GET /v1/runs/{run_id}` with an abort timeout and use only the returned run-status record's `session_id` for the session-stats fetch. Hermes builds SSE `run.completed` from terminal output/usage/runtime fields only, while the pollable run-status record receives `session_id` at queue time, so SSE-ended runs otherwise skip the fallback silently. Resolution failure must preserve the terminal result and emit exactly one redacted stderr line. The adapter `sessionCodec` in `packages/adapters/hermes/src/gateway/server/index.ts` must persist the normalized `sessionUsageSnapshot`. `runtimeProvider` is a fork-only optional config field whose value feeds `resolveRuntimeBilling` only as fallback, while terminal `runtime.provider` and `runtime.model` win when present. Silently taking the upstream v2026.1214.0 adapter drops the Hermes runtime model and cache-token split, leaves usage on the transport provider with unknown billing, makes server cost accounting unknown/unpriced or charges cache reads as full-price input, and leaves SSE-ended runs unknown when their terminal event omits `session_id`; copying cumulative counters directly would multiply cost across every run in an issue-scoped Hermes session. Regression coverage: `packages/adapters/hermes/src/gateway/server/execute.test.ts` — "maps Hermes subscription runtime usage into Paperclip cache and billing fields", the session usage fallback tests, and "resolves the session id from run status when the SSE terminal omits it". Candidate for upstreaming.
+
+9. **Hermes run replies keep up to 20,000 characters.**
+   `HERMES_RUN_SUMMARY_MAX_CHARS` and `sliceHermesRunSummary` in `packages/adapters/hermes/src/shared/run-summary.ts` are shared by `packages/adapters/hermes/src/gateway/server/execute.ts` and `packages/adapters/hermes/src/server/execute.ts`; both adapters must use the helper for final Hermes output/response summaries rather than upstream's 2,000 character literal. Upstream slices run summaries to 2,000 characters, which cuts agent replies mid-sentence in the issue thread because the summary becomes the reply comment. Taking upstream's version restores those truncated replies. Regression coverage: the summary-length tests in `packages/adapters/hermes/src/gateway/server/execute.test.ts` and `packages/adapters/hermes/src/server/execute.onspawn.test.ts`, covering a 5,000-character reply preserved at 5,000 characters, a 25,000-character reply capped at exactly 20,000 characters, and an emoji kept whole at the cutoff. Candidate for upstreaming; if upstream ships an equivalent shared cap, take upstream's version and drop this rule.
+
+10. **Chat publication commits lock endpoint before conversation and retry transient post-send conflicts.**
+   In `server/src/services/chat-channels/publications/worker.ts`, the provider-accepted publication commit must update `chatEndpoints.lastPublicationAt` before inserting the outbound `chatMessageLinks` row; `stageSlackFilePublicationSuccess` in `server/src/services/chat-channels/slack/file-receipts.ts` must keep the same endpoint-before-conversation lock order. The post-send commit in `worker.ts` must retry only PostgreSQL deadlock (`40P01`) and serialization (`40001`) failures, at most four total attempts with backoff, while other database errors still settle as `delivery_unknown`. Upstream PRs #17714 and #20249 are still unmerged in the v2026.1214.0 line. Without the lock order, inbound wakeup authorization and publication commits can deadlock after the provider accepts the message; without the bounded retry, one transient commit conflict leaves the accepted publication `delivery_unknown`, and that uncertainty blocks later Slack thread replies in the conversation. Regression coverage: `server/src/__tests__/chat-channels/slack-interactions-and-files.integration.test.ts` — "commits a run progress message while inbound wakeup authorization holds the endpoint", "commits a Slack file while inbound wakeup authorization holds the endpoint", and the three "retries the post-send commit of a provider-accepted publication" cases. Drop this rule once upstream merges and releases both fixes.
+
+11. **Hermes gateway adapter honors operator cancellation with provider stop proof.**
+   `execute` in `packages/adapters/hermes/src/gateway/server/execute.ts` must opt in with `ctx.onCancellationReady` before creating the remote run, return bootstrap cancellation without dispatch when the signal is already aborted, race `ctx.signal` with the terminal and timeout streams after `POST /v1/runs`, call `POST /v1/runs/{run_id}/stop` once when cancellation wins, and then use the existing `STOP_GRACE_MS`-bounded `GET /v1/runs/{run_id}` final-status read. A confirmed terminal gateway status is returned as `resultJson.status` with `run_id`, redacted `final_status`, and `executionCancellation.state:"acknowledged"` carrying `proof:"provider_api_stop_receipt"`; if the gateway never confirms terminal state the adapter must omit `status` and the acknowledgement rather than fabricate stop proof. Upstream ignores `ctx.signal` / `onCancellationReady` and stops only on timeout, so taking its version either leaves the remote Hermes run overlapping the replacement turn or leaves continuation blocked without physical proof. Regression coverage: the operator-cancellation tests in `packages/adapters/hermes/src/gateway/server/execute.test.ts` plus the queued-interrupt Hermes cases in `server/src/services/explicit-native-continuation.test.ts`. Candidate for upstreaming; if upstream ships an equivalent cancellation contract, take upstream's version and drop this rule.
+
+12. **The fork-wins guard and its manifest stay in sync with these rules.**
+   Keep `scripts/check-fork-wins.mjs`, `fork-wins.manifest.json`,
+   `.github/workflows/fork-wins.yml`, and `scripts/check-fork-wins.test.mjs`
+   together. Prose-only rules did not stop upstream syncs from dropping fork
+   fixes. The guard must run without installing dependencies. This rule is
+   specific to the fork and is not a candidate for upstreaming.
+
+13. **Agent-authored person-addressed interaction cards must open with the BLUF.**
+   `server/src/services/card-bluf.ts` owns the pure `hasCardBluf` /
+   `hasRequiredCardBluf` gate and the `card_bluf_required` message. The
+   `POST /issues/:id/interactions` call site in `server/src/routes/issues.ts`
+   rejects agent-created `request_confirmation`, `request_checkbox_confirmation`,
+   `ask_user_questions`, and `request_item_verdicts` cards whose effective
+   `addresseeUserId` is non-empty unless `detailsMarkdown` (or
+   `questionSet.description` for questions) opens with LOE, Task, Need from you,
+   and Why. Agent-controlled service ingresses opt into the same gate through
+   `enforceCardBluf` in `server/src/services/issue-thread-interactions.ts`:
+   the same POST route's service call,
+   `server/src/services/plugin-host-services.ts` when `authorAgentId` is set,
+   `server/src/services/native-runtime/paperclip-runner-tool-authority.ts`
+   (`request_human_input`). Native provider-elicitation projection and its
+   durable fallback stay outside the gate because Codex question sets cannot
+   carry a form description, so enforcement there rejects every such question.
+   The gate includes the service's server-owned chat-recipient default. Agents
+   must open human inbox cards with the BLUF, and clients kept skipping it, so
+   the fork enforces it server-side. Board users, agent-addressed or
+   unaddressed cards, non-card kinds, and server-owned card builders (tool/secret/OAuth/plan/
+   onboarding/status-decision cards) stay outside the gate. Taking upstream's
+   versions of these files removes the 422 `card_bluf_required` rejection and
+   lets agents post non-BLUF cards into a person's Inbox again. Regression
+   coverage: `server/src/services/card-bluf.test.ts`,
+   `server/src/__tests__/issue-thread-interaction-routes.test.ts`,
+   `server/src/__tests__/issue-thread-interactions-service.test.ts`,
+   `server/src/__tests__/agent-interaction-mutations.test.ts`,
+   `server/src/services/native-runtime/paperclip-runner-tool-authority.test.ts`,
+   and `server/src/services/native-runtime/paperclip-control-plane-port.test.ts`.
+   Not an upstreaming candidate in this exact form because the remediation names
+   the fork's card.py BLUF contract.
+
+14. **Agent-authored bare frontbacklabs PR references are stored as markdown links.**
+   `autolinkPrRefs` and `autolinkPrRefsForAgent` in
+   `server/src/services/pr-ref-autolink.ts` are the fork-owned markdown-aware,
+   idempotent rewrite for bare `<repo>#<n>` references. The shared comment
+   writer `insertIssueComment` in `server/src/services/issue-comment-writes.ts`
+   must apply it whenever `authorAgentId` is set and `authorUserId` is empty;
+   direct headless comment writers that bypass that writer in
+   `server/src/routes/headless-channels-schemas.ts`,
+   `server/src/services/headless-comment-group-commit.ts`,
+   `server/src/services/headless-events-schedules-interactions.ts`,
+   `server/src/services/headless-task-dependencies.ts`,
+   `server/src/services/headless-task-queue.ts`, and
+   `server/src/services/headless-task-workflows.ts` must apply the same helper.
+   `sendAgentChatMessage` in `server/src/services/agent-chat-messages.ts`
+   supplies its 20,000-character validator cap so the expanded form falls back
+   to the original text instead of crossing that limit. `issueService.create`
+   and `issueService.update` in `server/src/services/issues.ts` apply it to
+   agent-attributed descriptions. The same rule applies in the direct headless
+   issue writers `server/src/services/headless-post-group-commit.ts`,
+   `server/src/services/headless-labels-batch.ts`,
+   `server/src/services/headless-events-schedules-interactions.ts`, and the
+   headless issue-update route. `issueThreadInteractionService.create` in
+   `server/src/services/issue-thread-interactions.ts` applies it only to card
+   markdown (`payload.detailsMarkdown` and `payload.questionSet.description`),
+   never prompts, option labels, accept/reject labels, titles, or help text.
+   `autolinkPrRefs` must return the original text if markdown parsing or
+   rewriting throws; persistence must not fail because of this rewrite.
+   `isEquivalentCreateRequest` in the same interaction service applies the same
+   targeted markdown normalization virtually for idempotency comparison, so
+   cards stored before this rewrite still replay. `sliceUtf16WholeCharacters`
+   in the autolink module must be used for stored body and description board
+   event preview truncation so link expansion cannot split a surrogate pair.
+   The fork diverges because frontbacklabs requires every agent-written PR
+   mention to be a markdown link at rest for Slack mirroring and linting;
+   upstream has no frontbacklabs-specific reference rewrite. Taking upstream's
+   versions of these files would store bare references again, miss the direct
+   headless write paths, or rewrite raw card fields that must remain verbatim.
+   Regression coverage: `server/src/__tests__/pr-ref-autolink.test.ts`, the PR
+   reference rewrite test in
+   `server/src/__tests__/canonical-issue-structured-parity.test.ts`, the
+   autolinking tests in
+   `server/src/__tests__/issue-thread-interactions-service.test.ts`.
+   This divergence is frontbacklabs-specific and is not a candidate for
+   upstreaming.
+
+15. **Provider-quota failures use persisted errorFamily and per-issue exponential backoff.**
+   `classifyTerminalFailure` and `parseProviderQuotaResetNotBefore` in
+   `packages/adapters/hermes/src/gateway/server/terminal-failure.ts` extract the
+   stated reset time from quota wording (e.g. `resets Dec 12, 4am (UTC)`) into
+   `retryNotBefore` when the gateway payload omits a retry field.
+   `readHeartbeatRunErrorFamily`, `computeProviderQuotaBackoffMs`,
+   `computeProviderQuotaRetryAt`, and `countConsecutiveProviderQuotaRuns` in
+   `server/src/services/provider-quota-reset.ts`, together with
+   `countConsecutiveProviderQuotaFailures` in
+   `server/src/services/provider-quota-backoff.ts`, compute per-issue
+   exponential backoff (`15m, 30m, 1h, 2h`, capped at `2h`) bounded by
+   `min(statedReset, now + backoff)` so work never parks past the stated reset
+   and resets on a successful run or human/agent task change.
+   `classifyAdapterFailureForRecovery`, `classifyContinuationFailure`, and
+   `readProviderQuotaRetryAt` in `server/src/services/recovery/service.ts`,
+   `scheduleBoundedRetryForRun` and `readTransientRecoveryContractFromRun` in
+   `server/src/services/heartbeat/retries.ts`,
+   `continuationCauseIsSystemOwned` / `continuationCauseIsSystemOwnedSql` in
+   `server/src/services/continuation-cause.ts`,
+   `continueSweepTaskFromSavedWork` in
+   `server/src/services/recovery/sweep-saved-work-continuation.ts`, and
+   `claimContinuation` in `server/src/services/recovery/assigned-work-sweep.ts`
+   all recognize persisted `resultJson.errorFamily === "provider_quota"`
+   regardless of `errorCode` (such as `hermes_gateway_run_failed`) and honor
+   that backoff without changing plain transient 429 retries or
+   `isProviderQuotaActionRequired`. Taking upstream's versions would ignore
+   `resultJson.errorFamily` on `hermes_gateway_run_failed`, ignore reset
+   wording in Hermes error text, and re-queue every issue at ~1 min transient
+   retries and a flat ~15 min cadence in `continuationAllowance`, saturating
+   the DB during shared provider quota outages. Regression tests:
+   "extracts provider_quota and stated reset retryNotBefore from verbatim weekly-limit 429 error without payload retry_not_before"
+   in `packages/adapters/hermes/src/gateway/server/execute.test.ts`,
+   "classifies hermes_gateway_run_failed with resultJson.errorFamily provider_quota using min(reset, backoff)"
+   and "uses stated reset when sooner than backoff and never parks past the stated reset"
+   in `server/src/services/provider-quota-reset.test.ts`, and
+   "backs off consecutive hermes_gateway provider_quota retries per issue (15m, 30m, 1h, 2h cap), respects sooner reset, and resets after success"
+   in `server/src/__tests__/heartbeat-retry-scheduling.test.ts`.
+   Candidate for upstreaming; if upstream ships equivalent persisted
+   `errorFamily` quota classification and per-issue exponential backoff, take
+   upstream's version and drop this rule.
+
+16. **Cap sidebar Recents at 50 and refresh only affected summaries.**
+   Unbounded Recents and whole-batch live refetches overloaded the database.
+   Keep `RECENT_TASKS_DISPLAY_LIMIT` in `ui/src/lib/recent-tasks.ts` and
+   enforce it in `normalizeRecentTasks` and legacy reads. In
+   `ui/src/hooks/useRecentTasks.ts`, `useRecentTasks` adds pins outside that limit.
+   Keep `ui/src/context/LiveUpdatesProvider.tsx` routing live events through
+   `refreshRecentTaskSummaries` in `ui/src/lib/recent-task-summary-refresh.ts`.
+   Patch matching rows with `setQueryData`, defer hidden reads and restrict
+   old-server invalidation to matching batches. Taking upstream would restore
+   multi-request bursts per visible window. This is a candidate for upstreaming.
+   Regression coverage:
+   `ui/src/lib/recent-tasks.test.ts`
+   "keeps the newest 50 of 500 stored Recents".
+   `ui/src/hooks/useRecentTasks.test.tsx`
+   "requests only 50 Recents plus pins from 500 stored tasks",
+   "refreshes only the affected summaries on one live issue update",
+   "defers hidden summary updates until visibility returns",
+   "spaces repeated live reads and combines pending task IDs".
+   `ui/src/context/LiveUpdatesProvider.fanout.test.ts`
+   "refreshes ambient lists after one normal batch when the company is quiet".

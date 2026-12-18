@@ -1,4 +1,5 @@
 import type {
+  AdapterBillingType,
   AdapterExecutionContext,
   AdapterExecutionResult,
   UsageSummary,
@@ -21,6 +22,7 @@ import {
   DEFAULT_TIMEOUT_SEC,
   STOP_GRACE_MS,
 } from "../shared/constants.js";
+import { sliceHermesRunSummary } from "../../shared/run-summary.js";
 import {
   allowsInsecureRemoteHttp,
   isLoopbackHostname,
@@ -28,6 +30,13 @@ import {
   remotePlainHttpDeniedMessage,
 } from "./transport-security.js";
 import { classifyTerminalFailure } from "./terminal-failure.js";
+import {
+  cacheDeltaForSession,
+  normalizeHermesSessionUsageSnapshot,
+  parseHermesSessionStats,
+  type HermesSessionRunTokenTotals,
+  type HermesSessionUsageSnapshot,
+} from "./session-usage.js";
 
 type SessionKeyStrategy = "issue" | "agent" | "run" | "none";
 
@@ -164,6 +173,7 @@ const FAILURE_STATUSES = new Set(["failed", "error"]);
 const CANCELLED_STATUSES = new Set(["cancelled", "canceled", "stopped", "interrupted"]);
 const DEFAULT_HERMES_DASHBOARD_PORT = "9119";
 const HERMES_DASHBOARD_API_PATHS = new Set(["", "/", "/chat"]);
+const SESSION_USAGE_FETCH_TIMEOUT_MS = 2_000;
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
@@ -707,18 +717,93 @@ async function consumeEvents(input: {
   }
 }
 
-function parseUsage(value: unknown): UsageSummary | undefined {
+type RuntimeBillingIdentity = {
+  provider: "anthropic" | "openai";
+  biller: "anthropic" | "openai";
+  billingType: AdapterBillingType;
+};
+
+type SessionUsageEnrichment = {
+  model: string | null;
+  cache: { cachedInputTokens: number; cacheWriteTokens: number } | null;
+  snapshot: HermesSessionUsageSnapshot | null;
+  runtimeProvider: string | null;
+};
+
+const CLAUDE_SUBSCRIPTION_BILLING: RuntimeBillingIdentity = {
+  provider: "anthropic",
+  biller: "anthropic",
+  billingType: "subscription_included",
+};
+
+const HERMES_RUNTIME_BILLING_ROUTES: Readonly<Record<string, RuntimeBillingIdentity>> = {
+  "claude-subscription-directsdk-experimental": CLAUDE_SUBSCRIPTION_BILLING,
+  anthropic: { provider: "anthropic", biller: "anthropic", billingType: "api" },
+  openai: { provider: "openai", biller: "openai", billingType: "api" },
+};
+
+function resolveRuntimeBilling(value: unknown): RuntimeBillingIdentity | null {
+  const route = nonEmpty(value)?.toLowerCase();
+  if (!route) return null;
+  if (Object.hasOwn(HERMES_RUNTIME_BILLING_ROUTES, route)) {
+    return HERMES_RUNTIME_BILLING_ROUTES[route]!;
+  }
+  const routeParts = route.split(/[-_]/);
+  if (
+    routeParts.includes("subscription") &&
+    (routeParts.includes("claude") || routeParts.includes("anthropic"))
+  ) {
+    return CLAUDE_SUBSCRIPTION_BILLING;
+  }
+  return null;
+}
+
+function firstPresent(source: Record<string, unknown>, keys: string[]): unknown {
+  for (const key of keys) {
+    if (source[key] !== undefined && source[key] !== null) return source[key];
+  }
+  return undefined;
+}
+
+function tokenCount(value: unknown): number {
+  return Math.max(0, Math.floor(asNumber(value, 0)));
+}
+
+function parseUsage(
+  value: unknown,
+  cacheFallback?: { cachedInputTokens: number; cacheWriteTokens: number } | null,
+): UsageSummary | undefined {
   const record = asRecord(value);
   if (!record) return undefined;
   const source = asRecord(record.usage) ?? record;
-  const inputTokens = asNumber(source.input_tokens ?? source.inputTokens ?? source.input, 0);
-  const outputTokens = asNumber(source.output_tokens ?? source.outputTokens ?? source.output, 0);
-  const cachedInputTokens = asNumber(source.cached_input_tokens ?? source.cachedInputTokens, 0);
-  if (inputTokens <= 0 && outputTokens <= 0 && cachedInputTokens <= 0) return undefined;
+  const rawInputTokens = tokenCount(firstPresent(source, ["input_tokens", "inputTokens", "input"]));
+  const outputTokens = tokenCount(firstPresent(source, ["output_tokens", "outputTokens", "output"]));
+  const cacheReadValue = firstPresent(source, [
+    "cache_read_tokens",
+    "cached_input_tokens",
+    "cachedInputTokens",
+    "cacheReadTokens",
+  ]);
+  const cacheWriteValue = firstPresent(source, ["cache_write_tokens", "cacheWriteTokens"]);
+  const cachedInputTokens = cacheReadValue === undefined
+    ? cacheFallback?.cachedInputTokens
+    : tokenCount(cacheReadValue);
+  const cacheWriteTokens = cacheWriteValue === undefined
+    ? cacheFallback?.cacheWriteTokens
+    : tokenCount(cacheWriteValue);
+  // Hermes input_tokens is the total prompt count and already includes cache
+  // reads and writes. Paperclip excludes reads and keeps writes inside input.
+  const inputTokens = cachedInputTokens === undefined
+    ? rawInputTokens
+    : Math.max(0, rawInputTokens - cachedInputTokens);
+  if (inputTokens <= 0 && outputTokens <= 0 && (cachedInputTokens ?? 0) <= 0 && (cacheWriteTokens ?? 0) <= 0) {
+    return undefined;
+  }
   return {
     inputTokens,
     outputTokens,
-    ...(cachedInputTokens > 0 ? { cachedInputTokens } : {}),
+    ...(cachedInputTokens === undefined ? {} : { cachedInputTokens }),
+    ...(cacheWriteTokens === undefined ? {} : { cacheWriteTokens }),
   };
 }
 
@@ -734,9 +819,20 @@ function extractSessionId(value: unknown): string | null {
   return nonEmpty(record?.session_id) ?? nonEmpty(record?.sessionId) ?? nonEmpty(asRecord(record?.data)?.session_id);
 }
 
-function extractModel(value: unknown): string | null {
+function normalizePricingModel(value: string): string {
+  return value.replace(/\[\d+(?:\.\d+)?[km]\]$/i, "");
+}
+
+function extractModel(value: unknown): { model: string; rawModel: string } | null {
   const record = asRecord(value);
-  return nonEmpty(record?.model) ?? nonEmpty(asRecord(record?.usage)?.model);
+  const runtime = asRecord(record?.runtime);
+  const usage = asRecord(record?.usage);
+  for (const candidate of [runtime?.model, record?.model, usage?.model]) {
+    const rawModel = nonEmpty(candidate);
+    if (!rawModel || rawModel.toLowerCase() === "hermes-agent") continue;
+    return { model: normalizePricingModel(rawModel), rawModel };
+  }
+  return null;
 }
 
 function extractErrorMessage(value: unknown): string | null {
@@ -763,6 +859,7 @@ export function mapFinalResultForTest(input: {
   sessionKey: string | null;
   strategy: SessionKeyStrategy;
   redactText?: TextRedactor;
+  sessionUsage?: SessionUsageEnrichment | null;
 }): AdapterExecutionResult {
   const redactText = input.redactText ?? sanitizeSensitiveText;
   const payload = input.terminal.payload ?? {};
@@ -772,8 +869,17 @@ export function mapFinalResultForTest(input: {
   const sessionId = extractSessionId(payload) ?? input.sessionKey;
   const sessionDisplayId = sessionId ? redactText(sessionId) : null;
   const mapped = terminalResultCode(input.terminal.status);
-  const usage = parseUsage(payload);
+  const usage = parseUsage(payload, input.sessionUsage?.cache);
   const costUsd = parseCostUsd(payload);
+  const runtime = asRecord(payload.runtime);
+  const runtimeProvider = nonEmpty(runtime?.provider) ?? input.sessionUsage?.runtimeProvider ?? null;
+  const billingIdentity = resolveRuntimeBilling(runtimeProvider);
+  const sessionModel = nonEmpty(input.sessionUsage?.model);
+  const modelSelection = extractModel(payload) ?? (
+    sessionModel && sessionModel.toLowerCase() !== "hermes-agent"
+      ? { model: normalizePricingModel(sessionModel), rawModel: sessionModel }
+      : null
+  );
   const rawErrorMessage = mapped.errorCode
     ? (extractErrorMessage(payload) ?? `Hermes run ${input.terminal.status}`)
     : null;
@@ -788,19 +894,21 @@ export function mapFinalResultForTest(input: {
     exitCode: mapped.exitCode,
     signal: effectiveSignal,
     timedOut: false,
-    provider: "hermes_gateway",
-    model: extractModel(payload),
+    provider: billingIdentity?.provider ?? "hermes_gateway",
+    model: modelSelection?.model ?? null,
+    ...(billingIdentity ? { biller: billingIdentity.biller, billingType: billingIdentity.billingType } : {}),
     ...(effectiveErrorCode ? { errorCode: effectiveErrorCode } : {}),
     ...(terminalClassification.errorFamily ? { errorFamily: terminalClassification.errorFamily } : {}),
     ...(terminalClassification.retryNotBefore ? { retryNotBefore: terminalClassification.retryNotBefore } : {}),
     ...(errorMessage ? { errorMessage } : {}),
-    ...(usage ? { usage } : {}),
+    ...(usage ? { usage, usageBasis: "per_run" as const } : {}),
     ...(costUsd !== null ? { costUsd } : {}),
-    ...(output ? { summary: output.slice(0, 2_000) } : {}),
+    ...(output ? { summary: sliceHermesRunSummary(output) } : {}),
     sessionId: sessionDisplayId,
     sessionParams: {
       hermesRunId: input.terminal.runId,
       ...(sessionId && sessionDisplayId === sessionId ? { hermesSessionId: sessionId } : {}),
+      ...(input.sessionUsage?.snapshot ? { sessionUsageSnapshot: input.sessionUsage.snapshot } : {}),
       strategy: input.strategy,
     },
     sessionDisplayId,
@@ -813,8 +921,14 @@ export function mapFinalResultForTest(input: {
       output: output ?? "",
       usage: usage ?? null,
       cost_usd: costUsd,
+      ...(modelSelection ? { model_raw: modelSelection.rawModel } : {}),
+      ...(runtimeProvider ? { runtime_provider: runtimeProvider } : {}),
     },
   };
+}
+
+function boundedStopCommandTimeoutMs(remainingMs: number): number {
+  return Math.max(1, Math.min(SESSION_USAGE_FETCH_TIMEOUT_MS, remainingMs));
 }
 
 async function stopRun(input: {
@@ -823,11 +937,13 @@ async function stopRun(input: {
   headers: Record<string, string>;
   runId: string;
   redactText?: TextRedactor;
+  timeoutMs: number;
 }): Promise<Record<string, unknown> | null> {
   try {
     const stopped = await fetchJson(apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.runId)}/stop`), {
       method: "POST",
       headers: input.headers,
+      signal: AbortSignal.timeout(Math.max(1, input.timeoutMs)),
     });
     await input.ctx.onLog("stdout", `[hermes-gateway] stop requested for run ${input.runId}\n`);
     return asRecord(stopped);
@@ -849,6 +965,9 @@ async function fetchFinalStatus(input: {
       const status = await fetchJson(apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.runId)}`), {
         method: "GET",
         headers: input.headers,
+        // The final-status read is the proof. Let it use the whole remaining
+        // grace budget rather than a shorter per-request ceiling.
+        signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
       });
       const record = asRecord(status);
       const normalized = extractStatus(status);
@@ -859,6 +978,130 @@ async function fetchFinalStatus(input: {
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
   return null;
+}
+
+async function stopRunAndFetchFinalStatus(input: {
+  ctx: AdapterExecutionContext;
+  baseUrl: URL;
+  headers: Record<string, string>;
+  runId: string;
+  redactText?: TextRedactor;
+}): Promise<Record<string, unknown> | null> {
+  const deadline = Date.now() + STOP_GRACE_MS;
+  const remainingMs = () => Math.max(0, deadline - Date.now());
+  await stopRun({ ...input, timeoutMs: boundedStopCommandTimeoutMs(remainingMs()) });
+  return fetchFinalStatus({
+    baseUrl: input.baseUrl,
+    headers: input.headers,
+    runId: input.runId,
+    deadlineMs: remainingMs(),
+  });
+}
+
+function terminalRuntimeIsComplete(payload: unknown): boolean {
+  const runtime = asRecord(asRecord(payload)?.runtime);
+  return Boolean(nonEmpty(runtime?.provider) && nonEmpty(runtime?.model));
+}
+
+function terminalUsageHasCacheSplit(payload: unknown): boolean {
+  const record = asRecord(payload);
+  if (!record) return false;
+  const source = asRecord(record.usage) ?? record;
+  return firstPresent(source, [
+    "cache_read_tokens",
+    "cached_input_tokens",
+    "cachedInputTokens",
+    "cacheReadTokens",
+  ]) !== undefined && firstPresent(source, ["cache_write_tokens", "cacheWriteTokens"]) !== undefined;
+}
+
+function terminalRunTokenTotals(payload: unknown): HermesSessionRunTokenTotals | null {
+  const record = asRecord(payload);
+  if (!record) return null;
+  const source = asRecord(record.usage) ?? record;
+  const inputValue = firstPresent(source, ["input_tokens", "inputTokens", "input"]);
+  const outputValue = firstPresent(source, ["output_tokens", "outputTokens", "output"]);
+  if (inputValue === undefined || outputValue === undefined) return null;
+  return { inputTokens: tokenCount(inputValue), outputTokens: tokenCount(outputValue) };
+}
+
+function sessionUsageUrl(baseUrl: URL, sessionId: string): string {
+  const base = baseUrl.toString().replace(/\/+$/, "");
+  const normalizedPath = baseUrl.pathname.replace(/\/+$/, "");
+  const apiPrefix = normalizedPath.endsWith("/api") ? "" : "/api";
+  return `${base}${apiPrefix}/sessions/${encodeURIComponent(sessionId)}`;
+}
+
+type TerminalSessionIdResolution =
+  | { sessionId: string; failure: null }
+  | { sessionId: null; failure: string };
+
+async function resolveTerminalSessionId(input: {
+  baseUrl: URL;
+  headers: Record<string, string>;
+  runId: string;
+  redactText: TextRedactor;
+}): Promise<TerminalSessionIdResolution> {
+  try {
+    const status = await fetchJson(apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.runId)}`), {
+      method: "GET",
+      headers: input.headers,
+      signal: AbortSignal.timeout(SESSION_USAGE_FETCH_TIMEOUT_MS),
+    });
+    const normalized = extractStatus(status);
+    if (!normalized || !TERMINAL_STATUSES.has(normalized)) {
+      return {
+        sessionId: null,
+        failure: `run status was ${normalized ?? "missing"} instead of terminal`,
+      };
+    }
+    const sessionId = extractSessionId(status);
+    if (!sessionId) {
+      return { sessionId: null, failure: "terminal run status did not include a session id" };
+    }
+    return { sessionId, failure: null };
+  } catch (err) {
+    return { sessionId: null, failure: redactErrorMessage(err, input.redactText) };
+  }
+}
+
+async function fetchSessionUsage(input: {
+  ctx: AdapterExecutionContext;
+  baseUrl: URL;
+  headers: Record<string, string>;
+  sessionId: string;
+  previousSnapshot: HermesSessionUsageSnapshot | null;
+  runTokenTotals: HermesSessionRunTokenTotals | null;
+  runtimeProviderFallback: string | null;
+  redactText: TextRedactor;
+}): Promise<SessionUsageEnrichment | null> {
+  try {
+    const body = await fetchJson(sessionUsageUrl(input.baseUrl, input.sessionId), {
+      method: "GET",
+      headers: input.headers,
+      signal: AbortSignal.timeout(SESSION_USAGE_FETCH_TIMEOUT_MS),
+    });
+    const stats = parseHermesSessionStats(body, input.sessionId);
+    if (!stats.model && !stats.snapshot) {
+      await input.ctx.onLog(
+        "stderr",
+        "[hermes-gateway] session usage fetch failed: response did not include a usable model or cumulative token counters; continuing without session usage enrichment\n",
+      );
+      return null;
+    }
+    return {
+      model: stats.model,
+      cache: cacheDeltaForSession(input.previousSnapshot, stats.snapshot, input.runTokenTotals),
+      snapshot: stats.snapshot,
+      runtimeProvider: input.runtimeProviderFallback,
+    };
+  } catch (err) {
+    await input.ctx.onLog(
+      "stderr",
+      `[hermes-gateway] session usage fetch failed: ${redactErrorMessage(err, input.redactText)}; continuing without session usage enrichment\n`,
+    );
+    return null;
+  }
 }
 
 function redactErrorMessage(err: unknown, redactText: TextRedactor = sanitizeSensitiveText): string {
@@ -1015,6 +1258,24 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   await ctx.onLog("stdout", `[hermes-gateway] creating run at ${createRunUrl} (timeout=${timeoutSec}s, session=${strategy})\n`);
   await ctx.onLog("stdout", `[hermes-gateway] request headers (redacted): ${stringifyForLog(redactForLog(runHeaders, [], 0, redactText), 3_000)}\n`);
 
+  await ctx.onCancellationReady?.();
+  if (ctx.signal?.aborted) {
+    return {
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      errorCode: "cancelled",
+      errorMessage: "Hermes gateway execution was cancelled",
+      executionRecovery: { kind: "bootstrap", providerWorkStarted: false },
+      resultJson: {
+        executionCancellation: {
+          state: "acknowledged",
+          acknowledgedAt: new Date().toISOString(),
+        },
+      },
+    };
+  }
+
   let runId: string | null = null;
   try {
     // This adapter has no local child process, so crossing into the first
@@ -1069,14 +1330,73 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     if (timeoutMs <= 0) return;
     timeoutTimer = setTimeout(() => resolve("timeout"), timeoutMs);
   });
+  const cancellationListener: { current: (() => void) | null } = { current: null };
+  const cancellationPromise = ctx.signal
+    ? new Promise<"cancelled">((resolve) => {
+        if (ctx.signal!.aborted) {
+          resolve("cancelled");
+          return;
+        }
+        const onAbort = () => resolve("cancelled");
+        cancellationListener.current = onAbort;
+        ctx.signal!.addEventListener("abort", onAbort, { once: true });
+      })
+    : null;
 
-  const outcome = await Promise.race([state.terminalPromise, timeoutPromise]);
+  const outcome = await Promise.race([
+    state.terminalPromise,
+    timeoutPromise,
+    ...(cancellationPromise ? [cancellationPromise] : []),
+  ]);
   if (timeoutTimer) clearTimeout(timeoutTimer);
+  if (cancellationListener.current) ctx.signal?.removeEventListener("abort", cancellationListener.current);
   controller.abort();
 
+  if (outcome === "cancelled" || ctx.signal?.aborted) {
+    await ctx.onLog("stdout", `[hermes-gateway] operator cancellation requested for run ${runId}\n`);
+    const finalStatus = await stopRunAndFetchFinalStatus({ ctx, baseUrl, headers: eventHeaders, runId, redactText });
+    const terminalStatus = extractStatus(finalStatus);
+    const output = redactText(state.outputChunks.join("").trim());
+    const cancellationResult = {
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      errorCode: "cancelled",
+      errorMessage: "Hermes gateway execution was cancelled",
+      provider: "hermes_gateway",
+      resultJson: {
+        run_id: runId,
+        ...(terminalStatus ? { status: terminalStatus } : {}),
+        last_event: state.lastEventName,
+        ...(finalStatus ? { final_status: redactForLog(finalStatus, [], 0, redactText) } : {}),
+        ...(output ? { output } : {}),
+        ...(terminalStatus
+          ? {
+              executionCancellation: {
+                state: "acknowledged",
+                acknowledgedAt: new Date().toISOString(),
+                proof: "provider_api_stop_receipt",
+              },
+            }
+          : {}),
+      },
+      sessionParams: {
+        hermesRunId: runId,
+        strategy,
+      },
+      sessionDisplayId: sessionKey ? redactText(sessionKey) : null,
+    } satisfies AdapterExecutionResult;
+    if (!terminalStatus) {
+      await ctx.onLog(
+        "stderr",
+        `[hermes-gateway] operator cancellation for run ${runId} was not confirmed terminal within ${STOP_GRACE_MS}ms; leaving stop proof absent\n`,
+      );
+    }
+    return cancellationResult;
+  }
+
   if (outcome === "timeout") {
-    await stopRun({ ctx, baseUrl, headers: eventHeaders, runId, redactText });
-    const finalStatus = await fetchFinalStatus({ baseUrl, headers: eventHeaders, runId, deadlineMs: STOP_GRACE_MS });
+    const finalStatus = await stopRunAndFetchFinalStatus({ ctx, baseUrl, headers: eventHeaders, runId, redactText });
     return {
       exitCode: 1,
       signal: null,
@@ -1098,11 +1418,46 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     };
   }
 
+  let sessionUsage: SessionUsageEnrichment | null = null;
+  const terminalPayload = outcome.payload ?? {};
+  const sessionUsageWanted = !terminalRuntimeIsComplete(terminalPayload) || !terminalUsageHasCacheSplit(terminalPayload);
+  let sessionUsageSessionId = extractSessionId(terminalPayload);
+  if (sessionUsageWanted && !sessionUsageSessionId) {
+    const resolved = await resolveTerminalSessionId({
+      baseUrl,
+      headers: runHeaders,
+      runId,
+      redactText,
+    });
+    if (resolved.sessionId !== null) {
+      sessionUsageSessionId = resolved.sessionId;
+    } else {
+      const failure = redactText(resolved.failure);
+      await ctx.onLog(
+        "stderr",
+        `[hermes-gateway] terminal session id could not be resolved; session usage skipped: ${failure}\n`,
+      );
+    }
+  }
+  if (sessionUsageSessionId && sessionUsageWanted) {
+    sessionUsage = await fetchSessionUsage({
+      ctx,
+      baseUrl,
+      headers: runHeaders,
+      sessionId: sessionUsageSessionId,
+      previousSnapshot: normalizeHermesSessionUsageSnapshot(ctx.runtime.sessionParams?.sessionUsageSnapshot),
+      runTokenTotals: terminalRunTokenTotals(terminalPayload),
+      runtimeProviderFallback: nonEmpty(ctx.config.runtimeProvider),
+      redactText,
+    });
+  }
+
   return mapFinalResultForTest({
     terminal: outcome,
     outputChunks: state.outputChunks,
     sessionKey,
     strategy,
     redactText,
+    sessionUsage,
   });
 }

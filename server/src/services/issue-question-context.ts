@@ -109,6 +109,13 @@ export function activeIssueInteractionCondition(input: {
   )!;
 }
 
+export function inboxVisibleIssueInteractionCondition() {
+  return and(
+    activeIssueInteractionCondition(),
+    sql`${issueThreadInteractions.dismissedAt} is null`,
+  )!;
+}
+
 export async function readTaskQuestionContext(db: Db, input: {
   companyId: string;
   issueId: string;

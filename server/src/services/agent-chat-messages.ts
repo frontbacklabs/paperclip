@@ -174,7 +174,8 @@ export async function sendAgentChatMessage(
     const sourceTrust = await resolveActorSourceTrustForIssue({ db: tx, issue: source,
       actor: { actorType: "agent", actorId: actor.agentId, agentId: actor.agentId, runId: actor.runId } });
     const comment = await svc.addComment(conversation.id, input.body, { agentId: actor.agentId, runId: actor.runId }, {
-      clientRequestId: requestId, sourceTrust, proactiveChatMessage: { sourceTaskId: source.id, userId },
+      clientRequestId: requestId, sourceTrust, bodyMaxLength: 20_000,
+      proactiveChatMessage: { sourceTaskId: source.id, userId },
       metadata: { version: 1, chatMessage: { sourceTaskId: source.id, sourceTaskIdentifier: source.identifier!, sourceRunId: actor.runId, contentHash },
         sections: [{ rows: [{ type: "issue_link", issueId: source.id, identifier: source.identifier, label: "Source task" }] }] },
     }, tx);

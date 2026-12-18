@@ -43,6 +43,7 @@ import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notificatio
 import { ensureChannel, validateWritableKvLabelsOrThrow } from "./headless-channels.js";
 import { issueTreeControlService } from "./issue-tree-control.js";
 import { listIssueDependencyReadinessMap } from "./issues.js";
+import { autolinkPrRefsForAgent } from "./pr-ref-autolink.js";
 import { assertRequiredQualityReviewComplete } from "./required-quality-review.js";
 import {
   validateSchemaBlocks,
@@ -1083,7 +1084,11 @@ export async function releaseTaskClaim(
       await tx.insert(issueComments).values({
         companyId: issue.companyId,
         issueId: issue.id,
-        body: input.comment.trim(),
+        body: autolinkPrRefsForAgent(
+          input.comment.trim(),
+          actor.agentId,
+          actor.agentId ? null : (actor.userId ?? null),
+        ),
         ...commentAuthorFields(actor),
       });
     }
@@ -1322,7 +1327,11 @@ export async function completeTaskClaim(
       await tx.insert(issueComments).values({
         companyId: issue.companyId,
         issueId: issue.id,
-        body,
+        body: autolinkPrRefsForAgent(
+          body,
+          actor.agentId,
+          actor.agentId ? null : (actor.userId ?? null),
+        ),
         schemaBlocks,
         ...commentAuthorFields(actor),
       });
@@ -1738,7 +1747,11 @@ export async function failTaskClaim(
     await tx.insert(issueComments).values({
       companyId: issue.companyId,
       issueId: issue.id,
-      body: input.reason,
+      body: autolinkPrRefsForAgent(
+        input.reason,
+        actor.agentId,
+        actor.agentId ? null : (actor.userId ?? null),
+      ),
       ...commentAuthorFields(actor),
     });
 

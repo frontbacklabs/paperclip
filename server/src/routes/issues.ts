@@ -18925,6 +18925,7 @@ export function issueRoutes(
           agentId: actor.agentId,
           userId: actor.actorType === "user" ? actor.actorId : null,
         },
+        { enforceCardBluf: req.actor.type === "agent" },
       );
 
       await logActivity(db, {

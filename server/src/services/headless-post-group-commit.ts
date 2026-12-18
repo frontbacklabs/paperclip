@@ -2,6 +2,10 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { credentialSafeTaskTitle } from "./task-title-secrets.js";
 import {
+  autolinkPrRefsForAgent,
+  sliceUtf16WholeCharacters,
+} from "./pr-ref-autolink.js";
+import {
   channels,
   companies,
   issues,
@@ -375,6 +379,11 @@ async function runCoalescedChannelPostsBatch(
             ? "private"
             : "open";
         const privacyRootIssueId = issueVisibility === "private" ? newIssueId : null;
+        const storedDescription = autolinkPrRefsForAgent(
+          item.resolvedDescription,
+          item.actor.agentId,
+          item.actor.agentId ? null : item.actor.userId,
+        );
 
         return {
           ...active,
@@ -385,6 +394,7 @@ async function runCoalescedChannelPostsBatch(
           scope,
           issueVisibility,
           privacyRootIssueId,
+          storedDescription,
         };
       });
 
@@ -399,7 +409,7 @@ async function runCoalescedChannelPostsBatch(
             visibility: pi.issueVisibility,
             privacyRootIssueId: pi.privacyRootIssueId,
             title: credentialSafeTaskTitle(item.resolvedTitle),
-            description: item.resolvedDescription,
+            description: pi.storedDescription,
             status: item.requestedStatus,
             scope: pi.scope,
             priority: item.priority,
@@ -487,8 +497,8 @@ async function runCoalescedChannelPostsBatch(
           actor: item.actor,
           payload: {
             title: credentialSafeTaskTitle(item.resolvedTitle),
-            ...(item.resolvedDescription
-              ? { description: item.resolvedDescription.slice(0, 4000) }
+            ...(pi.storedDescription
+              ? { description: sliceUtf16WholeCharacters(pi.storedDescription, 4000) }
               : {}),
             blocks: item.validatedBlocks,
             labels: item.mergedKvLabels,
@@ -528,7 +538,7 @@ async function runCoalescedChannelPostsBatch(
           companyId,
           identifier: pi.identifier,
           title: credentialSafeTaskTitle(item.resolvedTitle),
-          description: item.resolvedDescription,
+          description: pi.storedDescription,
           status: item.requestedStatus,
           scope: pi.scope,
           priority: item.priority,

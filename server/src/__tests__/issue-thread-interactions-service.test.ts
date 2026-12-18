@@ -48,6 +48,13 @@ import * as productTelemetry from "../services/product-telemetry.js";
 import { issueThreadInteractionService } from "../services/issue-thread-interactions.js";
 import { agentService } from "../services/agents.js";
 
+const CARD_BLUF_MARKDOWN =
+  "- **LOE:** x\n" +
+  "- **Task:** y\n" +
+  "- **Need from you:** z\n" +
+  "- **Why:** w\n\n" +
+  "Details...";
+
 const externalUrl = resolveExternalTestDatabaseUrl("PAPERCLIP_INTERACTIONS_TEST_DATABASE_URL");
 const embeddedPostgresSupport = externalUrl ? { supported: true } : await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -336,6 +343,121 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     expect(answered.status).toBe("answered");
   });
 
+  it("autolinks canonical question-set descriptions for agent-authored cards only", async () => {
+    const { companyId, issueId, agentId } = await seedSourceQuestionFixture({});
+    const issue = { id: issueId, companyId };
+    const questionSet = {
+      schema: "paperclip.question_set.v1" as const,
+      description: "Choose after ren-web#7.",
+      questions: [{
+        id: "scope",
+        prompt: "Use ren-backend#267?",
+        helpText: "Help paperclip#24",
+        required: true,
+        answerMode: "single_select" as const,
+        options: [{ id: "all", label: "All ren-bbb#5" }],
+      }],
+    };
+    const input = {
+      kind: "ask_user_questions" as const,
+      payload: { version: 1 as const, questionSet },
+    };
+
+    const created = await interactionsSvc.create(issue, input, { agentId });
+    if (created.kind !== "ask_user_questions") throw new Error("expected questions");
+    expect(created.payload.questionSet?.description).toBe(
+      "Choose after [ren-web#7](https://github.com/frontbacklabs/ren-web/pull/7).",
+    );
+    expect(created.payload.questionSet?.questions[0]).toMatchObject({
+      prompt: "Use ren-backend#267?",
+      helpText: "Help paperclip#24",
+    });
+    expect(created.payload.questionSet?.questions[0]?.options?.[0]?.label).toBe("All ren-bbb#5");
+    expect(created.payload.questions[0]?.prompt).toBe("Use ren-backend#267?");
+    expect(created.payload.questions[0]?.options?.[0]?.label).toBe("All ren-bbb#5");
+
+    const boardCreated = await interactionsSvc.create(issue, input, { userId: "local-board" });
+    if (boardCreated.kind !== "ask_user_questions") throw new Error("expected questions");
+    expect(boardCreated.payload.questionSet?.description).toBe("Choose after ren-web#7.");
+  });
+
+  it("autolinks confirmation detailsMarkdown while leaving raw prompt and labels untouched", async () => {
+    const { companyId, issueId, agentId } = await seedSourceQuestionFixture({});
+    const issue = { id: issueId, companyId };
+    const input = {
+      kind: "request_confirmation" as const,
+      payload: {
+        version: 1 as const,
+        prompt: "Apply ren-web#7?",
+        acceptLabel: "Accept ren-bbb#5",
+        rejectLabel: "Reject paperclip#24",
+        detailsMarkdown: "See ren-backend#267.",
+      },
+    };
+
+    const created = await interactionsSvc.create(issue, input, { agentId });
+    if (created.kind !== "request_confirmation") throw new Error("expected confirmation");
+    expect(created.payload.detailsMarkdown).toBe(
+      "See [ren-backend#267](https://github.com/frontbacklabs/ren-backend/pull/267).",
+    );
+    expect(created.payload.prompt).toBe("Apply ren-web#7?");
+    expect(created.payload.acceptLabel).toBe("Accept ren-bbb#5");
+    expect(created.payload.rejectLabel).toBe("Reject paperclip#24");
+
+    const boardCreated = await interactionsSvc.create(issue, input, { userId: "local-board" });
+    if (boardCreated.kind !== "request_confirmation") throw new Error("expected confirmation");
+    expect(boardCreated.payload.detailsMarkdown).toBe("See ren-backend#267.");
+  });
+
+  it("replays an accepted confirmation stored before agent markdown was autolinked", async () => {
+    const { companyId, issueId, agentId, runId } = await seedSourceQuestionFixture({});
+    const legacyRunId = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: legacyRunId,
+      companyId,
+      agentId,
+      invocationSource: "manual",
+      status: "succeeded",
+      createdAt: new Date("2026-07-25T11:00:00.000Z"),
+      startedAt: new Date("2026-07-25T11:00:01.000Z"),
+      finishedAt: new Date("2026-07-25T11:01:00.000Z"),
+      contextSnapshot: { issueId },
+    });
+    const input = {
+      kind: "request_confirmation" as const,
+      sourceRunId: runId,
+      continuationPolicy: "wake_assignee" as const,
+      idempotencyKey: `legacy-pr-ref-${randomUUID()}`,
+      payload: {
+        version: 1 as const,
+        prompt: "Apply the change?",
+        detailsMarkdown: "See ren-web#7.",
+      },
+    };
+    const [legacyRow] = await db.insert(issueThreadInteractions).values({
+      companyId,
+      issueId,
+      kind: "request_confirmation",
+      status: "accepted",
+      sourceRunId: legacyRunId,
+      createdByAgentId: agentId,
+      idempotencyKey: input.idempotencyKey,
+      payload: { ...input.payload, allowDeclineReason: true, supersedeOnUserComment: false },
+      result: { version: 1, outcome: "accepted" },
+      resolvedAt: new Date("2026-07-25T11:02:00.000Z"),
+    }).returning();
+
+    const replayed = await interactionsSvc.create(
+      { id: issueId, companyId },
+      input,
+      { agentId, runId },
+      { replayAcceptedInteractionIds: [legacyRow!.id] },
+    );
+
+    expect(replayed.id).toBe(legacyRow!.id);
+    expect(replayed.status).toBe("accepted");
+  });
+
   it("rejects canonical text and custom answers that violate constraints before resolution", async () => {
     const { companyId, issueId } = await seedSourceQuestionFixture({});
     const issue = { id: issueId, companyId };
@@ -484,6 +606,96 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     const addresseeUserId = "paperclip-id:confirmation-reviewer";
     await seedQuestionUser(fixture.companyId, addresseeUserId);
     expect(await interactionsSvc.create(scope, { ...input, addresseeUserId }, actor)).toMatchObject({ addresseeUserId });
+  });
+
+  it("enforces the BLUF only for agent-controlled ingresses that opt in", async () => {
+    const fixture = await seedSourceQuestionFixture({});
+    const userId = "paperclip-id:confirmation-recipient";
+    await seedQuestionUser(fixture.companyId, userId);
+    const scope = { id: fixture.issueId, companyId: fixture.companyId };
+    const input = {
+      kind: "request_confirmation" as const,
+      addresseeUserId: userId,
+      payload: { version: 1 as const, prompt: "Proceed?" },
+    };
+    const actor = { agentId: fixture.agentId };
+
+    await expect(interactionsSvc.create(scope, input, actor, { enforceCardBluf: true })).rejects.toMatchObject({
+      status: 422,
+      details: { code: "card_bluf_required" },
+    });
+    expect(await db.select().from(issueThreadInteractions)).toHaveLength(0);
+
+    // Server-owned card builders continue through the same service without the
+    // ingress-only gate.
+    await expect(interactionsSvc.create(scope, input, actor)).resolves.toMatchObject({
+      kind: "request_confirmation",
+      addresseeUserId: userId,
+    });
+
+    await expect(interactionsSvc.create(scope, {
+      ...input,
+      payload: { ...input.payload, detailsMarkdown: CARD_BLUF_MARKDOWN },
+    }, actor, { enforceCardBluf: true })).resolves.toMatchObject({
+      kind: "request_confirmation",
+      addresseeUserId: userId,
+    });
+  });
+
+  it("reuses an idempotent replay before applying the BLUF gate", async () => {
+    const fixture = await seedSourceQuestionFixture({});
+    const userId = "paperclip-id:replay-recipient";
+    await seedQuestionUser(fixture.companyId, userId);
+    const scope = { id: fixture.issueId, companyId: fixture.companyId };
+    const input = {
+      kind: "request_confirmation" as const,
+      idempotencyKey: "card-bluf-replay",
+      addresseeUserId: userId,
+      payload: { version: 1 as const, prompt: "Proceed?" },
+    };
+    const actor = { agentId: fixture.agentId };
+
+    const original = await interactionsSvc.create(scope, input, actor);
+    const replayed = await interactionsSvc.create(scope, input, actor, { enforceCardBluf: true });
+
+    expect(replayed.id).toBe(original.id);
+    expect(await db.select().from(issueThreadInteractions)).toHaveLength(1);
+  });
+
+  it("applies the BLUF gate to a server-inferred chat question recipient", async () => {
+    const fixture = await seedChatQuestion();
+    const scope = { id: fixture.issueId, companyId: fixture.companyId };
+    const input = (description?: string) => ({
+      kind: "ask_user_questions" as const,
+      continuationPolicy: "wake_assignee" as const,
+      payload: {
+        version: 1 as const,
+        questionSet: {
+          schema: "paperclip.question_set.v1" as const,
+          ...(description === undefined ? {} : { description }),
+          questions: [{
+            id: "scope",
+            prompt: "Which scope?",
+            required: true,
+            answerMode: "single_select" as const,
+            options: [{ id: "phase-1", label: "Phase 1" }],
+          }],
+        },
+      },
+    });
+    const actor = { agentId: fixture.agentId };
+
+    await expect(interactionsSvc.create(scope, input(), actor, { enforceCardBluf: true })).rejects.toMatchObject({
+      status: 422,
+      details: { code: "card_bluf_required" },
+    });
+    expect(await db.select().from(issueThreadInteractions)).toHaveLength(0);
+
+    const created = await interactionsSvc.create(scope, input(CARD_BLUF_MARKDOWN), actor, { enforceCardBluf: true });
+    expect(created).toMatchObject({
+      kind: "ask_user_questions",
+      addresseeUserId: fixture.userId,
+    });
   });
 
   it("keeps ordinary task addressing optional and enforces valid explicit recipients", async () => {

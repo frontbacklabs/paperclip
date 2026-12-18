@@ -29,6 +29,7 @@ import {
   type HeadlessActorContext,
 } from "./headless-common.js";
 import { extractClaimToken, verifyClaimToken } from "./headless-task-queue.js";
+import { autolinkPrRefsForAgent } from "./pr-ref-autolink.js";
 
 function activityActorFields(actor: HeadlessActorContext) {
   return {
@@ -471,7 +472,11 @@ export async function mutateTaskDependencies(
       await tx.insert(issueComments).values({
         companyId: issue.companyId,
         issueId: issue.id,
-        body: input.comment.trim(),
+        body: autolinkPrRefsForAgent(
+          input.comment.trim(),
+          actor.agentId,
+          actor.agentId ? null : (actor.userId ?? null),
+        ),
         ...commentAuthorFields(actor),
       });
     }

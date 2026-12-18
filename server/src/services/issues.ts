@@ -31,6 +31,7 @@ import { assertOnboardingFirstTaskCreationAllowed, assertOnboardingFirstTaskDepe
 import { readPersistedConfirmationDecision } from "./confirmation-decision.js";
 import { resolveConnectionIntentContinuationSource, resolveItemVerdictContinuationWake } from "./chat-interaction-continuation.js";
 import { insertIssueComment } from "./issue-comment-writes.js";
+import { autolinkPrRefsForAgent } from "./pr-ref-autolink.js";
 import { measureRunTransaction } from "./execution-transaction-timing.js";
 import { readNativeMonitorSource } from "./native-runtime/native-monitor-delivery.js";
 import { readNativeContinuationSource } from "./native-runtime/native-continuation-delivery.js";
@@ -289,6 +290,7 @@ import {
   visibleIssueCondition,
 } from "./issue-visibility.js";
 export { parseScopeFilter };
+import { inboxVisibleIssueInteractionCondition } from "./issue-question-context.js";
 import { finalizeStatusCardsForStalledGeneration } from "./status-card-finalization.js";
 import { finalizeSummarySlotsForTerminalIssue } from "./summary-slot-finalization.js";
 import {
@@ -5239,6 +5241,7 @@ type BlockedInboxInteractionRow = {
   issueId: string;
   kind: string;
   createdAt: Date;
+  inboxVisible: boolean;
 };
 type BlockedInboxApprovalRow = {
   approvalId: string;
@@ -5800,6 +5803,7 @@ async function listIssueBlockedInboxAttentionMap(
             issueId: issueThreadInteractions.issueId,
             kind: issueThreadInteractions.kind,
             createdAt: issueThreadInteractions.createdAt,
+            inboxVisible: sql<boolean>`${inboxVisibleIssueInteractionCondition()}`,
           })
           .from(issueThreadInteractions)
           .where(
@@ -5976,6 +5980,7 @@ async function listIssueBlockedInboxAttentionMap(
 
   const interactionByIssueId = new Map<string, BlockedInboxInteractionRow>();
   for (const row of interactionRows as BlockedInboxInteractionRow[]) {
+    if (!row.inboxVisible) continue;
     if (!interactionByIssueId.has(row.issueId))
       interactionByIssueId.set(row.issueId, row);
   }
@@ -7392,8 +7397,8 @@ export function issueService(db: Db) {
     });
   }
 
-  async function assertAssignableUser(companyId: string, userId: string) {
-    const membership = await db
+  async function assertAssignableUser(companyId: string, userId: string, dbOrTx: DbReader = db) {
+    const membership = await dbOrTx
       .select({ id: companyMemberships.id })
       .from(companyMemberships)
       .where(
@@ -10435,7 +10440,7 @@ export function issueService(db: Db) {
       });
       issueData.title = resolvedTitle;
       const isolatedWorkspacesEnabled = (
-        await instanceSettings.getExperimental()
+        await instanceSettings.getExperimental(dbOrTx)
       ).enableIsolatedWorkspaces;
       if (!isolatedWorkspacesEnabled) {
         delete issueData.executionWorkspaceId;
@@ -10452,12 +10457,12 @@ export function issueService(db: Db) {
         throw unprocessable("Non-conversation issues cannot have scope 'chat'");
       }
       if (data.assigneeAgentId) {
-        await assertAssignableAgent(db, companyId, data.assigneeAgentId, {
+        await assertAssignableAgent(dbOrTx, companyId, data.assigneeAgentId, {
           kind: "work",
         });
       }
       if (data.assigneeUserId) {
-        await assertAssignableUser(companyId, data.assigneeUserId);
+        await assertAssignableUser(companyId, data.assigneeUserId, dbOrTx);
       }
       if (
         data.status === "in_progress" &&
@@ -11011,6 +11016,15 @@ export function issueService(db: Db) {
         });
         const values = {
           ...issueData,
+          ...(typeof issueData.description === "string"
+            ? {
+                description: autolinkPrRefsForAgent(
+                  issueData.description,
+                  issueData.createdByAgentId,
+                  issueData.createdByUserId,
+                ),
+              }
+            : {}),
           scope: derivedScope,
           workspaceSelection: workspaceIntent,
           visibility,
@@ -11629,6 +11643,13 @@ export function issueService(db: Db) {
         originIssueId: _originIssueId,
         ...issueData
       } = data;
+      if (typeof issueData.description === "string") {
+        issueData.description = autolinkPrRefsForAgent(
+          issueData.description,
+          actorAgentId,
+          actorUserId,
+        );
+      }
       if (expectedStatusVersion !== undefined && (
         issueData.status !== "todo" || Object.keys(issueData).some(key => key !== "status") ||
         nextLabelIds !== undefined || kvLabelsPatch !== undefined || blockedByIssueIds !== undefined || expectedExecutionPolicy !== undefined
@@ -13653,6 +13674,7 @@ export function issueService(db: Db) {
         createdAt?: Date | string | null;
         clientRequestId?: string;
         proactiveChatMessage?: { sourceTaskId: string; userId: string };
+        bodyMaxLength?: number;
         /** Server-only: authenticated Paperclip messages also belong in the Slack thread. */
         mirrorToSlack?: boolean;
       },
@@ -13744,11 +13766,17 @@ export function issueService(db: Db) {
         })
         : body;
       const redactedBody = redactCurrentUserText(linkedBody, currentUserRedactionOptions);
+      const storedBody = autolinkPrRefsForAgent(
+        redactedBody,
+        actor.agentId,
+        actor.userId,
+        options?.bodyMaxLength,
+      );
       if (actor.userId && options?.clientRequestId) {
         const [existing] = await dbOrTx.select().from(issueComments).where(and(eq(issueComments.issueId, issueId),
           eq(issueComments.authorUserId, actor.userId), eq(issueComments.clientRequestId, options.clientRequestId)));
         if (existing) {
-          if (existing.body !== redactedBody) throw conflict("Message request ID was already used for different content");
+          if (existing.body !== storedBody) throw conflict("Message request ID was already used for different content");
           return existing;
         }
       }
@@ -13940,7 +13968,7 @@ export function issueService(db: Db) {
               actor.agentId
                 ? eq(issueComments.authorAgentId, actor.agentId)
                 : isNull(issueComments.authorAgentId),
-              eq(issueComments.body, redactedBody),
+              eq(issueComments.body, storedBody),
               isNull(issueComments.deletedAt),
             ),
           )
@@ -14040,7 +14068,7 @@ export function issueService(db: Db) {
           onBehalfOfUserId,
           authorType,
           createdByRunId,
-          body: redactedBody,
+          body: storedBody,
           clientRequestId: options?.clientRequestId ?? null,
           presentation,
           metadata,
@@ -14051,7 +14079,7 @@ export function issueService(db: Db) {
           ...(currentInsertTimestamp
             ? { updatedAt: currentInsertTimestamp }
             : {}),
-        }));
+        }, { bodyMaxLength: options?.bodyMaxLength }));
       }
       if (!comment) throw new Error("Failed to create issue comment");
       if (insertedNewComment && authorType === "user" && issue.conversationAgentId) {
