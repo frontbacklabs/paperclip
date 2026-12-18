@@ -407,3 +407,10 @@ delete the rule instead of carrying a parallel fork divergence.
    "spaces repeated live reads and combines pending task IDs".
    `ui/src/context/LiveUpdatesProvider.fanout.test.ts`
    "refreshes ambient lists after one normal batch when the company is quiet".
+
+17. **Concurrent runtime skill preparation must converge after cold fills.**
+    Keep the shared-reader waiter regression and the fork fixes for upstream #25298.
+    In `skill-version-cache.ts`, `publishSkillDirectoryAtomically` must repair ENOTDIR collisions or a file or symlink can block every later read.
+    In `company-skills.ts`, `createVersion` must recheck execution snapshots under the skill row lock to avoid duplicate revisions.
+    In `skill-package-cache.ts`, `trimSkillPackageCache` must handle a burst within its time budget because other readers can skip eviction.
+    Candidates for upstreaming. Drop each override when upstream provides equivalent coverage and behavior.
