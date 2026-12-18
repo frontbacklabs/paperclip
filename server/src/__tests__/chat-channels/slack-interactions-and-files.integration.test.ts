@@ -1,3 +1,4 @@
+import * as replacement from "../../services/chat-channels/publication-replacement.js";
 import { chatHistoryActionBlocks } from "../helpers/chat-history-proof.js";
 import { subscribeDatabaseWork } from "@paperclipai/db";
 import { idleWorkSnapshot } from "../../services/task-admission.js";
@@ -255,6 +256,112 @@ describeEmbeddedPostgres("chat channels: slack interactions and files", () => {
     };
     return { ...fixture, storage, runtime, service, lanes, enqueue, cleanup };
   }
+
+  async function terminalMilestoneFixture() {
+    const fixture = await publicationLaneFixture(1);
+    onTestFinished(fixture.cleanup);
+    const publication = await fixture.enqueue(0, "Working", 0, { text: "Working", progressState: "working" });
+    const runId = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: runId,
+      companyId: fixture.companyId,
+      agentId: fixture.assignedAgentId,
+      status: "succeeded",
+      contextSnapshot: { issueId: publication.issueId },
+    });
+    const { runOwnershipMilestoneSupersessionReason } = replacement.createChatPublicationReplacement(db, {
+      endpointRecord: async () => null,
+      authorizeRetainedChatSourcePublication: async () => true,
+    });
+    const check = () => runOwnershipMilestoneSupersessionReason({
+      ...publication,
+      idempotencyKey: `run:${runId}:working:${publication.endpointId}`,
+    });
+    return { check, runId, issueId: publication.issueId };
+  }
+
+  it("allows issue key share while a milestone snapshot waits for the run", async () => {
+    const { check, runId, issueId } = await terminalMilestoneFixture();
+    let snapshot: Promise<string | null> | undefined;
+    try {
+      await db.transaction(async (tx) => {
+        await tx.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId)).for("update");
+        snapshot = check();
+        // Wait until the snapshot holds the issue and blocks on our run.
+        // NOWAIT exposes the cycle even if a deadlock victim would retry.
+        await vi.waitFor(async () => {
+          const [row] = await tx.execute<{ blocked: boolean }>(sql`
+            select exists (
+              select 1 from pg_locks
+              where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
+            ) as blocked
+          `);
+          expect(row!.blocked).toBe(true);
+        }, { timeout: 5000, interval: 10 });
+        const rows = await tx.select().from(issues).where(eq(issues.id, issueId)).for("key share", { noWait: true });
+        expect(rows).toHaveLength(1);
+      });
+    } finally {
+      // Release the run before joining the blocked transaction, even on failure.
+      if (snapshot) await expect(snapshot).resolves.toBe("Run reached a terminal state before progress delivery");
+    }
+  });
+
+  it.each(["40P01", "40001"])("retries a milestone snapshot after %s", async (code) => {
+    const { check } = await terminalMilestoneFixture();
+    const transaction = vi.spyOn(db, "transaction").mockRejectedValueOnce(
+      new Error("query failed", { cause: Object.assign(new Error("transaction conflict"), { code }) }),
+    );
+    onTestFinished(() => { transaction.mockRestore(); });
+    await expect(check()).resolves.toBe("Run reached a terminal state before progress delivery");
+    expect(transaction).toHaveBeenCalledTimes(2);
+  });
+
+  it("propagates a non-transient milestone snapshot error immediately", async () => {
+    const { check } = await terminalMilestoneFixture();
+    const error = Object.assign(new Error("query failed"), { code: "P0001" });
+    const transaction = vi.spyOn(db, "transaction").mockRejectedValueOnce(error);
+    onTestFinished(() => { transaction.mockRestore(); });
+    await expect(check()).rejects.toBe(error);
+    expect(transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["runOwnershipMilestoneSupersessionReason", "closeProgressToReplace"] as const)(
+    "backs off before provider invocation when %s throws",
+    async (method) => {
+      const create = replacement.createChatPublicationReplacement;
+      const conflict = vi.fn().mockRejectedValue(Object.assign(new Error("deadlock detected"), { code: "40P01" }));
+      const factory = vi.spyOn(replacement, "createChatPublicationReplacement").mockImplementation((...args) => ({
+        ...create(...args),
+        [method]: conflict,
+      }));
+      onTestFinished(() => { factory.mockRestore(); });
+      const fixture = await publicationLaneFixture(1);
+      onTestFinished(fixture.cleanup);
+      const publication = await fixture.enqueue(0, "Retry before send");
+      const post = vi.fn();
+      fixture.lanes[0]!.providerRuntime.postHook = post;
+      const started = Date.now();
+      await fixture.service.processPendingPublications();
+      expect(conflict).toHaveBeenCalled();
+      expect(post).not.toHaveBeenCalled();
+      const [row] = await readChatPublicationsById(publication.id);
+      expect(row).toMatchObject({ state: "retry", attempts: 1 });
+      expect(row!.nextAttemptAt?.getTime()).toBeGreaterThan(started);
+    },
+  );
+
+  it("keeps ambiguous Slack delivery unknown after provider invocation", async () => {
+    const fixture = await publicationLaneFixture(1);
+    onTestFinished(fixture.cleanup);
+    const publication = await fixture.enqueue(0, "Ambiguous send");
+    const post = vi.fn().mockRejectedValue(new Error("socket reset after write"));
+    fixture.lanes[0]!.providerRuntime.postHook = post;
+    await fixture.service.processPendingPublications();
+    expect(post).toHaveBeenCalledTimes(1);
+    const [row] = await readChatPublicationsById(publication.id);
+    expect(row).toMatchObject({ state: "delivery_unknown", attempts: 1, nextAttemptAt: null });
+  });
 
   describe("Slack publication commit lock order", () => {
     async function commitWhileWakeupAuthorizationHoldsEndpoint(input: {
