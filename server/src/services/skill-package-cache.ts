@@ -63,16 +63,16 @@ export async function trimSkillPackageCache(db: Db, companyId: string, directory
     // A storage outage must not discard the last recoverable copy. Keep the
     // excess until the next cold fill can confirm a durable copy independently.
     if (byId.has(entry.id) && !await verifyDurable(entry.id, signal)) break;
-    let removed = false;
+    let acquired = false;
     await removeVerified(async () => {
+      acquired = true;
       if ((used.get(entry.location) ?? entry.lastUsed) > entry.lastUsed) return;
       await fs.rm(entry.location, { recursive: true, force: true });
       await fs.rm(path.join(parent, `${entry.id}.json`), { force: true });
       used.delete(entry.location);
-      removed = true;
+      bytes -= entry.bytes;
+      count--;
     });
-    if (!removed) break;
-    bytes -= entry.bytes;
-    count--;
+    if (!acquired) break;
   }
 }

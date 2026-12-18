@@ -580,7 +580,7 @@
         "options.executionSnapshot && locked?.current_id"
       ],
       "server/src/services/skill-package-cache.ts": [
-        "if (!removed) break;"
+        "if (!acquired) break;"
       ]
     },
     "tests": {
@@ -592,7 +592,8 @@
         "records one revision when concurrent starts snapshot the same linked edit"
       ],
       "server/src/__tests__/skill-package-store.test.ts": [
-        "catches up after overlapping cold fills miss their exclusive trim"
+        "catches up after overlapping cold fills miss their exclusive trim",
+        "keeps warm preparation responsive while a read-triggered cache trim verifies storage"
       ]
     }
   }
