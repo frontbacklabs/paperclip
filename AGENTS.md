@@ -490,3 +490,19 @@ delete the rule instead of carrying a parallel fork divergence.
     "keeps a configured input override when the Hermes conversation is found".
     Candidate for upstreaming; drop this rule when upstream adopts
     equivalent conversation detection.
+19. **Pause background board polling and back off slow reads.**
+   Under `ui/src/lib`, keep `page-visibility.ts` focus and visibility checks,
+   `foreground-polling.ts` (`bindBoardPolling`, `nextPollDelay`) and the
+   `AppQueryClient` hooks in `query-client.ts`. Route disconnected board
+   reads through `setBoardFallback` in `ui/src/context/LiveUpdatesProvider.tsx`.
+   In `ui/src/components`, keep `readLogPage` and `RunLogPoll` from
+   `transcript/run-log-poll.ts` in `transcript/useLiveRunTranscripts.ts`,
+   `run-log/LogViewer.tsx` and `useSummaryDraftStream.ts`.
+   Upstream visibility alone lets idle windows overload the server with
+   attention, issue and log reads. Preserve one resume per key, exponential
+   delays after slow or failed reads, live refreshes, and the three-read
+   log limit. Poll only live logs. Candidate for upstreaming.
+   Regression tests in `ui/src/lib/foreground-polling.test.tsx` include
+   "pauses visible blurred decisions reads and resumes once per key",
+   "doubles timeout abort and server error delays to sixty seconds" and
+   "limits ten simultaneous transcript reads to three".
