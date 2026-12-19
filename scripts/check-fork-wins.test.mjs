@@ -10,6 +10,13 @@ const guard = fileURLToPath(new URL("./check-fork-wins.mjs", import.meta.url));
 const section = "## Fork-wins rules (upstream sync guardrails)";
 const title = "Keep the fork fix.";
 
+const fixEntry = {
+  id: "keep-fix",
+  title,
+  files: { "fix.ts": [{ scope: "keepFix", text: "keepThis()" }] },
+  tests: { "fix.test.ts": ["keeps the fix"] },
+};
+
 function fixture(t, { rules, entries, source, tests, extraFiles = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "fork-wins-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -18,18 +25,14 @@ function fixture(t, { rules, entries, source, tests, extraFiles = {} } = {}) {
 1. **Unrelated rule.**
 
 ${section}
-1. **${title}**
-   Regression coverage: \`fix.test.ts\`.
+### \`keep-fix\`: ${title}
+_Formerly rule 1._
+Regression coverage: \`fix.test.ts\`.
 ${rules ?? ""}
 ## Later instructions
 99. **Another unrelated rule.**
 `);
-  writeFileSync(join(dir, "fork-wins.manifest.json"), JSON.stringify(entries ?? [{
-    rule: 1,
-    title,
-    files: { "fix.ts": [{ scope: "keepFix", text: "keepThis()" }] },
-    tests: { "fix.test.ts": ["keeps the fix"] },
-  }]));
+  writeFileSync(join(dir, "fork-wins.manifest.json"), JSON.stringify(entries ?? [fixEntry]));
   writeFileSync(join(dir, "fix.ts"), source ?? "function keepFix() {\n  keepThis();\n}\n");
   writeFileSync(join(dir, "fix.test.ts"), tests ?? 'it("keeps the fix", () => {});\n');
   for (const [file, content] of Object.entries(extraFiles)) {
@@ -44,7 +47,7 @@ ${rules ?? ""}
 test("passes when rules, scoped symbols, and tests are present", (t) => {
   const { status, stdout, stderr } = fixture(t);
   assert.deepEqual({ status, stdout, stderr }, {
-    status: 0, stdout: `FORK-WINS OK rule 1 "${title}"\n`, stderr: "",
+    status: 0, stdout: `FORK-WINS OK keep-fix "${title}"\n`, stderr: "",
   });
 });
 
@@ -53,7 +56,7 @@ test("fails with the rule name if a scoped literal is missing from its function"
     source: "function keepFix() {}\nfunction other() { keepThis(); }\n",
   });
   assert.equal(status, 1);
-  assert.match(stderr, /FORK-WINS FAIL rule 1 "Keep the fork fix\.": missing literal "keepThis\(\)" in keepFix \(fix\.ts\)/);
+  assert.match(stderr, /FORK-WINS FAIL keep-fix "Keep the fork fix\.": missing literal "keepThis\(\)" in keepFix \(fix\.ts\)/);
 });
 
 test("fails if the exact test title is missing", (t) => {
@@ -61,7 +64,7 @@ test("fails if the exact test title is missing", (t) => {
     tests: '// it("keeps the fix", () => {});\nit("keeps the fix today", () => {});\n',
   });
   assert.equal(status, 1);
-  assert.match(stderr, /FORK-WINS FAIL rule 1 "Keep the fork fix\.": missing test title "keeps the fix" \(fix\.test\.ts\)/);
+  assert.match(stderr, /FORK-WINS FAIL keep-fix "Keep the fork fix\.": missing test title "keeps the fix" \(fix\.test\.ts\)/);
 });
 
 test("finds scoped literals after multiline destructured parameters", (t) => {
@@ -91,7 +94,7 @@ test("does not count skipped or todo tests as regression coverage", (t) => {
   const disabled = ["skipped it", "todo it", "skipped test", "todo test", "skipped by suite"];
   const { status, stderr } = fixture(t, {
     entries: [{
-      rule: 1,
+      id: "keep-fix",
       title,
       files: { "fix.ts": ["keepThis()"] },
       tests: { "fix.test.ts": [...disabled, "enabled sibling"] },
@@ -116,33 +119,77 @@ it("enabled sibling", () => {});
 
 test("fails if a documented regression test file is not in the manifest", (t) => {
   const { status, stderr } = fixture(t, {
-    entries: [{ rule: 1, title, files: { "fix.ts": ["keepThis()"] }, tests: {} }],
+    entries: [{ id: "keep-fix", title, files: { "fix.ts": ["keepThis()"] }, tests: {} }],
   });
   assert.equal(status, 1);
-  assert.match(stderr, /FORK-WINS FAIL rule 1 "Keep the fork fix\.": documented regression test file is not listed in manifest \(fix\.test\.ts\)/);
+  assert.match(stderr, /FORK-WINS FAIL keep-fix "Keep the fork fix\.": documented regression test file is not listed in manifest \(fix\.test\.ts\)/);
 });
 
 test("fails if an AGENTS rule has no manifest entry", (t) => {
-  const { status, stderr } = fixture(t, { rules: "2. **One more rule.**" });
+  const { status, stderr } = fixture(t, { rules: "### `another-rule`: One more rule." });
   assert.equal(status, 1);
-  assert.match(stderr, /FORK-WINS FAIL rule 2 "One more rule\.": missing manifest entry/);
+  assert.match(stderr, /FORK-WINS FAIL another-rule "One more rule\.": missing manifest entry/);
 });
 
 test("fails if a manifest entry has no AGENTS rule", (t) => {
-  const { status, stderr } = fixture(t, { entries: [{ rule: 2, title: "Orphan rule." }] });
+  const { status, stderr } = fixture(t, { entries: [fixEntry, { id: "orphan-rule", title: "Orphan rule." }] });
   assert.equal(status, 1);
-  assert.match(stderr, /FORK-WINS FAIL rule 2 "Orphan rule\.": manifest entry has no matching rule number and title/);
+  assert.match(stderr, /FORK-WINS FAIL orphan-rule "Orphan rule\.": manifest entry has no matching rule/);
 });
 
 test("fails if the manifest and AGENTS rule titles differ", (t) => {
-  const { status, stderr } = fixture(t, { entries: [{ rule: 1, title: "Retitled rule." }] });
+  const { status, stderr } = fixture(t, { entries: [{ id: "keep-fix", title: "Retitled rule." }] });
   assert.equal(status, 1);
-  assert.match(stderr, /FORK-WINS FAIL rule 1 "Retitled rule\.": manifest entry has no matching rule number and title/);
-  assert.match(stderr, /FORK-WINS FAIL rule 1 "Keep the fork fix\.": missing manifest entry/);
+  assert.match(stderr, /FORK-WINS FAIL keep-fix "Keep the fork fix\.": manifest title mismatch: "Retitled rule\."/);
+});
+
+test("rejects duplicate rule slugs in AGENTS", (t) => {
+  const { status, stderr } = fixture(t, { rules: "### `keep-fix`: Different title." });
+  assert.equal(status, 1);
+  assert.match(stderr, /FORK-WINS FAIL keep-fix .*duplicate rule slug/);
+});
+
+test("rejects duplicate manifest ids", (t) => {
+  const { status, stderr } = fixture(t, { entries: [fixEntry, fixEntry] });
+  assert.equal(status, 1);
+  assert.match(stderr, /FORK-WINS FAIL keep-fix .*duplicate manifest id/);
+});
+
+test("rejects missing or malformed slugs alongside valid rules", (t) => {
+  for (const rules of ["### Missing.", "### ``: Empty.", "### `Bad_id`: Invalid.", "### `two--words`: Invalid."]) {
+    const { status, stderr } = fixture(t, { rules });
+    assert.equal(status, 1, rules);
+    assert.match(stderr, /missing or malformed slug heading/);
+  }
+});
+
+test("rejects missing or malformed manifest ids", (t) => {
+  for (const id of [undefined, 1, "bad-id-", "Bad"]) {
+    const { status, stderr } = fixture(t, { entries: [fixEntry, { id, title }] });
+    assert.equal(status, 1);
+    assert.match(stderr, /valid slug id/);
+  }
+});
+
+test("rejects leftover numbered rules inside the section", (t) => {
+  const { status, stderr } = fixture(t, { rules: "2. **Old rule.**" });
+  assert.equal(status, 1);
+  assert.match(stderr, /numbered rule must use a slug heading/);
+});
+
+test("matches by slug regardless of order or former number", (t) => {
+  const { status, stderr } = fixture(t, {
+    rules: "### `other-rule`: Other rule.",
+    entries: [
+      { id: "other-rule", title: "Other rule.", formerlyRule: 1, process: true, reason: "Manual", files: {}, tests: {} },
+      { ...fixEntry, formerlyRule: 2 },
+    ],
+  });
+  assert.equal(status, 0, stderr);
 });
 
 const absentEntry = (absentFiles) => [{
-  rule: 1,
+  id: "keep-fix",
   title,
   files: {},
   tests: { "fix.test.ts": ["keeps the fix"] },
@@ -152,7 +199,7 @@ const absentEntry = (absentFiles) => [{
 test("passes when every absentFiles path is missing", (t) => {
   const { status, stdout, stderr } = fixture(t, { entries: absentEntry([".github/dependabot.yml"]) });
   assert.deepEqual({ status, stdout, stderr }, {
-    status: 0, stdout: `FORK-WINS OK rule 1 "${title}"\n`, stderr: "",
+    status: 0, stdout: `FORK-WINS OK keep-fix "${title}"\n`, stderr: "",
   });
 });
 
@@ -162,13 +209,19 @@ test("fails with the rule name if an absentFiles path exists", (t) => {
     extraFiles: { ".github/dependabot.yml": "version: 2\n" },
   });
   assert.equal(status, 1);
-  assert.match(stderr, /FORK-WINS FAIL rule 1 "Keep the fork fix\.": file must not exist \(\.github\/dependabot\.yml\)/);
+  assert.match(stderr, /FORK-WINS FAIL keep-fix "Keep the fork fix\.": file must not exist \(\.github\/dependabot\.yml\)/);
 });
 
 test("fails if absentFiles is not an array of nonempty paths", (t) => {
   for (const absentFiles of ["", [], [""], [1], ".github/dependabot.yml"]) {
     const { status, stderr } = fixture(t, { entries: absentEntry(absentFiles) });
     assert.equal(status, 1, JSON.stringify(absentFiles));
-    assert.match(stderr, /FORK-WINS FAIL rule 1 "Keep the fork fix\.": expected absentFiles to be a nonempty array of paths/);
+    assert.match(stderr, /FORK-WINS FAIL keep-fix "Keep the fork fix\.": expected absentFiles to be a nonempty array of paths/);
   }
+});
+
+test("rejects an indented slug heading without a manifest entry", (t) => {
+  const { status, stderr } = fixture(t, { rules: "  ### `another-rule`: One more rule." });
+  assert.equal(status, 1);
+  assert.match(stderr, /missing or malformed slug heading/);
 });
