@@ -1,3 +1,4 @@
+import { adapterExecutionControls, createAdapterExecutionControl } from "../services/adapter-execution-control.js";
 import * as injectionPreventionModule from "../services/prompt-injection-prevention.js";
 import { createServer } from "node:http";
 import { once } from "node:events";
@@ -296,7 +297,7 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: remote errors and eli
     expect((result.result as { result?: { data?: { target?: string } } }).result?.data?.target).toBe("repo");
   });
 
-  async function remoteHealthFixture() {
+  async function remoteHealthFixture(onList?: () => void) {
     const { company, agent, run } = await createRunFixture(db);
     await db.insert(companyMemberships).values({ companyId: company.id, principalType: "user", principalId: "board-user", status: "active", membershipRole: "owner" });
     const { application, connection, catalogEntry } = await createRemoteMcpToolFixture(db, company.id);
@@ -320,6 +321,7 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: remote errors and eli
         }
         if (method === "notifications/initialized") return new Response(null, { status: 202 });
         if (method === "tools/list") {
+          onList?.();
           if (server.insufficientScope) return new Response(null, {
             status: 403, headers: { "www-authenticate": "Bearer error=insufficient_scope" },
           });
@@ -343,8 +345,22 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: remote errors and eli
     const health = async () => (await db.select().from(toolConnections).where(eq(toolConnections.id, connection.id)))[0]!;
     const setError = () => db.update(toolConnections).set({ healthStatus: "error", lastError: "stale" })
       .where(eq(toolConnections.id, connection.id));
-    return { server, methods, call, name, sibling, testCall, health, setError, connection, gateway, agent, catalogEntry };
+    return { server, methods, call, name, sibling, testCall, health, setError, connection, gateway, agent, catalogEntry, run };
   }
+
+  it("stops before dispatch when the run ends during remote recovery", async () => {
+    const control = createAdapterExecutionControl();
+    const { run, methods, call, setError } = await remoteHealthFixture(() => control.controller.abort());
+    await setError();
+    adapterExecutionControls.set(run.id, control);
+    try {
+      await expect(call()).rejects.toMatchObject({ name: "AbortError" });
+      expect(methods).toContain("tools/list");
+      expect(methods).not.toContain("tools/call");
+    } finally {
+      adapterExecutionControls.delete(run.id);
+    }
+  });
 
   it("keeps the same and sibling tools usable after HTTP 500 and 403", async () => {
     const { server, call, sibling, health, methods } = await remoteHealthFixture();
