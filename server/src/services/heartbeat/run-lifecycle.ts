@@ -64,6 +64,7 @@ import { connectionIntentService } from "../connection-intents.js";
 import {
   CONVERSATION_CONTINUATION_POLICY,
   isConversationContinuationEligible,
+  isUnexpectedHermesGatewayCancellation,
 } from "../conversation-continuation.js";
 import { terminalizeLegacyExecution } from "../legacy-execution-recovery.js";
 import { retryTransientLockContention } from "../transient-lock-contention.js";
@@ -3059,7 +3060,8 @@ export function createHeartbeatLifecycle(db: Db, dependencies: HeartbeatLifecycl
     const cancellationAcknowledged =
       parseObject(result?.executionCancellation).state === "acknowledged";
     return options?.conversationContinuationEligible !== false && outcome !== "succeeded" &&
-      (outcome !== "cancelled" || cancellationAcknowledged) &&
+      (outcome !== "cancelled" || cancellationAcknowledged ||
+        isUnexpectedHermesGatewayCancellation(agent.adapterType, result)) &&
       isConversationContinuationEligible(agent.adapterType, result)
       ? { ...result, conversationContinuation: CONVERSATION_CONTINUATION_POLICY }
       : result;
