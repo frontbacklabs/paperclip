@@ -857,10 +857,20 @@
     "title": "Continue Hermes gateway turns after a restart.",
     "files": {
       "server/src/services/legacy-execution-recovery.ts": [
-        { "text": "readRunCancellation(current.resultJson)?.expected", "scope": "terminalizeLegacyExecution" }
+        {
+          "text": "readRunCancellation(current.resultJson)?.expected",
+          "scope": "terminalizeLegacyExecution"
+        }
       ],
       "server/src/services/run-cancellation.ts": [
-        { "text": "delete result.conversationContinuation", "scope": "cancellationResultJson" }
+        {
+          "text": "delete result.conversationContinuation",
+          "scope": "cancellationResultJson"
+        },
+        {
+          "text": "requestedRunCancellation(run.resultJson, \"Execution stop requested\")",
+          "scope": "cancellationResultJson"
+        }
       ],
       "packages/adapters/hermes/src/gateway/server/terminal-failure.ts": [
         {
@@ -876,6 +886,10 @@
         {
           "text": "cancellation?.source === \"provider\" && cancellation.expected === false",
           "scope": "isUnexpectedHermesGatewayCancellation"
+        },
+        {
+          "text": "hasHermesGatewayTerminalStopProof(run.resultJson)",
+          "scope": "isRetryableHermesCancellation"
         }
       ],
       "server/src/services/heartbeat/run-lifecycle.ts": [
@@ -885,6 +899,10 @@
         },
         {
           "text": "isConversationContinuationEligible(agent.adapterType, result)",
+          "scope": "mergeRunStopMetadataForAgent"
+        },
+        {
+          "text": "conversationContinuation: undefined",
           "scope": "mergeRunStopMetadataForAgent"
         }
       ],
@@ -901,17 +919,66 @@
           "text": "await scheduleBoundedRetryForRun(livenessRun, agent)",
           "scope": "completeRun"
         }
+      ],
+      "packages/adapters/hermes/src/gateway/server/execute.ts": [
+        {
+          "text": "input.terminal.status === \"canceled\" ? \"cancelled\"",
+          "scope": "mapFinalResultForTest"
+        }
+      ],
+      "server/src/services/heartbeat.ts": [
+        {
+          "text": "isRetryableHermesCancellation(latestRun)",
+          "scope": "executeRunAttempt"
+        }
+      ],
+      "server/src/services/heartbeat/run-state.ts": [
+        "'status', ${heartbeatRuns.resultJson} -> 'status'"
+      ],
+      "server/src/services/explicit-continuation-retry-claim.ts": [
+        {
+          "text": "isRetryableHermesCancellation(run)",
+          "scope": "isExplicitContinuationRetryClaim"
+        }
+      ],
+      "server/src/services/explicit-native-continuation.ts": [
+        {
+          "text": "isRetryableHermesCancellation(parent)",
+          "scope": "admitExplicitContinuationRetry"
+        }
+      ],
+      "server/src/modules/wake-queue/adapters/postgres.ts": [
+        {
+          "text": "isRetryableHermesCancellation(row)",
+          "scope": "toRunSnapshot"
+        },
+        {
+          "text": "runSnapshot.retryableProviderCancellation",
+          "scope": "createPostgresWakeQueueAdapter"
+        }
+      ],
+      "server/src/modules/wake-queue/application/use-cases.ts": [
+        {
+          "text": "run.retryableProviderCancellation",
+          "scope": "runReleaseRecoveryTail"
+        }
       ]
     },
     "tests": {
       "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
-        "recognizes confirmed terminal stop proofs and fails closed on unconfirmed timeout or missing status"
+        "recognizes confirmed terminal stop proofs and fails closed on unconfirmed timeout or missing status",
+        "normalizes the Hermes canceled alias for cancellation provenance"
       ],
       "server/src/services/heartbeat/run-completion.test.ts": [
         "gates %s cancellation from %s with expected=%s",
         "gates Hermes remote_unavailable during %s",
         "keeps a board Stop that wins after Hermes provider cancellation was classified",
-        "routes hermes_gateway shutdown interruptions through failed transient retry while keeping deliberate cancels cancelled"
+        "routes hermes_gateway shutdown interruptions through failed transient retry while keeping deliberate cancels cancelled",
+        "honors the initial board Stop fence before structured cancellation exists",
+        "drops inherited Hermes continuation proof on unconfirmed Stop"
+      ],
+      "server/src/services/explicit-native-continuation.test.ts": [
+        "revalidates a user turn after unexpected Hermes cancellation"
       ]
     }
   }
