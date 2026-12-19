@@ -716,7 +716,10 @@ delete the rule instead of carrying a parallel fork divergence.
     stop proof and uses `isUnexpectedHermesGatewayCancellation` from
     `server/src/services/conversation-continuation.ts` to allow unexpected
     provider cancellations without a server stop receipt. Preserve operator
-    stops and workspace holds. Taking upstream would strand these two restart
+    stops and workspace holds. In `server/src/services/legacy-execution-recovery.ts`,
+    `terminalizeLegacyExecution` rechecks the locked row so `cancellationResultJson`
+    in `server/src/services/run-cancellation.ts` can discard a stale provider
+    grant when Stop wins. Taking upstream would strand these two restart
     outcomes behind board Retry. Candidate for upstreaming. Regression tests
     live in `packages/adapters/hermes/src/gateway/server/execute.test.ts` and
     `server/src/services/heartbeat/run-completion.test.ts`.

@@ -746,6 +746,12 @@
     "rule": 19,
     "title": "Continue Hermes gateway turns after a restart.",
     "files": {
+      "server/src/services/legacy-execution-recovery.ts": [
+        { "text": "readRunCancellation(current.resultJson)?.expected", "scope": "terminalizeLegacyExecution" }
+      ],
+      "server/src/services/run-cancellation.ts": [
+        { "text": "delete result.conversationContinuation", "scope": "cancellationResultJson" }
+      ],
       "packages/adapters/hermes/src/gateway/server/terminal-failure.ts": [
         {
           "text": "connectionFailure.operation === \"create_run\" && connectionFailure.reason === \"remote_unavailable\"",
@@ -794,6 +800,7 @@
       "server/src/services/heartbeat/run-completion.test.ts": [
         "gates %s cancellation from %s with expected=%s",
         "gates Hermes remote_unavailable during %s",
+        "keeps a board Stop that wins after Hermes provider cancellation was classified",
         "routes hermes_gateway shutdown interruptions through failed transient retry while keeping deliberate cancels cancelled"
       ]
     }
