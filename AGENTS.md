@@ -415,3 +415,34 @@ delete the rule instead of carrying a parallel fork divergence.
     In the same service, `materializeRuntimeSkillFiles` must publish complete fallback directories so a reader cannot snapshot an empty file.
     In `skill-package-cache.ts`, `trimSkillPackageCache` must handle a burst within its time budget because other readers can skip eviction.
     Candidates for upstreaming. Drop each override when upstream provides equivalent coverage and behavior.
+
+18. **Continue Hermes gateway turns after a restart.**
+    In `packages/adapters/hermes/src/gateway/server/terminal-failure.ts`, `hasHermesGatewayTerminalStopProof`
+    accepts Hermes `create_run` with `remote_unavailable` as a failed start.
+    Lost event streams and polls cannot establish that the remote run stopped.
+    In `server/src/services/heartbeat/run-completion.ts`, `completeRun` resolves cancellation
+    evidence before classifying the stop and uses the bounded retry scheduler.
+    In `server/src/services/heartbeat/run-lifecycle.ts`, `mergeRunStopMetadataForAgent` requires
+    stop proof and uses `isUnexpectedHermesGatewayCancellation` from
+    `server/src/services/conversation-continuation.ts` to allow unexpected
+    provider cancellations without a server stop receipt. Preserve operator
+    stops and workspace holds. In `server/src/services/legacy-execution-recovery.ts`,
+    `terminalizeLegacyExecution` rechecks the locked row so `cancellationResultJson`
+    in `server/src/services/run-cancellation.ts` can discard a stale provider
+    grant when Stop wins. Taking upstream would strand these two restart
+    outcomes behind board Retry. Candidate for upstreaming. Regression tests
+    live in `packages/adapters/hermes/src/gateway/server/execute.test.ts` and
+    `server/src/services/heartbeat/run-completion.test.ts`.
+    Reject a stale create_run failure under the same lock when Stop owns
+    settlement, before transient retry scheduling.
+    Normalize `canceled` in gateway `execute.ts` (`mapFinalResultForTest`).
+    Treat gateway-reported operator Stops as expected provider cancellations.
+    Exclude top-level message output from operator Stop evidence.
+    A pending Stop fence outranks provider evidence. Recompute the grant for
+    each turn. For explicit retries, `isRetryableHermesCancellation` in
+    `conversation-continuation.ts` keeps `isExplicitContinuationRetryClaim`
+    (explicit-continuation-retry-claim.ts), wake-queue release (postgres.ts
+    and use-cases.ts), and `executeRunAttempt` (heartbeat.ts, using run-state.ts
+    execution evidence) aligned until cleanup. Otherwise the task loses its
+    claim before `admitExplicitContinuationRetry` in explicit-native-continuation.ts
+    can revalidate user authority. See server/src/services/explicit-native-continuation.test.ts.
