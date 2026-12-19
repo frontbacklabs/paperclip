@@ -2636,6 +2636,14 @@ describe("mapFinalResultForTest", () => {
     expect(result.errorFamily ?? null).toBeNull();
   });
 
+  it("normalizes the Hermes canceled alias for cancellation provenance", () => {
+    const result = mapFinalResultForTest({
+      terminal: { runId: "run-canceled", status: "canceled", payload: { status: "canceled" } },
+      outputChunks: [], sessionKey: "session-key", strategy: "issue",
+    });
+    expect(result.resultJson?.status).toBe("cancelled");
+  });
+
   it("recognizes confirmed terminal stop proofs and fails closed on unconfirmed timeout or missing status", () => {
     expect(hasHermesGatewayTerminalStopProof({ status: "completed" })).toBe(true);
     expect(hasHermesGatewayTerminalStopProof({ status: "failed" })).toBe(true);
