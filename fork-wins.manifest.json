@@ -748,6 +748,10 @@
     "files": {
       "server/src/services/legacy-execution-recovery.ts": [
         {
+          "text": "failure.reason === \"remote_unavailable\") return null",
+          "scope": "terminalizeLegacyExecution"
+        },
+        {
           "text": "readRunCancellation(current.resultJson)?.expected",
           "scope": "terminalizeLegacyExecution"
         }
@@ -862,6 +866,7 @@
       "server/src/services/heartbeat/run-completion.test.ts": [
         "gates %s cancellation from %s with expected=%s",
         "gates Hermes remote_unavailable during %s",
+        "leaves Hermes creation failure settlement to a racing board Stop",
         "keeps a board Stop that wins after Hermes provider cancellation was classified",
         "routes hermes_gateway shutdown interruptions through failed transient retry while keeping deliberate cancels cancelled",
         "honors the initial board Stop fence before structured cancellation exists",

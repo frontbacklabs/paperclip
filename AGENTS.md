@@ -723,6 +723,8 @@ delete the rule instead of carrying a parallel fork divergence.
     outcomes behind board Retry. Candidate for upstreaming. Regression tests
     live in `packages/adapters/hermes/src/gateway/server/execute.test.ts` and
     `server/src/services/heartbeat/run-completion.test.ts`.
+    Reject a stale create_run failure under the same lock when Stop owns
+    settlement, before transient retry scheduling.
     Normalize `canceled` in gateway `execute.ts` (`mapFinalResultForTest`).
     A pending Stop fence outranks provider evidence. Recompute the grant for
     each turn. For explicit retries, `isRetryableHermesCancellation` in
