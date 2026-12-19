@@ -1917,6 +1917,8 @@ export function createToolGatewayService(
     return [...BUILTIN_TOOLS, ...plugin.filter((tool) => allowed.has(legacyToolPluginKey(tool) ?? ""))];
   }
 
+  const unavailableRemoteStatuses = ["error", "degraded", "failed", "missing_secret"];
+
   function connectedMcpConnectionFilter(companyId: string, includeErroredRemote: boolean) {
     return and(
       eq(toolConnections.companyId, companyId),
@@ -1937,7 +1939,7 @@ export function createToolGatewayService(
           eq(toolConnections.transport, "mcp_remote"),
           eq(toolApplications.type, "mcp_http"),
           ne(toolConnections.credentialPolicy, "per_user"),
-          inArray(toolConnections.healthStatus, ["error", "degraded"]),
+          inArray(toolConnections.healthStatus, unavailableRemoteStatuses),
         ) : undefined,
         eq(toolConnections.credentialPolicy, "per_user"),
         eq(toolConnections.transport, "plugin"),
@@ -8496,7 +8498,7 @@ export function createToolGatewayService(
     let remote = await resolveConnectedRemoteTool(session, tool);
     let personalGrant: typeof connectionGrants.$inferSelect | undefined;
     if (tool.providerType === "mcp_remote_http" && remote.connection.credentialPolicy !== "per_user" &&
-        ["error", "degraded"].includes(remote.connection.healthStatus)) {
+        unavailableRemoteStatuses.includes(remote.connection.healthStatus)) {
       const admitted = await resolveConnectionGrant(session, remote.connection, false);
       // Personal access does not authorize discovery with the organization grant.
       if (admitted.kind === "user") personalGrant = admitted;
