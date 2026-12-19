@@ -880,7 +880,11 @@ describeAttentionEmbeddedPostgres("attention service", () => {
       exhaustionMessage: "Bounded retry exhausted receipt 2500",
       contextSnapshot: { issueId, taskId: null },
     });
-    expect(rows.find((row) => row.id === timedOutId)?.contextSnapshot).toEqual({ issueId: null, taskId });
+    // The run scope trigger binds the existing task before the query reads it.
+    expect(rows.find((row) => row.id === timedOutId)).toMatchObject({
+      boundTaskId: taskId,
+      contextSnapshot: { issueId: taskId, taskId: null },
+    });
     expect(Buffer.byteLength(JSON.stringify(rows))).toBeLessThan(4096);
 
     const feed = await attentionService(db).list(companyId, {
