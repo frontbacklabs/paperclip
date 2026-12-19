@@ -1,92 +1,32 @@
 [
   {
-    "rule": 1,
-    "title": "Deploy branches track upstream release tags, never upstream master.",
-    "files": {},
-    "tests": {},
-    "process": true,
-    "reason": "Release tags and deployment policy are managed outside this repository's CI."
-  },
-  {
-    "rule": 2,
-    "title": "Resolved no-replay recovery holds do not fence verified person wakes.",
+    "id": "chat-postsend-lock-order",
+    "formerlyRule": 11,
+    "title": "Chat publication commits lock endpoint before conversation and retry transient post-send conflicts.",
     "files": {
-      "server/src/services/execution-blocker.ts": [
-        "includeResolvedReplayHolds: !options?.userInitiated",
-        "opts.excludeOperatorStops",
-        "options?.excludeOperatorStops ?? options?.userInitiated"
+      "server/src/services/chat-channels/publications/worker.ts": [
+        "lastPublicationAt: committedAt",
+        "tx.insert(chatMessageLinks)",
+        "POST_SEND_COMMIT_ATTEMPTS = 4",
+        "code === \"40P01\" || code === \"40001\"",
+        "retryTransientCommitConflict("
       ],
-      "server/src/services/pre-dispatch-execution-evidence.ts": [
-        "effectiveReconciliationHoldPredicate",
-        "includeResolvedReplayHolds"
-      ],
-      "server/src/modules/run-dispatch/adapters/postgres.ts": [
-        {
-          "scope": "verifiedPersonWake",
-          "text": "contextSnapshot.taskRetryRequestId"
-        },
-        {
-          "scope": "verifiedPersonWake",
-          "text": "\"task_retry\""
-        },
-        "userInitiated: await verifiedPersonWake("
-      ],
-      "server/src/services/heartbeat/queue.ts": [
-        {
-          "scope": "enqueueWakeup",
-          "text": "enrichedContextSnapshot.taskRetryRequestId = receipt.id"
-        },
-        {
-          "scope": "enqueueWakeup",
-          "text": "boardRetryReceiptId:"
-        }
-      ],
-      "server/src/services/explicit-native-continuation.ts": [
-        "const isResolvedPersonHold =",
-        "automaticRecovery.policy !== \"preserve_without_replay_v1\"",
-        "const skippedIndexes = new Set<number>()",
-        "if (skippedIndexes.size) sourceCheckActions = actions.filter"
-      ],
-      "server/src/modules/wake-queue/adapters/postgres.ts": [
-        {
-          "scope": "readCommentCandidates",
-          "text": "userInitiated: true"
-        },
-        {
-          "scope": "readBlocker",
-          "text": "userInitiated: Boolean(taskRetryRequestId) || Boolean(wakeComment) || Boolean(interruptWake)"
-        }
+      "server/src/services/chat-channels/slack/file-receipts.ts": [
+        "stageSlackFilePublicationSuccess",
+        "lastPublicationAt: input.committedAt"
       ]
     },
     "tests": {
-      "server/src/services/execution-blocker-read.test.ts": [
-        "a resolved no-replay hold gates automatic wakes but not new human input",
-        "a recorded operator stop remains an automatic hold but not a fence for new human input",
-        "a recorded operator stop does not bypass workspace repair evidence"
-      ],
-      "server/src/services/heartbeat/queue.test.ts": [
-        "admits a verified person comment behind a resolved no-replay hold and claims it at dispatch"
-      ],
-      "server/src/modules/run-dispatch/adapters/postgres.test.ts": [
-        "verifies a resumed person Retry through its receipt wake behind a resolved no-replay hold",
-        "accepts the exact queued-message Interrupt receipt as person authority for another author's saved comments"
-      ],
-      "server/src/services/explicit-native-continuation.test.ts": [
-        "admits a verified person comment behind a resolved Hermes no-replay hold with outcome %s",
-        "accepts a board Retry whose latest Hermes run succeeded behind a resolved no-replay hold with outcome %s",
-        "admits a verified person comment behind mixed cancelled and blocked resolved Hermes no-replay holds",
-        "admits a queued-comment Interrupt with no live target behind a resolved Hermes no-replay hold",
-        "keeps a system monitor wake held behind a resolved Hermes no-replay hold with outcome %s",
-        "keeps person input behind an active Hermes no-replay hold",
-        "dispatches a verified user comment immediately after a confirmed Hermes operator stop"
-      ],
-      "server/src/modules/wake-queue/adapters/postgres.test.ts": [
-        "serializes a recovery %s and honors the resolved no-replay hold afterward"
+      "server/src/__tests__/chat-channels/slack-interactions-and-files.integration.test.ts": [
+        "commits a run progress message while inbound wakeup authorization holds the endpoint",
+        "commits a Slack file while inbound wakeup authorization holds the endpoint",
+        "retries the post-send commit of a provider-accepted publication: $name"
       ]
     }
   },
   {
-    "rule": 3,
+    "id": "claude-haiku-55",
+    "formerlyRule": 3,
     "title": "Claude Haiku 5.5 in the claude-local model catalog.",
     "files": {
       "packages/adapters/claude-local/src/index.ts": [
@@ -115,38 +55,34 @@
     }
   },
   {
-    "rule": 4,
-    "title": "RunId-less preservation evidence cannot crash the stale-queued-run cancel.",
+    "id": "decision-issue-transaction",
+    "formerlyRule": 8,
+    "title": "Execute decision-created issues on the decision transaction.",
     "files": {
-      "server/src/modules/run-dispatch/adapters/postgres.ts": [
-        {
-          "scope": "deferUnstartedUserComment",
-          "text": "readNonEmptyString(preservationEvidence.runId)"
-        },
-        {
-          "scope": "deferUnstartedUserComment",
-          "text": "readNonEmptyString(preservationEvidence.sourceRunId)"
-        },
-        {
-          "scope": "deferUnstartedUserComment",
-          "text": "${heartbeatRuns.finishedAt} desc nulls last"
-        },
-        {
-          "scope": "deferUnstartedUserComment",
-          "text": "${preservationRunId}` : undefined"
-        }
+      "server/src/services/decisions.ts": [
+        "const txAuthz = authorizationService(tx);",
+        "await svc.create(decision.companyId,",
+        "idempotencyKey: `decision-effect:${decision.id}:${effectIndex}` }, tx);"
       ]
     },
     "tests": {
-      "server/src/modules/run-dispatch/adapters/postgres.test.ts": [
-        "defers a queued user comment when the blocking preservation action's evidence has no runId",
-        "defers a queued user comment against the stopped run named only by sourceRunId",
-        "bounds a queued user comment by the most recently finished matching run when evidence has no runId"
+      "server/src/__tests__/decisions-service.test.ts": [
+        "executes a create_issue effect without re-entering the connection pool"
       ]
     }
   },
   {
-    "rule": 5,
+    "id": "deploy-release-tags",
+    "formerlyRule": 1,
+    "title": "Deploy branches track upstream release tags, never upstream master.",
+    "files": {},
+    "tests": {},
+    "process": true,
+    "reason": "Release tags and deployment policy are managed outside this repository's CI."
+  },
+  {
+    "id": "dismissed-interaction-reminders",
+    "formerlyRule": 5,
     "title": "Human-dismissed interaction reminders stay out of inbox and needs-you surfaces.",
     "files": {
       "server/src/services/issue-question-context.ts": [
@@ -176,83 +112,41 @@
     }
   },
   {
-    "rule": 6,
-    "title": "OAuth reconsent resets the default organization grant's refresh lifecycle.",
+    "id": "fork-wins-guard",
+    "formerlyRule": 13,
+    "title": "The fork-wins guard and its manifest stay in sync with these rules.",
     "files": {
-      "server/src/services/tool-access/connections/organization-grant.ts": [
-        "ensureDefaultOrganizationGrant",
-        {
-          "scope": "providerTenantWithOauth",
-          "text": "delete carriedOauth.refreshLease;"
-        },
-        {
-          "scope": "providerTenantWithOauth",
-          "text": "delete carriedOauth.accessTokenExpiresAt;"
-        },
-        {
-          "scope": "providerTenantWithOauth",
-          "text": "delete carriedOauth.refreshedAt;"
-        }
+      "scripts/check-fork-wins.mjs": [
+        "fork-wins.manifest.json",
+        "FORK-WINS FAIL rule"
       ],
-      "server/src/services/tool-access/oauth/client-settings.ts": [
-        "oauthGrantExpiresAtMs",
-        "accessTokenExpiresAt"
-      ],
-      "server/src/services/tool-access/oauth/refresh-leases.ts": [
-        "acquireOAuthGrantRefreshLease",
-        "oauth_refresh_outcome_unknown"
+      "fork-wins.manifest.json": [],
+      ".github/workflows/fork-wins.yml": [
+        "  fork-wins:",
+        "runs-on: ubuntu-latest",
+        "types: [opened, synchronize, reopened, edited]",
+        "node --test scripts/check-fork-wins.test.mjs",
+        "node scripts/check-fork-wins.mjs"
       ]
     },
     "tests": {
-      "server/src/__tests__/tool-access-oauth-protocol.integration.test.ts": [
-        "reconnecting organization OAuth drops stale refresh lease state before token use"
+      "scripts/check-fork-wins.test.mjs": [
+        "passes when rules, scoped symbols, and tests are present",
+        "fails with the rule name if a scoped literal is missing from its function",
+        "fails if the exact test title is missing",
+        "finds scoped literals after multiline destructured parameters",
+        "accepts a parameterized test's literal title template",
+        "does not count skipped or todo tests as regression coverage",
+        "fails if a documented regression test file is not in the manifest",
+        "fails if an AGENTS rule has no manifest entry",
+        "fails if a manifest entry has no AGENTS rule",
+        "fails if the manifest and AGENTS rule titles differ"
       ]
     }
   },
   {
-    "rule": 7,
-    "title": "Keep routine dispatch row-lock transactions on one pooled connection.",
-    "files": {
-      "server/src/services/routines.ts": [
-        "dispatchRoutineRun",
-        "await withRoutineDispatchLock(db, input.routine.id",
-        "resolveTriggerSecret(trigger, routine.companyId, txDb)"
-      ],
-      "server/src/services/routine-dispatch-lock.ts": [
-        "function withRoutineDispatchLock",
-        "withDedicatedDbConnection(db",
-        "pg_advisory_xact_lock("
-      ]
-    },
-    "tests": {
-      "server/src/__tests__/routines-dispatch-pool.test.ts": [
-        "dispatches an unsigned public trigger delivery when the pool has one connection",
-        "authenticates a signed public trigger delivery when the pool has one connection",
-        "coalesces concurrent deliveries for one routine that outnumber the pool",
-        "keeps the dispatch lock while the wakeup outlasts the idle-in-transaction timeout",
-        "does not deadlock trigger deletion with post-wakeup run recording",
-        "does not overwrite a schedule edit committed while the wakeup is queued"
-      ]
-    }
-  },
-  {
-    "rule": 8,
-    "title": "Execute decision-created issues on the decision transaction.",
-    "files": {
-      "server/src/services/decisions.ts": [
-        "const txAuthz = authorizationService(tx);",
-        "await svc.create(decision.companyId,",
-        "idempotencyKey: `decision-effect:${decision.id}:${effectIndex}` }, tx);"
-      ]
-    },
-    "tests": {
-      "server/src/__tests__/decisions-service.test.ts": [
-        "executes a create_issue effect without re-entering the connection pool"
-      ]
-    }
-  },
-  {
-    "rule": 9,
+    "id": "hermes-billing-accounting",
+    "formerlyRule": 9,
     "title": "Hermes gateway terminal and session usage preserve billing and cache-token accounting.",
     "files": {
       "packages/adapters/hermes/src/gateway/server/execute.ts": [
@@ -294,7 +188,8 @@
     }
   },
   {
-    "rule": 10,
+    "id": "hermes-reply-20k-chars",
+    "formerlyRule": 10,
     "title": "Hermes run replies keep up to 20,000 characters.",
     "files": {
       "packages/adapters/hermes/src/shared/run-summary.ts": [
@@ -320,289 +215,8 @@
     }
   },
   {
-    "rule": 11,
-    "title": "Chat publication commits lock endpoint before conversation and retry transient post-send conflicts.",
-    "files": {
-      "server/src/services/chat-channels/publications/worker.ts": [
-        "lastPublicationAt: committedAt",
-        "tx.insert(chatMessageLinks)",
-        "POST_SEND_COMMIT_ATTEMPTS = 4",
-        "code === \"40P01\" || code === \"40001\"",
-        "retryTransientCommitConflict("
-      ],
-      "server/src/services/chat-channels/slack/file-receipts.ts": [
-        "stageSlackFilePublicationSuccess",
-        "lastPublicationAt: input.committedAt"
-      ]
-    },
-    "tests": {
-      "server/src/__tests__/chat-channels/slack-interactions-and-files.integration.test.ts": [
-        "commits a run progress message while inbound wakeup authorization holds the endpoint",
-        "commits a Slack file while inbound wakeup authorization holds the endpoint",
-        "retries the post-send commit of a provider-accepted publication: $name"
-      ]
-    }
-  },
-  {
-    "rule": 12,
-    "title": "Hermes gateway adapter honors operator cancellation with provider stop proof.",
-    "files": {
-      "packages/adapters/hermes/src/gateway/server/execute.ts": [
-        "await ctx.onCancellationReady?.();",
-        "/v1/runs/${encodeURIComponent(input.runId)}/stop",
-        "proof: \"provider_api_stop_receipt\"",
-        "STOP_GRACE_MS",
-        "const outcome = await Promise.race([\n    state.terminalPromise,\n    timeoutPromise,\n    ...(cancellationPromise ? [cancellationPromise] : []),"
-      ]
-    },
-    "tests": {
-      "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
-        "stops the remote run and returns terminal proof on operator cancellation",
-        "returns no terminal status proof when the gateway never confirms cancellation",
-        "aborts a stalled operator stop request inside the cancellation grace budget",
-        "aborts a stalled final-status read inside the cancellation grace budget",
-        "keeps reading final status past two seconds when grace remains"
-      ],
-      "server/src/services/explicit-native-continuation.test.ts": [
-        "delivers a queued interrupt after a confirmed Hermes operator stop",
-        "holds a queued interrupt after an unconfirmed Hermes operator stop"
-      ]
-    }
-  },
-  {
-    "rule": 13,
-    "title": "The fork-wins guard and its manifest stay in sync with these rules.",
-    "files": {
-      "scripts/check-fork-wins.mjs": [
-        "fork-wins.manifest.json",
-        "FORK-WINS FAIL rule"
-      ],
-      "fork-wins.manifest.json": [],
-      ".github/workflows/fork-wins.yml": [
-        "  fork-wins:",
-        "runs-on: ubuntu-latest",
-        "types: [opened, synchronize, reopened, edited]",
-        "node --test scripts/check-fork-wins.test.mjs",
-        "node scripts/check-fork-wins.mjs"
-      ]
-    },
-    "tests": {
-      "scripts/check-fork-wins.test.mjs": [
-        "passes when rules, scoped symbols, and tests are present",
-        "fails with the rule name if a scoped literal is missing from its function",
-        "fails if the exact test title is missing",
-        "finds scoped literals after multiline destructured parameters",
-        "accepts a parameterized test's literal title template",
-        "does not count skipped or todo tests as regression coverage",
-        "fails if a documented regression test file is not in the manifest",
-        "fails if an AGENTS rule has no manifest entry",
-        "fails if a manifest entry has no AGENTS rule",
-        "fails if the manifest and AGENTS rule titles differ"
-      ]
-    }
-  },
-  {
-    "rule": 14,
-    "title": "Agent-authored person-addressed interaction cards must open with the BLUF.",
-    "files": {
-      "server/src/services/card-bluf.ts": [
-        "hasCardBluf",
-        "hasRequiredCardBluf",
-        "card_bluf_required"
-      ],
-      "server/src/routes/issues.ts": [
-        "enforceCardBluf: req.actor.type === \"agent\""
-      ],
-      "server/src/services/issue-thread-interactions.ts": [
-        "options.enforceCardBluf",
-        "!hasRequiredCardBluf(normalizedData)"
-      ],
-      "server/src/services/plugin-host-services.ts": [
-        "enforceCardBluf: params.authorAgentId != null"
-      ],
-      "server/src/services/native-runtime/paperclip-runner-tool-authority.ts": [
-        "request_human_input",
-        "enforceCardBluf: true"
-      ]
-    },
-    "tests": {
-      "server/src/services/card-bluf.test.ts": [
-        "accepts card.py's exact output with details below it",
-        "rejects a missing %s line"
-      ],
-      "server/src/__tests__/issue-thread-interaction-routes.test.ts": [
-        "rejects an agent chat question whose person addressee is server-inferred when the BLUF is missing",
-        "creates a board user card addressed to a person without the BLUF"
-      ],
-      "server/src/__tests__/issue-thread-interactions-service.test.ts": [
-        "applies the BLUF gate to a server-inferred chat question recipient"
-      ],
-      "server/src/__tests__/agent-interaction-mutations.test.ts": [
-        "enforces the BLUF for plugin-created person cards authored by an agent"
-      ],
-      "server/src/services/native-runtime/paperclip-runner-tool-authority.test.ts": [
-        "requires the BLUF for native questions addressed to a chat owner"
-      ],
-      "server/src/services/native-runtime/paperclip-control-plane-port.test.ts": [
-        "projects a native Codex chat question without a form description"
-      ]
-    }
-  },
-  {
-    "rule": 15,
-    "title": "Agent-authored bare frontbacklabs PR references are stored as markdown links.",
-    "files": {
-      "server/src/services/pr-ref-autolink.ts": [
-        "autolinkPrRefs(",
-        "autolinkPrRefsForAgent",
-        "sliceUtf16WholeCharacters"
-      ],
-      "server/src/services/issue-comment-writes.ts": [
-        "insertIssueComment",
-        "const body = autolinkPrRefsForAgent("
-      ],
-      "server/src/routes/headless-channels-schemas.ts": [
-        "body: autolinkPrRefsForAgent(",
-        "updates.description = autolinkPrRefsForAgent(",
-        "sliceUtf16WholeCharacters("
-      ],
-      "server/src/services/headless-comment-group-commit.ts": [
-        "body: autolinkPrRefsForAgent(",
-        "sliceUtf16WholeCharacters("
-      ],
-      "server/src/services/headless-events-schedules-interactions.ts": [
-        "body: autolinkPrRefsForAgent(",
-        "description: autolinkPrRefsForAgent("
-      ],
-      "server/src/services/headless-task-dependencies.ts": [
-        "body: autolinkPrRefsForAgent("
-      ],
-      "server/src/services/headless-task-queue.ts": [
-        "body: autolinkPrRefsForAgent("
-      ],
-      "server/src/services/headless-task-workflows.ts": [
-        "body: autolinkPrRefsForAgent("
-      ],
-      "server/src/services/agent-chat-messages.ts": [
-        "sendAgentChatMessage",
-        "bodyMaxLength: 20_000"
-      ],
-      "server/src/services/issues.ts": [
-        "description: autolinkPrRefsForAgent(",
-        "issueData.description = autolinkPrRefsForAgent("
-      ],
-      "server/src/services/headless-post-group-commit.ts": [
-        "const storedDescription = autolinkPrRefsForAgent(",
-        "sliceUtf16WholeCharacters("
-      ],
-      "server/src/services/headless-labels-batch.ts": [
-        "description: autolinkPrRefsForAgent(",
-        "sliceUtf16WholeCharacters("
-      ],
-      "server/src/services/issue-thread-interactions.ts": [
-        "isEquivalentCreateRequest",
-        "autolinkCreateInteractionPayloadPrRefs(",
-        "autolinkPrRefsWithinLimit(",
-        "detailsMarkdown",
-        "const description = autolinkPrRefsWithinLimit("
-      ]
-    },
-    "tests": {
-      "server/src/__tests__/pr-ref-autolink.test.ts": [
-        "rewrites a plain bare ref",
-        "leaves refs inside bare URLs and autolinks untouched",
-        "does not split a surrogate pair at the UTF-16 cutoff"
-      ],
-      "server/src/__tests__/canonical-issue-structured-parity.test.ts": [
-        "stores agent-authored PR references as markdown links and leaves board-authored comments verbatim"
-      ],
-      "server/src/__tests__/issue-thread-interactions-service.test.ts": [
-        "autolinks canonical question-set descriptions for agent-authored cards only",
-        "autolinks confirmation detailsMarkdown while leaving raw prompt and labels untouched",
-        "replays an accepted confirmation stored before agent markdown was autolinked"
-      ]
-    }
-  },
-  {
-    "rule": 16,
-    "title": "Cap sidebar Recents at 50 and refresh only affected summaries.",
-    "files": {
-      "ui/src/lib/recent-tasks.ts": [
-        "RECENT_TASKS_DISPLAY_LIMIT = 50",
-        {
-          "text": ".slice(0, RECENT_TASKS_DISPLAY_LIMIT)",
-          "scope": "normalizeRecentTasks"
-        },
-        {
-          "text": "window.localStorage.setItem(source, JSON.stringify(entries))",
-          "scope": "readRecentTasks"
-        }
-      ],
-      "ui/src/hooks/useRecentTasks.ts": [
-        "entries.slice(0, RECENT_TASKS_DISPLAY_LIMIT)",
-        "...recentIds, ...pinnedTaskIds"
-      ],
-      "ui/src/lib/recent-task-summary-refresh.ts": [
-        "ids.filter(id => affected.has(id))",
-        "issuesApi.summaries(companyId, ids, { navigation: true })",
-        "client.setQueryData<IssueSummary[]>",
-        "!getPageVisibility().visible",
-        "Date.now() + AMBIENT_INVALIDATION_SPACING_MS",
-        "queryKey: batch.queryKey, exact: true"
-      ],
-      "ui/src/context/LiveUpdatesProvider.tsx": [
-        "refreshRecentTaskSummaries(queryClient, companyId, entityId, subtaskParents)"
-      ]
-    },
-    "tests": {
-      "ui/src/lib/recent-tasks.test.ts": [
-        "keeps the newest 50 of 500 stored Recents"
-      ],
-      "ui/src/hooks/useRecentTasks.test.tsx": [
-        "requests only 50 Recents plus pins from 500 stored tasks",
-        "refreshes only the affected summaries on one live issue update",
-        "defers hidden summary updates until visibility returns",
-        "spaces repeated live reads and combines pending task IDs"
-      ],
-      "ui/src/context/LiveUpdatesProvider.fanout.test.ts": [
-        "refreshes ambient lists after one normal batch when the company is quiet"
-      ]
-    }
-  },
-  {
-    "rule": 17,
-    "title": "Concurrent runtime skill preparation must converge after cold fills.",
-    "files": {
-      "server/src/services/skill-version-cache.ts": [
-        "code !== \"ENOTDIR\""
-      ],
-      "server/src/services/company-skills.ts": [
-        "options.executionSnapshot && locked?.current_id",
-        "throw new ExecutionSnapshotChanged()",
-        "publishSkillDirectoryAtomically(db, staging, skillDir"
-      ],
-      "server/src/services/skill-package-cache.ts": [
-        "if (!acquired) break;"
-      ]
-    },
-    "tests": {
-      "server/src/__tests__/skill-version-cache.test.ts": [
-        "repairs a %s at the version directory without touching external files",
-        "keeps dedicated backends out of the advisory wait queue during same-company skill preparation"
-      ],
-      "server/src/__tests__/company-skills-runtime-concurrency.test.ts": [
-        "records one revision when concurrent starts snapshot the same linked edit",
-        "does not overwrite a newer linked edit when an earlier snapshot finishes last",
-        "never snapshots a partially written missing-source fallback"
-      ],
-      "server/src/__tests__/skill-package-store.test.ts": [
-        "catches up after overlapping cold fills miss their exclusive trim",
-        "keeps warm preparation responsive while a read-triggered cache trim verifies storage"
-      ]
-    }
-  },
-  {
-    "rule": 18,
+    "id": "hermes-restart-continuation",
+    "formerlyRule": 18,
     "title": "Continue Hermes gateway turns after a restart.",
     "files": {
       "server/src/services/legacy-execution-recovery.ts": [
@@ -739,6 +353,410 @@
       ],
       "server/src/services/explicit-native-continuation.test.ts": [
         "revalidates a user turn after unexpected Hermes cancellation"
+      ]
+    }
+  },
+  {
+    "id": "hermes-stop-proof",
+    "formerlyRule": 12,
+    "title": "Hermes gateway adapter honors operator cancellation with provider stop proof.",
+    "files": {
+      "packages/adapters/hermes/src/gateway/server/execute.ts": [
+        "await ctx.onCancellationReady?.();",
+        "/v1/runs/${encodeURIComponent(input.runId)}/stop",
+        "proof: \"provider_api_stop_receipt\"",
+        "STOP_GRACE_MS",
+        "const outcome = await Promise.race([\n    state.terminalPromise,\n    timeoutPromise,\n    ...(cancellationPromise ? [cancellationPromise] : []),"
+      ]
+    },
+    "tests": {
+      "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
+        "stops the remote run and returns terminal proof on operator cancellation",
+        "returns no terminal status proof when the gateway never confirms cancellation",
+        "aborts a stalled operator stop request inside the cancellation grace budget",
+        "aborts a stalled final-status read inside the cancellation grace budget",
+        "keeps reading final status past two seconds when grace remains"
+      ],
+      "server/src/services/explicit-native-continuation.test.ts": [
+        "delivers a queued interrupt after a confirmed Hermes operator stop",
+        "holds a queued interrupt after an unconfirmed Hermes operator stop"
+      ]
+    }
+  },
+  {
+    "id": "interaction-card-bluf",
+    "formerlyRule": 14,
+    "title": "Agent-authored person-addressed interaction cards must open with the BLUF.",
+    "files": {
+      "server/src/services/card-bluf.ts": [
+        "hasCardBluf",
+        "hasRequiredCardBluf",
+        "card_bluf_required"
+      ],
+      "server/src/routes/issues.ts": [
+        "enforceCardBluf: req.actor.type === \"agent\""
+      ],
+      "server/src/services/issue-thread-interactions.ts": [
+        "options.enforceCardBluf",
+        "!hasRequiredCardBluf(normalizedData)"
+      ],
+      "server/src/services/plugin-host-services.ts": [
+        "enforceCardBluf: params.authorAgentId != null"
+      ],
+      "server/src/services/native-runtime/paperclip-runner-tool-authority.ts": [
+        "request_human_input",
+        "enforceCardBluf: true"
+      ]
+    },
+    "tests": {
+      "server/src/services/card-bluf.test.ts": [
+        "accepts card.py's exact output with details below it",
+        "rejects a missing %s line"
+      ],
+      "server/src/__tests__/issue-thread-interaction-routes.test.ts": [
+        "rejects an agent chat question whose person addressee is server-inferred when the BLUF is missing",
+        "creates a board user card addressed to a person without the BLUF"
+      ],
+      "server/src/__tests__/issue-thread-interactions-service.test.ts": [
+        "applies the BLUF gate to a server-inferred chat question recipient"
+      ],
+      "server/src/__tests__/agent-interaction-mutations.test.ts": [
+        "enforces the BLUF for plugin-created person cards authored by an agent"
+      ],
+      "server/src/services/native-runtime/paperclip-runner-tool-authority.test.ts": [
+        "requires the BLUF for native questions addressed to a chat owner"
+      ],
+      "server/src/services/native-runtime/paperclip-control-plane-port.test.ts": [
+        "projects a native Codex chat question without a form description"
+      ]
+    }
+  },
+  {
+    "id": "oauth-reconsent-refresh",
+    "formerlyRule": 6,
+    "title": "OAuth reconsent resets the default organization grant's refresh lifecycle.",
+    "files": {
+      "server/src/services/tool-access/connections/organization-grant.ts": [
+        "ensureDefaultOrganizationGrant",
+        {
+          "scope": "providerTenantWithOauth",
+          "text": "delete carriedOauth.refreshLease;"
+        },
+        {
+          "scope": "providerTenantWithOauth",
+          "text": "delete carriedOauth.accessTokenExpiresAt;"
+        },
+        {
+          "scope": "providerTenantWithOauth",
+          "text": "delete carriedOauth.refreshedAt;"
+        }
+      ],
+      "server/src/services/tool-access/oauth/client-settings.ts": [
+        "oauthGrantExpiresAtMs",
+        "accessTokenExpiresAt"
+      ],
+      "server/src/services/tool-access/oauth/refresh-leases.ts": [
+        "acquireOAuthGrantRefreshLease",
+        "oauth_refresh_outcome_unknown"
+      ]
+    },
+    "tests": {
+      "server/src/__tests__/tool-access-oauth-protocol.integration.test.ts": [
+        "reconnecting organization OAuth drops stale refresh lease state before token use"
+      ]
+    }
+  },
+  {
+    "id": "pr-reference-links",
+    "formerlyRule": 15,
+    "title": "Agent-authored bare frontbacklabs PR references are stored as markdown links.",
+    "files": {
+      "server/src/services/pr-ref-autolink.ts": [
+        "autolinkPrRefs(",
+        "autolinkPrRefsForAgent",
+        "sliceUtf16WholeCharacters"
+      ],
+      "server/src/services/issue-comment-writes.ts": [
+        "insertIssueComment",
+        "const body = autolinkPrRefsForAgent("
+      ],
+      "server/src/routes/headless-channels-schemas.ts": [
+        "body: autolinkPrRefsForAgent(",
+        "updates.description = autolinkPrRefsForAgent(",
+        "sliceUtf16WholeCharacters("
+      ],
+      "server/src/services/headless-comment-group-commit.ts": [
+        "body: autolinkPrRefsForAgent(",
+        "sliceUtf16WholeCharacters("
+      ],
+      "server/src/services/headless-events-schedules-interactions.ts": [
+        "body: autolinkPrRefsForAgent(",
+        "description: autolinkPrRefsForAgent("
+      ],
+      "server/src/services/headless-task-dependencies.ts": [
+        "body: autolinkPrRefsForAgent("
+      ],
+      "server/src/services/headless-task-queue.ts": [
+        "body: autolinkPrRefsForAgent("
+      ],
+      "server/src/services/headless-task-workflows.ts": [
+        "body: autolinkPrRefsForAgent("
+      ],
+      "server/src/services/agent-chat-messages.ts": [
+        "sendAgentChatMessage",
+        "bodyMaxLength: 20_000"
+      ],
+      "server/src/services/issues.ts": [
+        "description: autolinkPrRefsForAgent(",
+        "issueData.description = autolinkPrRefsForAgent("
+      ],
+      "server/src/services/headless-post-group-commit.ts": [
+        "const storedDescription = autolinkPrRefsForAgent(",
+        "sliceUtf16WholeCharacters("
+      ],
+      "server/src/services/headless-labels-batch.ts": [
+        "description: autolinkPrRefsForAgent(",
+        "sliceUtf16WholeCharacters("
+      ],
+      "server/src/services/issue-thread-interactions.ts": [
+        "isEquivalentCreateRequest",
+        "autolinkCreateInteractionPayloadPrRefs(",
+        "autolinkPrRefsWithinLimit(",
+        "detailsMarkdown",
+        "const description = autolinkPrRefsWithinLimit("
+      ]
+    },
+    "tests": {
+      "server/src/__tests__/pr-ref-autolink.test.ts": [
+        "rewrites a plain bare ref",
+        "leaves refs inside bare URLs and autolinks untouched",
+        "does not split a surrogate pair at the UTF-16 cutoff"
+      ],
+      "server/src/__tests__/canonical-issue-structured-parity.test.ts": [
+        "stores agent-authored PR references as markdown links and leaves board-authored comments verbatim"
+      ],
+      "server/src/__tests__/issue-thread-interactions-service.test.ts": [
+        "autolinks canonical question-set descriptions for agent-authored cards only",
+        "autolinks confirmation detailsMarkdown while leaving raw prompt and labels untouched",
+        "replays an accepted confirmation stored before agent markdown was autolinked"
+      ]
+    }
+  },
+  {
+    "id": "routine-dispatch-connection",
+    "formerlyRule": 7,
+    "title": "Keep routine dispatch row-lock transactions on one pooled connection.",
+    "files": {
+      "server/src/services/routines.ts": [
+        "dispatchRoutineRun",
+        "await withRoutineDispatchLock(db, input.routine.id",
+        "resolveTriggerSecret(trigger, routine.companyId, txDb)"
+      ],
+      "server/src/services/routine-dispatch-lock.ts": [
+        "function withRoutineDispatchLock",
+        "withDedicatedDbConnection(db",
+        "pg_advisory_xact_lock("
+      ]
+    },
+    "tests": {
+      "server/src/__tests__/routines-dispatch-pool.test.ts": [
+        "dispatches an unsigned public trigger delivery when the pool has one connection",
+        "authenticates a signed public trigger delivery when the pool has one connection",
+        "coalesces concurrent deliveries for one routine that outnumber the pool",
+        "keeps the dispatch lock while the wakeup outlasts the idle-in-transaction timeout",
+        "does not deadlock trigger deletion with post-wakeup run recording",
+        "does not overwrite a schedule edit committed while the wakeup is queued"
+      ]
+    }
+  },
+  {
+    "id": "sidebar-recents-limit",
+    "formerlyRule": 16,
+    "title": "Cap sidebar Recents at 50 and refresh only affected summaries.",
+    "files": {
+      "ui/src/lib/recent-tasks.ts": [
+        "RECENT_TASKS_DISPLAY_LIMIT = 50",
+        {
+          "text": ".slice(0, RECENT_TASKS_DISPLAY_LIMIT)",
+          "scope": "normalizeRecentTasks"
+        },
+        {
+          "text": "window.localStorage.setItem(source, JSON.stringify(entries))",
+          "scope": "readRecentTasks"
+        }
+      ],
+      "ui/src/hooks/useRecentTasks.ts": [
+        "entries.slice(0, RECENT_TASKS_DISPLAY_LIMIT)",
+        "...recentIds, ...pinnedTaskIds"
+      ],
+      "ui/src/lib/recent-task-summary-refresh.ts": [
+        "ids.filter(id => affected.has(id))",
+        "issuesApi.summaries(companyId, ids, { navigation: true })",
+        "client.setQueryData<IssueSummary[]>",
+        "!getPageVisibility().visible",
+        "Date.now() + AMBIENT_INVALIDATION_SPACING_MS",
+        "queryKey: batch.queryKey, exact: true"
+      ],
+      "ui/src/context/LiveUpdatesProvider.tsx": [
+        "refreshRecentTaskSummaries(queryClient, companyId, entityId, subtaskParents)"
+      ]
+    },
+    "tests": {
+      "ui/src/lib/recent-tasks.test.ts": [
+        "keeps the newest 50 of 500 stored Recents"
+      ],
+      "ui/src/hooks/useRecentTasks.test.tsx": [
+        "requests only 50 Recents plus pins from 500 stored tasks",
+        "refreshes only the affected summaries on one live issue update",
+        "defers hidden summary updates until visibility returns",
+        "spaces repeated live reads and combines pending task IDs"
+      ],
+      "ui/src/context/LiveUpdatesProvider.fanout.test.ts": [
+        "refreshes ambient lists after one normal batch when the company is quiet"
+      ]
+    }
+  },
+  {
+    "id": "skill-cache-convergence",
+    "formerlyRule": 17,
+    "title": "Concurrent runtime skill preparation must converge after cold fills.",
+    "files": {
+      "server/src/services/skill-version-cache.ts": [
+        "code !== \"ENOTDIR\""
+      ],
+      "server/src/services/company-skills.ts": [
+        "options.executionSnapshot && locked?.current_id",
+        "throw new ExecutionSnapshotChanged()",
+        "publishSkillDirectoryAtomically(db, staging, skillDir"
+      ],
+      "server/src/services/skill-package-cache.ts": [
+        "if (!acquired) break;"
+      ]
+    },
+    "tests": {
+      "server/src/__tests__/skill-version-cache.test.ts": [
+        "repairs a %s at the version directory without touching external files",
+        "keeps dedicated backends out of the advisory wait queue during same-company skill preparation"
+      ],
+      "server/src/__tests__/company-skills-runtime-concurrency.test.ts": [
+        "records one revision when concurrent starts snapshot the same linked edit",
+        "does not overwrite a newer linked edit when an earlier snapshot finishes last",
+        "never snapshots a partially written missing-source fallback"
+      ],
+      "server/src/__tests__/skill-package-store.test.ts": [
+        "catches up after overlapping cold fills miss their exclusive trim",
+        "keeps warm preparation responsive while a read-triggered cache trim verifies storage"
+      ]
+    }
+  },
+  {
+    "id": "stale-run-cancel",
+    "formerlyRule": 4,
+    "title": "RunId-less preservation evidence cannot crash the stale-queued-run cancel.",
+    "files": {
+      "server/src/modules/run-dispatch/adapters/postgres.ts": [
+        {
+          "scope": "deferUnstartedUserComment",
+          "text": "readNonEmptyString(preservationEvidence.runId)"
+        },
+        {
+          "scope": "deferUnstartedUserComment",
+          "text": "readNonEmptyString(preservationEvidence.sourceRunId)"
+        },
+        {
+          "scope": "deferUnstartedUserComment",
+          "text": "${heartbeatRuns.finishedAt} desc nulls last"
+        },
+        {
+          "scope": "deferUnstartedUserComment",
+          "text": "${preservationRunId}` : undefined"
+        }
+      ]
+    },
+    "tests": {
+      "server/src/modules/run-dispatch/adapters/postgres.test.ts": [
+        "defers a queued user comment when the blocking preservation action's evidence has no runId",
+        "defers a queued user comment against the stopped run named only by sourceRunId",
+        "bounds a queued user comment by the most recently finished matching run when evidence has no runId"
+      ]
+    }
+  },
+  {
+    "id": "verified-person-wakes",
+    "formerlyRule": 2,
+    "title": "Resolved no-replay recovery holds do not fence verified person wakes.",
+    "files": {
+      "server/src/services/execution-blocker.ts": [
+        "includeResolvedReplayHolds: !options?.userInitiated",
+        "opts.excludeOperatorStops",
+        "options?.excludeOperatorStops ?? options?.userInitiated"
+      ],
+      "server/src/services/pre-dispatch-execution-evidence.ts": [
+        "effectiveReconciliationHoldPredicate",
+        "includeResolvedReplayHolds"
+      ],
+      "server/src/modules/run-dispatch/adapters/postgres.ts": [
+        {
+          "scope": "verifiedPersonWake",
+          "text": "contextSnapshot.taskRetryRequestId"
+        },
+        {
+          "scope": "verifiedPersonWake",
+          "text": "\"task_retry\""
+        },
+        "userInitiated: await verifiedPersonWake("
+      ],
+      "server/src/services/heartbeat/queue.ts": [
+        {
+          "scope": "enqueueWakeup",
+          "text": "enrichedContextSnapshot.taskRetryRequestId = receipt.id"
+        },
+        {
+          "scope": "enqueueWakeup",
+          "text": "boardRetryReceiptId:"
+        }
+      ],
+      "server/src/services/explicit-native-continuation.ts": [
+        "const isResolvedPersonHold =",
+        "automaticRecovery.policy !== \"preserve_without_replay_v1\"",
+        "const skippedIndexes = new Set<number>()",
+        "if (skippedIndexes.size) sourceCheckActions = actions.filter"
+      ],
+      "server/src/modules/wake-queue/adapters/postgres.ts": [
+        {
+          "scope": "readCommentCandidates",
+          "text": "userInitiated: true"
+        },
+        {
+          "scope": "readBlocker",
+          "text": "userInitiated: Boolean(taskRetryRequestId) || Boolean(wakeComment) || Boolean(interruptWake)"
+        }
+      ]
+    },
+    "tests": {
+      "server/src/services/execution-blocker-read.test.ts": [
+        "a resolved no-replay hold gates automatic wakes but not new human input",
+        "a recorded operator stop remains an automatic hold but not a fence for new human input",
+        "a recorded operator stop does not bypass workspace repair evidence"
+      ],
+      "server/src/services/heartbeat/queue.test.ts": [
+        "admits a verified person comment behind a resolved no-replay hold and claims it at dispatch"
+      ],
+      "server/src/modules/run-dispatch/adapters/postgres.test.ts": [
+        "verifies a resumed person Retry through its receipt wake behind a resolved no-replay hold",
+        "accepts the exact queued-message Interrupt receipt as person authority for another author's saved comments"
+      ],
+      "server/src/services/explicit-native-continuation.test.ts": [
+        "admits a verified person comment behind a resolved Hermes no-replay hold with outcome %s",
+        "accepts a board Retry whose latest Hermes run succeeded behind a resolved no-replay hold with outcome %s",
+        "admits a verified person comment behind mixed cancelled and blocked resolved Hermes no-replay holds",
+        "admits a queued-comment Interrupt with no live target behind a resolved Hermes no-replay hold",
+        "keeps a system monitor wake held behind a resolved Hermes no-replay hold with outcome %s",
+        "keeps person input behind an active Hermes no-replay hold",
+        "dispatches a verified user comment immediately after a confirmed Hermes operator stop"
+      ],
+      "server/src/modules/wake-queue/adapters/postgres.test.ts": [
+        "serializes a recovery %s and honors the resolved no-replay hold afterward"
       ]
     }
   }
