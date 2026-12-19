@@ -491,7 +491,15 @@ delete the rule instead of carrying a parallel fork divergence.
     Candidate for upstreaming; drop this rule when upstream adopts
     equivalent conversation detection.
 
-19. **Isolate remote MCP call errors and recover known tools inline.**
+19. **Concurrent runtime skill preparation must converge after cold fills.**
+    Keep the shared-reader waiter regression and the fork fixes for upstream #25298.
+    In `skill-version-cache.ts`, `publishSkillDirectoryAtomically` must repair ENOTDIR collisions or a file or symlink can block every later read.
+    In `company-skills.ts`, `createVersion` must recheck execution snapshots under the skill row lock to avoid duplicate revisions.
+    In the same service, `materializeRuntimeSkillFiles` must publish complete fallback directories so a reader cannot snapshot an empty file.
+    In `skill-package-cache.ts`, `trimSkillPackageCache` must handle a burst within its time budget because other readers can skip eviction.
+    Candidates for upstreaming. Drop each override when upstream provides equivalent coverage and behavior.
+
+20. **Isolate remote MCP call errors and recover known tools inline.**
    A provider can reject one request body with 403 while accepting other
    calls. In `server/src/services/tool-gateway.ts`, keep
    `executeRemoteHttpTool` and `confirmCallAuthorization` using the live
