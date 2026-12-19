@@ -409,7 +409,8 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: oauth and plugins", (
     });
     const session = await gateway.createSession(runSessionInput(company, agent, run));
     const tool = (await gateway.listToolsForSession(session.token)).find(t => t.providerType === "mcp_remote_http")!;
-    const call = () => gateway.executeTool({ sessionToken: session.token, tool: tool.name, parameters: {} });
+    const call = (idempotencyKey?: string) =>
+      gateway.executeTool({ sessionToken: session.token, tool: tool.name, parameters: {}, idempotencyKey });
     await expect(call()).rejects.toMatchObject({ reasonCode: "oauth_refreshed_retry_required" });
     expect(methods).toEqual(["tools/call"]);
     await db.update(toolConnections).set({ healthStatus: "error" }).where(eq(toolConnections.id, connection.id));
@@ -419,10 +420,11 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: oauth and plugins", (
     expect(current.healthStatus).toBe("error");
 
     const control = createAdapterExecutionControl();
+    const key = randomUUID();
     adapterExecutionControls.set(run.id, control);
     stopDuringRefresh = () => control.controller.abort();
     try {
-      await expect(call()).rejects.toMatchObject({ name: "AbortError" });
+      await expect(call(key)).rejects.toMatchObject({ name: "AbortError" });
       expect(control.controller.signal.aborted).toBe(true);
       expect(methods).toEqual(["tools/call", "tools/call"]);
     } finally {
@@ -436,6 +438,11 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: oauth and plugins", (
     const [afterFailure] = await db.select().from(toolConnections).where(eq(toolConnections.id, connection.id));
     expect(afterFailure.healthStatus).toBe("error");
     expect(methods).toEqual(["tools/call", "tools/call"]);
+
+    grant.credentialSecretRefs = [];
+    await expect(call(key)).resolves.toMatchObject({ status: "completed" });
+    await expect(call(key)).resolves.toMatchObject({ status: "replayed" });
+    expect(methods).toHaveLength(3);
   });
 
   it("refreshes customer OAuth after a session 401 without replaying the call, then uses a fresh session on explicit retry", async () => {
