@@ -647,6 +647,8 @@
     },
     "tests": {
       "server/src/__tests__/tool-gateway-remote-errors.test.ts": [
+        "stops before dispatch when the run ends during remote recovery",
+        "keeps known tools unavailable after credential status %s",
         "keeps the same and sibling tools usable after HTTP 500 and 403",
         "leaves health untouched on a tool error result",
         "recovers an errored remote connection before the next call",
@@ -662,6 +664,7 @@
         "keeps a pending task's key when health blocks collection"
       ],
       "server/src/__tests__/tool-gateway-oauth-and-plugins.test.ts": [
+        "keeps managed GitHub personal identity even under a legacy shared policy",
         "keeps personal OAuth retries independent of organization discovery",
         "refreshes customer OAuth after a session 401 without replaying the call, then uses a fresh session on explicit retry"
       ]
