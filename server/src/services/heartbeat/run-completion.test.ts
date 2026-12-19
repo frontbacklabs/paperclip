@@ -2110,6 +2110,26 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
     }
   });
 
+  it("keeps a board Stop that wins after Hermes provider cancellation was classified", async () => {
+    const { cancellationResultJson, requestedRunCancellation } = await import("../run-cancellation.js");
+    const { terminalizeLegacyExecution, legacyExecutionNeedsReconciliation } = await import("../legacy-execution-recovery.js");
+    const f = await fixture({ runnerProfileJson: { adapterDispatch: { adapterType: "hermes_gateway" } } },
+      `HS${randomUUID().slice(0, 6)}`);
+    const provider = cancellationResultJson(f.run, "cancelled", {
+      status: "cancelled", conversationContinuation: "continue_conversation_v1",
+    });
+    const cancellation = requestedRunCancellation({ cancelledByActorType: "board" }, "Stop");
+    const [stopped] = await db.update(heartbeatRuns).set({ resultJson: { cancellation } })
+      .where(eq(heartbeatRuns.id, f.run.id)).returning();
+    const late = cancellationResultJson(stopped!, "cancelled", provider);
+    expect.soft(late?.conversationContinuation).toBeUndefined();
+    const settled = await terminalizeLegacyExecution({
+      db, run: f.run, status: "cancelled", patch: { resultJson: provider, finishedAt: new Date() },
+    });
+    expect(settled?.resultJson?.cancellation).toEqual(cancellation);
+    expect(legacyExecutionNeedsReconciliation(settled!)).toBe(true);
+  });
+
   it.each(["create_run", "events", "poll", "stream"])("gates Hermes remote_unavailable during %s", async (operation) => {
     const { legacyExecutionNeedsReconciliation } = await import("../legacy-execution-recovery.js");
     const { runUsedConversationAdapter } = await import("../conversation-continuation.js");
