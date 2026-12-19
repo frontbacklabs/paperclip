@@ -8558,6 +8558,8 @@ export function createToolGatewayService(
       // Personal access does not authorize discovery with the organization grant.
       if (admitted.kind === "user") personalGrant = admitted;
       else remote = await ensureRemoteHealth(session, tool, remote.connection);
+      // The probe is shared across runs. Stop only this invocation if its run ended.
+      taskSignals.run?.throwIfAborted();
     }
     const { entry, connection, sourceTemplateKey } = remote;
     await assertApplicationFeatureAvailable(tool.applicationKey);
