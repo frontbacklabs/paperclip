@@ -8550,10 +8550,13 @@ export function createToolGatewayService(
     taskSignals: { run?: AbortSignal; caller?: AbortSignal; attachToTaskRecordId?: string | null } = {},
   ): Promise<RemoteHttpExecutionResult> {
     let remote = await resolveConnectedRemoteTool(session, tool);
+    let personalGrant: typeof connectionGrants.$inferSelect | undefined;
     if (tool.providerType === "mcp_remote_http" && remote.connection.credentialPolicy !== "per_user" &&
         ["error", "degraded"].includes(remote.connection.healthStatus)) {
-      await resolveConnectionGrant(session, remote.connection, false);
-      remote = await ensureRemoteHealth(session, tool, remote.connection);
+      const admitted = await resolveConnectionGrant(session, remote.connection, false);
+      // Personal access does not authorize discovery with the organization grant.
+      if (admitted.kind === "user") personalGrant = admitted;
+      else remote = await ensureRemoteHealth(session, tool, remote.connection);
     }
     const { entry, connection, sourceTemplateKey } = remote;
     await assertApplicationFeatureAvailable(tool.applicationKey);
@@ -8565,7 +8568,7 @@ export function createToolGatewayService(
     if (useDefaultTimeout && isRailwayConnection(connection) && entry.toolName === `${RAILWAY_TOOL_PREFIX}run-command`) {
       ms = railwayCommandBudgetMs(parameters);
     }
-    const grant = await resolveConnectionGrant(session, connection);
+    const grant = personalGrant ?? await resolveConnectionGrant(session, connection);
     const restConnector = restConnectorFor(connection);
     if (restConnector) {
       const budgetMs = Math.min(ms, 30_000);
@@ -8607,7 +8610,8 @@ export function createToolGatewayService(
       }
     };
     const markCallHealth = (status: Parameters<typeof markRemoteConnectionHealth>[1], message: string) =>
-      workspaceTarget && status !== "ok" ? Promise.resolve() : markRemoteConnectionHealth(connection, status, message);
+      (grant.kind === "user" && connection.credentialPolicy !== "per_user") || (workspaceTarget && status !== "ok")
+        ? Promise.resolve() : markRemoteConnectionHealth(connection, status, message);
     if (isGoogleWorkspaceUnifiedSlug(connection.config.sourceTemplateKey)
       && (!workspaceTarget || !isGoogleWorkspaceToolGranted(entry.toolName, googleWorkspaceGrantedScopes(grant)))) {
       throw new ToolGatewayHttpError(403, "This Google action needs a permission you have not granted. Reconnect Google Workspace to change access.", "oauth_insufficient_scope");
