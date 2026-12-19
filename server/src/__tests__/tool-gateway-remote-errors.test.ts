@@ -406,7 +406,7 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: remote errors and eli
     expect((await health()).lastError).toBe("stale");
   });
 
-  it.each(["failed", "missing_secret"])("keeps known tools unavailable after credential status %s", async (healthStatus) => {
+  it.each(["failed", "missing_secret"] as const)("keeps known tools unavailable after credential status %s", async (healthStatus) => {
     const { connection, call, testCall, methods } = await remoteHealthFixture();
     const lastError = "Reconnect credentials";
     await db.update(toolConnections).set({ healthStatus, lastError }).where(eq(toolConnections.id, connection.id));

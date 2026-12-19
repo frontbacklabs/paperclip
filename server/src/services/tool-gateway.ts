@@ -1939,7 +1939,9 @@ export function createToolGatewayService(
     return [...BUILTIN_TOOLS, ...plugin.filter((tool) => allowed.has(legacyToolPluginKey(tool) ?? ""))];
   }
 
-  const unavailableRemoteStatuses = ["error", "degraded", "failed", "missing_secret"];
+  const unavailableRemoteStatuses: Array<typeof toolConnections.$inferSelect.healthStatus> = [
+    "error", "degraded", "failed", "missing_secret",
+  ];
 
   function connectedMcpConnectionFilter(companyId: string, includeErroredRemote: boolean) {
     return and(
