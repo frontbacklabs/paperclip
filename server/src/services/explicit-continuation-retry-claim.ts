@@ -1,3 +1,4 @@
+import { isRetryableHermesCancellation } from "./conversation-continuation.js";
 import type { heartbeatRuns, issues } from "@paperclipai/db";
 
 /**
@@ -6,9 +7,9 @@ import type { heartbeatRuns, issues } from "@paperclipai/db";
  */
 export function isExplicitContinuationRetryClaim(
   issue: Pick<typeof issues.$inferSelect, "id" | "companyId" | "executionRunId">,
-  run: Pick<typeof heartbeatRuns.$inferSelect, "id" | "companyId" | "runtimeMode" | "status" | "contextSnapshot"> | null | undefined,
+  run: Pick<typeof heartbeatRuns.$inferSelect, "id" | "companyId" | "runtimeMode" | "status" | "contextSnapshot" | "runnerProfileJson" | "resultJson"> | null | undefined,
 ) {
   return Boolean(run && issue.executionRunId === run.id && run.companyId === issue.companyId &&
-    run.runtimeMode === "legacy" && ["failed", "timed_out"].includes(run.status) &&
+    run.runtimeMode === "legacy" && (["failed", "timed_out"].includes(run.status) || isRetryableHermesCancellation(run)) &&
     run.contextSnapshot?.issueId === issue.id && run.contextSnapshot.explicitUserContinuation);
 }

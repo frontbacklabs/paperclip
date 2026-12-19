@@ -1262,6 +1262,22 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     context: run.contextSnapshot!, summary: null, exposeLowTrustRaw: false,
   });
 
+  it("revalidates a user turn after unexpected Hermes cancellation", async () => {
+    const f = await seedTimedOutExplicitTurn();
+    await db.update(agents).set({ adapterType: "hermes_gateway" }).where(eq(agents.id, f.agentId));
+    await db.update(heartbeatRuns).set({ status: "cancelled", errorCode: "cancelled",
+      runnerProfileJson: { adapterDispatch: { adapterType: "hermes_gateway" } },
+      resultJson: { ...f.parent.resultJson, status: "cancelled", cancellation: {
+        source: "provider", expected: false, initiator: { type: "provider" },
+        reason: "Hermes run cancelled", recordedAt: f.now.toISOString(),
+      } },
+    }).where(eq(heartbeatRuns.id, f.parent.id));
+    const scheduled = await heartbeatService(db).scheduleBoundedRetry(f.parent.id, { now: f.now });
+    expect(scheduled.outcome).toBe("scheduled");
+    if (scheduled.outcome !== "scheduled") return;
+    await expect(dispatchExplicitRetry(f, scheduled.run)).resolves.toMatchObject({ interruptedRunId: f.parent.id });
+  });
+
   it("re-admits an explicit user turn's timeout retry with its own durable authorization", async () => {
     const f = await seedTimedOutExplicitTurn();
     await expect(dispatchExplicitRetry(f, f.parent)).resolves.toMatchObject({ interruptedRunId: f.sourceRunId });
