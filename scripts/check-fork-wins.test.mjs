@@ -183,3 +183,9 @@ test("matches by slug regardless of order or former number", (t) => {
   });
   assert.equal(status, 0, stderr);
 });
+
+test("rejects an indented slug heading without a manifest entry", (t) => {
+  const { status, stderr } = fixture(t, { rules: "  ### `another-rule`: One more rule." });
+  assert.equal(status, 1);
+  assert.match(stderr, /missing or malformed slug heading/);
+});
