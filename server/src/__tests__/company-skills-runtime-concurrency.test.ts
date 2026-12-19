@@ -52,6 +52,40 @@ describeDatabase("concurrent runtime skill preparation", () => {
     }, config));
   }
 
+  it("never snapshots a partially written missing-source fallback", async () => {
+    const companyId = randomUUID();
+    await db.insert(companies).values({ id: companyId, name: "Fallback", issuePrefix: `SF${companyId.slice(0, 6)}` });
+    await db.insert(companySkills).values({
+      companyId, key: "linked", slug: "linked", name: "Linked", markdown: "# Complete",
+      sourceType: "local_path", sourceLocator: path.join(home, companyId, "missing"),
+      fileInventory: [{ path: "SKILL.md", kind: "skill" }],
+    });
+    const onlyKeys = new Set(["linked"]);
+    const opened = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const writeFile = fs.writeFile.bind(fs);
+    const write = vi.spyOn(fs, "writeFile").mockImplementation(async (target, data, options) => {
+      if (String(target).includes("__runtime__") && String(target).endsWith("/SKILL.md")) {
+        await writeFile(target, "");
+        opened.resolve();
+        await resume.promise;
+      }
+      return writeFile(target, data, options);
+    });
+    const sync = companySkillService(db).listRuntimeSkillEntries(companyId, { onlyKeys });
+    try {
+      await Promise.race([opened.promise, sync.then(() => { throw new Error("missed fallback write"); })]);
+      const [entry] = await companySkillService(db).listRuntimeSkillEntries(companyId, { onlyKeys, snapshotLatest: true });
+      expect(entry?.versionId).toBeTruthy();
+      expect(await fs.readFile(path.join(entry!.source, "SKILL.md"), "utf8")).toBe("# Complete");
+    } finally {
+      resume.resolve();
+      write.mockRestore();
+      await sync;
+    }
+    expect(await sync).toMatchObject([{ sourceStatus: "available" }]);
+  });
+
   it("does not overwrite a newer linked edit when an earlier snapshot finishes last", async () => {
     const companyId = randomUUID();
     await db.insert(companies).values({ id: companyId, name: "Linked edits", issuePrefix: `SE${companyId.slice(0, 6)}` });

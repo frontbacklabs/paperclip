@@ -789,7 +789,8 @@
       ],
       "server/src/services/company-skills.ts": [
         "options.executionSnapshot && locked?.current_id",
-        "throw new ExecutionSnapshotChanged()"
+        "throw new ExecutionSnapshotChanged()",
+        "publishSkillDirectoryAtomically(db, staging, skillDir"
       ],
       "server/src/services/skill-package-cache.ts": [
         "if (!acquired) break;"
@@ -802,7 +803,8 @@
       ],
       "server/src/__tests__/company-skills-runtime-concurrency.test.ts": [
         "records one revision when concurrent starts snapshot the same linked edit",
-        "does not overwrite a newer linked edit when an earlier snapshot finishes last"
+        "does not overwrite a newer linked edit when an earlier snapshot finishes last",
+        "never snapshots a partially written missing-source fallback"
       ],
       "server/src/__tests__/skill-package-store.test.ts": [
         "catches up after overlapping cold fills miss their exclusive trim",

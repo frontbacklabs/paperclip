@@ -3,11 +3,11 @@ import { skillExecutionContent } from "./skill-execution-content.js";
 import { notifySkillVersionRetention } from "./skill-version-retention-notifications.js";
 import { managedSkillContent, type SkillContentPublication } from "./managed-skill-content.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notifications.js";
-import { verifyFileManifest } from "./file-manifest-cache.js";
+import { verifyFileManifest, type FileManifestEntry } from "./file-manifest-cache.js";
 import { skillPackageStorageEnabled, skillPackageStore, skillVersionFileMap, skillVersionUsesWholePackage, skillVersionMetadataColumns, withSkillPackageReadScope, type StoredSkillVersion } from "./skill-package-store.js";
 import { skillPackageRuntime } from "./skill-package-runtime.js";
 import type { SkillPackageFileMapping } from "@paperclipai/db";
-import { ensureSkillCacheDirectory, protectedVersions, withSkillVersionCacheLock } from "./skill-version-cache.js";
+import { ensureSkillCacheDirectory, protectedVersions, publishSkillDirectoryAtomically, withSkillVersionCacheLock } from "./skill-version-cache.js";
 import { measureRunPhase } from "./execution-preparation-timing.js";
 import { verifyExistingBundledSkillRelease } from "./bundled-skill-release-validation.js";
 import { retainProjectSkillAccess, skillAccessService } from "./skill-access.js";
@@ -6025,31 +6025,32 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
   }
 
   async function materializeRuntimeSkillFiles(companyId: string, skill: CompanySkill) {
-    const runtimeRoot = path.resolve(resolveManagedSkillsRoot(companyId), "__runtime__");
-    const skillDir = path.resolve(runtimeRoot, buildSkillRuntimeName(skill.key, skill.slug));
-    await fs.rm(skillDir, { recursive: true, force: true });
-    await fs.mkdir(skillDir, { recursive: true });
-
-    let wroteSkillFile = false;
-    for (const entry of skill.fileInventory) {
-      const normalizedPath = normalizePortablePath(entry.path);
-      const detail = await readLoadedSkillFile(skill, normalizedPath);
-      const content = detail?.content ?? (normalizedPath === "SKILL.md" ? skill.markdown : null);
-      if (content === null) throw unprocessable("Declared skill file is unavailable");
-      const resolved = resolveVersionSnapshotPath(skillDir, entry.path);
-      if (!resolved) throw unprocessable("Invalid skill file path");
-      const targetPath = resolved.targetPath;
-      await fs.mkdir(path.dirname(targetPath), { recursive: true });
-      await fs.writeFile(targetPath, content, "utf8");
-      if (normalizedPath === "SKILL.md") wroteSkillFile = true;
+    const skillDir = resolveRuntimeSkillMaterializedPath(companyId, skill);
+    const runtimeRoot = path.dirname(skillDir);
+    await ensureSkillCacheDirectory(runtimeRoot, true);
+    // A concurrent run can snapshot this fallback as soon as SKILL.md exists.
+    const staging = await fs.mkdtemp(path.join(runtimeRoot, ".fallback-"));
+    try {
+      const files: FileManifestEntry[] = [];
+      for (const entry of skill.fileInventory) {
+        const resolved = resolveVersionSnapshotPath(staging, entry.path);
+        if (!resolved) throw unprocessable("Invalid skill file path");
+        const { normalizedPath, targetPath } = resolved;
+        const detail = await readLoadedSkillFile(skill, normalizedPath);
+        const content = detail?.content ?? (normalizedPath === "SKILL.md" ? skill.markdown : null);
+        if (content === null) throw unprocessable("Declared skill file is unavailable");
+        await fs.mkdir(path.dirname(targetPath), { recursive: true });
+        await fs.writeFile(targetPath, content, "utf8");
+        files.push({ path: normalizedPath, size: Buffer.byteLength(content), sha256: sha256Buffer(content), executable: false });
+      }
+      if (!files.some(file => file.path === "SKILL.md")) {
+        throw unprocessable("Company skill could not be materialized because its stored SKILL.md copy is missing.");
+      }
+      await publishSkillDirectoryAtomically(db, staging, skillDir, () => verifyFileManifest(skillDir, files));
+      return skillDir;
+    } finally {
+      await fs.rm(staging, { recursive: true, force: true });
     }
-
-    if (!wroteSkillFile) {
-      await fs.rm(skillDir, { recursive: true, force: true });
-      throw unprocessable("Company skill could not be materialized because its stored SKILL.md copy is missing.");
-    }
-
-    return skillDir;
   }
 
   function resolveVersionSnapshotPath(skillDir: string, relativePath: string) {
