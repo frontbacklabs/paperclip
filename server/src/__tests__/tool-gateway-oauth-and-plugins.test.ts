@@ -406,8 +406,11 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: oauth and plugins", (
     const call = () => gateway.executeTool({ sessionToken: session.token, tool: tool.name, parameters: {} });
     await expect(call()).rejects.toMatchObject({ reasonCode: "oauth_refreshed_retry_required" });
     expect(methods).toEqual(["tools/call"]);
+    await db.update(toolConnections).set({ healthStatus: "error" }).where(eq(toolConnections.id, connection.id));
     await expect(call()).resolves.toMatchObject({ status: "completed" });
     expect(methods).toEqual(["tools/call", "tools/call"]);
+    const [current] = await db.select().from(toolConnections).where(eq(toolConnections.id, connection.id));
+    expect(current.healthStatus).toBe("error");
   });
 
   it("refreshes customer OAuth after a session 401 without replaying the call, then uses a fresh session on explicit retry", async () => {
