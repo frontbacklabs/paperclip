@@ -8069,7 +8069,7 @@ export function createToolGatewayService(
     if (invocation.errorCode === "provider_task_already_delivered") throw mcpTaskAlreadyDeliveredError();
     const interrupted = invocation.status === "executing" && !invocation.errorCode;
     if (!interrupted && (!invocation.errorCode || !MCP_TASK_RETRY_CODES.has(invocation.errorCode))) return null;
-    // A health failure retains the key only when collecting an existing task.
+    // A health failure can block task collection or delivery of an answer.
     // Another call may have collected it while this key was blocked.
     const healthBlocked = invocation.errorCode === "connection_unhealthy";
     const [row] = await db.select({ id: toolMcpTasks.id, companyId: toolMcpTasks.companyId, connectionId: toolMcpTasks.connectionId,
@@ -8085,7 +8085,13 @@ export function createToolGatewayService(
       if (row.status === "expired") throw mcpTaskExpiredError();
       throw mcpTaskAlreadyDeliveredError();
     }
-    if (!row && healthBlocked) throw mcpTaskExpiredError();
+    if (!row && healthBlocked) {
+      const [waiting] = await db.select({ id: toolMcpElicitations.id }).from(toolMcpElicitations).where(and(
+        eq(toolMcpElicitations.companyId, companyId), eq(toolMcpElicitations.invocationId, invocation.id),
+        eq(toolMcpElicitations.status, "waiting"),
+      )).limit(1);
+      if (!waiting) throw mcpTaskExpiredError();
+    }
     if (!row) return null;
     // The forwarded routing headers (such as a tenant) must match too, checked
     // before anything changes so a mismatch leaves the original retry intact.
@@ -13792,6 +13798,7 @@ export function createToolGatewayService(
       let recoveredGitHubPublication: { content: string; data: unknown } | undefined;
       /** A keyed retry collecting its provider task (MCP Tasks); it may only attach to that task. */
       let retryingMcpTaskRecordId: string | null = null;
+      let retryingElicitation = false;
       let effectiveParameters: unknown = requestedParameters;
       let effectiveArgumentsSummary = argumentValidation.summary;
 
@@ -14286,7 +14293,7 @@ export function createToolGatewayService(
         // again: it carries the answers back, or waits again without the app.
         // An explicit key may name a different request: only the same tool
         // and arguments as the saved question round run again.
-        const retryingElicitation = recorded.replayed && accessDecision.allowed && !retryingSlackRateLimit && !retryingGitHubPublication
+        retryingElicitation = recorded.replayed && accessDecision.allowed && !retryingSlackRateLimit && !retryingGitHubPublication
           && !retryingMcpTaskRecordId && recorded.invocation.agentId === session.agentId
           // Whatever the last attempt ended with (a failed send records its
           // own error), a matching unsent round means the answer still has
@@ -14673,8 +14680,8 @@ export function createToolGatewayService(
                 : status === 429
                   ? "rate_limited"
                   : "failed",
-            // A retry collecting a task has already dispatched the original call.
-            ...(failedBeforeDispatch && !retryingMcpTaskRecordId ? { idempotencyKey: null } : {}),
+            // Collecting a task or delivering an answer continues an already dispatched call.
+            ...(failedBeforeDispatch && !retryingMcpTaskRecordId && !retryingElicitation ? { idempotencyKey: null } : {}),
             errorCode: reasonCode,
             errorMessage: message,
             completedAt,

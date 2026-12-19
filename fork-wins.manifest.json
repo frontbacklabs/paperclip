@@ -753,7 +753,7 @@
         "\"connection_unhealthy\"",
         "normalizedError instanceof RemoteHealthCheckError",
         "normalizedError instanceof RemoteCallCancelledError && !normalizedError.dispatched",
-        "failedBeforeDispatch && !retryingMcpTaskRecordId",
+        "failedBeforeDispatch && !retryingMcpTaskRecordId && !retryingElicitation",
         "connectionId: id, lastError: current.connection.lastError"
       ]
     },
@@ -772,6 +772,9 @@
       ],
       "server/src/__tests__/mcp-tasks.test.ts": [
         "keeps a pending task's key when health blocks collection"
+      ],
+      "server/src/__tests__/mcp-elicitation.test.ts": [
+        "runs a keyed retry again only for the same request"
       ],
       "server/src/__tests__/tool-gateway-oauth-and-plugins.test.ts": [
         "keeps personal OAuth retries independent of organization discovery",
