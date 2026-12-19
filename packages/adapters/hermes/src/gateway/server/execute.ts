@@ -833,13 +833,12 @@ function extractErrorDiagnostic(value: unknown): string | null {
   const nestedError = asRecord(record?.error);
   return nonEmpty(record?.error)
     ?? nonEmpty(nestedError?.message)
-    ?? nonEmpty(nestedError?.detail)
-    ?? nonEmpty(record?.message)
-    ?? nonEmpty(record?.detail);
+    ?? nonEmpty(nestedError?.detail);
 }
 
 function extractErrorMessage(value: unknown): string | null {
-  return extractErrorDiagnostic(value) ?? extractOutput(value);
+  const record = asRecord(value);
+  return extractErrorDiagnostic(value) ?? nonEmpty(record?.message) ?? nonEmpty(record?.detail) ?? extractOutput(value);
 }
 
 function terminalResultCode(status: string): { exitCode: number; signal: string | null; errorCode: string | null } {
@@ -889,7 +888,7 @@ export function mapFinalResultForTest(input: {
   const resultStatus = terminalClassification.gatewayShutdown ? "interrupted" : normalizedStatus;
   // Only terminal diagnostics can identify a remote Stop. Ordinary model
   // output is not cancellation evidence, even when used as the error fallback.
-  const diagnostic = extractErrorDiagnostic(payload);
+  const diagnostic = extractErrorDiagnostic(payload) ?? nonEmpty(payload.detail);
   const operatorStop = resultStatus === "cancelled" && diagnostic &&
     /^(?:hermes run )?(?:stopped|cancelled|canceled) by (?:an? |the )?(?:operator|user)\.?$/i.test(diagnostic);
   return {

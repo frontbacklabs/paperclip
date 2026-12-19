@@ -437,6 +437,7 @@ delete the rule instead of carrying a parallel fork divergence.
     settlement, before transient retry scheduling.
     Normalize `canceled` in gateway `execute.ts` (`mapFinalResultForTest`).
     Treat gateway-reported operator Stops as expected provider cancellations.
+    Exclude top-level message output from operator Stop evidence.
     A pending Stop fence outranks provider evidence. Recompute the grant for
     each turn. For explicit retries, `isRetryableHermesCancellation` in
     `conversation-continuation.ts` keeps `isExplicitContinuationRetryClaim`

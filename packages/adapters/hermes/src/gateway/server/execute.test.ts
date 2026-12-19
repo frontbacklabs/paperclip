@@ -2358,6 +2358,15 @@ describe("mapFinalResultForTest", () => {
     expect(result.errorFamily ?? null).toBeNull();
   });
 
+  it("ignores Hermes message output when identifying operator Stops", () => {
+    const result = mapFinalResultForTest({
+      terminal: { runId: "run-message", status: "cancelled", payload: { message: "Stopped by user" } },
+      outputChunks: [], sessionKey: "session-key", strategy: "issue",
+    });
+    expect(result.resultJson?.status).toBe("cancelled");
+    expect(result.resultJson?.cancellation).toBeUndefined();
+  });
+
   it("normalizes the Hermes canceled alias for cancellation provenance", () => {
     const result = mapFinalResultForTest({
       terminal: { runId: "run-canceled", status: "canceled", payload: { status: "canceled" } },
