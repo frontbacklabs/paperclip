@@ -1,3 +1,4 @@
+import { adapterExecutionControls, createAdapterExecutionControl } from "../services/adapter-execution-control.js";
 import * as injectionPreventionModule from "../services/prompt-injection-prevention.js";
 import { createServer } from "node:http";
 import { once } from "node:events";
@@ -264,6 +265,9 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: oauth and plugins", (
     const session = await gateway.createSession(runSessionInput(company, agent, run));
     const tool = (await gateway.listToolsForSession(session.token)).find(t => t.providerType === "mcp_remote_http")!;
     for (const [index, user] of ["A", "B", "A"].entries()) {
+      if (index === 1) {
+        await db.update(toolConnections).set({ healthStatus: "error" }).where(eq(toolConnections.id, connection.id));
+      }
       if (index > 0) {
         const [message] = await db.insert(issueComments).values({ companyId: company.id, issueId: issue.id,
           authorUserId: user, body: "Next instruction" }).returning();
@@ -388,9 +392,11 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: oauth and plugins", (
     await db.insert(toolPolicies).values(readPolicyRow(company, "Allow reads"));
     const methods: string[] = [];
     let refreshed = false;
+    let stopDuringRefresh: (() => void) | undefined;
     const gateway = createTestToolGatewayService(db, {
       oauthGrantRefresher: async ({ grantId, forceRefresh }) => {
         expect(grantId).toBe(grant.id);
+        stopDuringRefresh?.();
         if (forceRefresh) refreshed = true;
         return grant;
       },
@@ -403,11 +409,40 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: oauth and plugins", (
     });
     const session = await gateway.createSession(runSessionInput(company, agent, run));
     const tool = (await gateway.listToolsForSession(session.token)).find(t => t.providerType === "mcp_remote_http")!;
-    const call = () => gateway.executeTool({ sessionToken: session.token, tool: tool.name, parameters: {} });
+    const call = (idempotencyKey?: string) =>
+      gateway.executeTool({ sessionToken: session.token, tool: tool.name, parameters: {}, idempotencyKey });
     await expect(call()).rejects.toMatchObject({ reasonCode: "oauth_refreshed_retry_required" });
     expect(methods).toEqual(["tools/call"]);
+    await db.update(toolConnections).set({ healthStatus: "error" }).where(eq(toolConnections.id, connection.id));
     await expect(call()).resolves.toMatchObject({ status: "completed" });
     expect(methods).toEqual(["tools/call", "tools/call"]);
+    const [current] = await db.select().from(toolConnections).where(eq(toolConnections.id, connection.id));
+    expect(current.healthStatus).toBe("error");
+
+    const control = createAdapterExecutionControl();
+    const key = randomUUID();
+    adapterExecutionControls.set(run.id, control);
+    stopDuringRefresh = () => control.controller.abort();
+    try {
+      await expect(call(key)).rejects.toMatchObject({ name: "AbortError" });
+      expect(control.controller.signal.aborted).toBe(true);
+      expect(methods).toEqual(["tools/call", "tools/call"]);
+    } finally {
+      stopDuringRefresh = undefined;
+      adapterExecutionControls.delete(run.id);
+    }
+
+    // A missing personal access token must not block the next shared probe.
+    grant.credentialSecretRefs = [{ secretId: randomUUID(), configPath: "oauth.access_token", versionSelector: "latest" }];
+    await expect(call()).rejects.toMatchObject({ reasonCode: "grant_credential_invalid" });
+    const [afterFailure] = await db.select().from(toolConnections).where(eq(toolConnections.id, connection.id));
+    expect(afterFailure.healthStatus).toBe("error");
+    expect(methods).toEqual(["tools/call", "tools/call"]);
+
+    grant.credentialSecretRefs = [];
+    await expect(call(key)).resolves.toMatchObject({ status: "completed" });
+    await expect(call(key)).resolves.toMatchObject({ status: "replayed" });
+    expect(methods).toHaveLength(3);
   });
 
   it("refreshes customer OAuth after a session 401 without replaying the call, then uses a fresh session on explicit retry", async () => {
