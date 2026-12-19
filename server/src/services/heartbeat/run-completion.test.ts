@@ -2565,6 +2565,23 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
     expect(legacyExecutionNeedsReconciliation(settled!)).toBe(true);
   });
 
+  it("drops inherited Hermes continuation proof on unconfirmed Stop", async () => {
+    const { legacyExecutionNeedsReconciliation } = await import("../legacy-execution-recovery.js");
+    const adapterType = "hermes_gateway";
+    const f = await fixture({ runnerProfileJson: { adapterDispatch: { adapterType } },
+      resultJson: { conversationContinuation: "continue_conversation_v1", cancelledByActorType: "user",
+        executionCancellation: { state: "requested" } },
+    }, `HS${randomUUID().slice(0, 6)}`);
+    await f.completion.completeRun({
+      ...f.input, agent: { ...f.agent, adapterType },
+      adapterResult: { exitCode: 1, signal: "SIGTERM", timedOut: false, resultJson: { status: "cancelled" } },
+    });
+    const run = await read(f.run.id);
+    expect(run.resultJson?.conversationContinuation).toBeUndefined();
+    expect(legacyExecutionNeedsReconciliation(run)).toBe(true);
+    expect(f.deps.scheduleBoundedRetryForRun).not.toHaveBeenCalled();
+  });
+
   it("keeps a board Stop that wins after Hermes provider cancellation was classified", async () => {
     const { cancellationResultJson, requestedRunCancellation } = await import("../run-cancellation.js");
     const { terminalizeLegacyExecution, legacyExecutionNeedsReconciliation } = await import("../legacy-execution-recovery.js");
