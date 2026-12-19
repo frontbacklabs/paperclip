@@ -669,6 +669,8 @@ delete the rule instead of carrying a parallel fork divergence.
    Keep `connection_unhealthy` in `MCP_TASK_RETRY_CODES`. In `executeTool`,
    preserve the idempotency key when `retryingMcpTaskRecordId` or
    `retryingElicitation` identifies a retry of already dispatched work.
+   Release the key if Stop prevents a protocol-version retry after the
+   server rejected the first request before running the tool.
    Taking upstream would hide all sibling tools behind misleading 404s
    until the next scheduled check. Candidate for upstreaming.
    Regression coverage in `server/src/__tests__/tool-gateway-remote-errors.test.ts`
@@ -681,6 +683,7 @@ delete the rule instead of carrying a parallel fork divergence.
    "keeps known tools unavailable after an insufficient-scope recovery probe",
    "recovers an ask-first test call only after approval",
    "releases the retry key when a health probe prevents dispatch",
+   "releases the retry key when Stop interrupts a protocol-version retry",
    "shares one failed inline check across MCP and REST test calls",
    "rechecks an on-demand target after the 30 second cooldown",
    "confirms HTTP %i with a failing connection check".
