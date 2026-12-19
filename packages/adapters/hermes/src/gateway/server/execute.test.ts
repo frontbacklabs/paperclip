@@ -2636,6 +2636,23 @@ describe("mapFinalResultForTest", () => {
     expect(result.errorFamily ?? null).toBeNull();
   });
 
+  it("ignores Hermes message output when identifying operator Stops", () => {
+    const result = mapFinalResultForTest({
+      terminal: { runId: "run-message", status: "cancelled", payload: { message: "Stopped by user" } },
+      outputChunks: [], sessionKey: "session-key", strategy: "issue",
+    });
+    expect(result.resultJson?.status).toBe("cancelled");
+    expect(result.resultJson?.cancellation).toBeUndefined();
+  });
+
+  it("normalizes the Hermes canceled alias for cancellation provenance", () => {
+    const result = mapFinalResultForTest({
+      terminal: { runId: "run-canceled", status: "canceled", payload: { status: "canceled" } },
+      outputChunks: [], sessionKey: "session-key", strategy: "issue",
+    });
+    expect(result.resultJson?.status).toBe("cancelled");
+  });
+
   it("recognizes confirmed terminal stop proofs and fails closed on unconfirmed timeout or missing status", () => {
     expect(hasHermesGatewayTerminalStopProof({ status: "completed" })).toBe(true);
     expect(hasHermesGatewayTerminalStopProof({ status: "failed" })).toBe(true);
@@ -2649,6 +2666,9 @@ describe("mapFinalResultForTest", () => {
     })).toBe(false);
     expect(hasHermesGatewayTerminalStopProof({
       connectionFailure: { provider: "hermes_gateway", operation: "create_run", reason: "remote_unavailable" },
+    })).toBe(true);
+    expect(hasHermesGatewayTerminalStopProof({
+      connectionFailure: { provider: "other", operation: "create_run", reason: "remote_unavailable" },
     })).toBe(false);
     expect(hasHermesGatewayTerminalStopProof({
       connectionFailure: { provider: "hermes_gateway", operation: "create_run", reason: "connection_refused" },
