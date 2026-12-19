@@ -2494,6 +2494,81 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
     expect(f.deps.finalizeAgentStatus).not.toHaveBeenCalled();
   });
 
+  function guardedRetries() {
+    const unreachable = () => { throw new Error("retry scheduling passed the expected gate"); };
+    return createHeartbeatRetries(db, {
+      getAgent: unreachable, getRun: unreachable, resolveSessionBeforeForWakeup: unreachable,
+      resolveResponsibleUserIdForRunContext: unreachable, getAgentInvokability: unreachable,
+      appendRunEvent: async () => {}, escalatePlanApprovalResumeFailureNeedsAttention: unreachable,
+      recordPlanApprovalResumeFailureRetry: unreachable, setRunStatusIfRunning: unreachable,
+      setWakeupStatus: unreachable, releaseIssueExecutionAndPromote: unreachable, finalizeAgentStatus: unreachable,
+      getWorktreeExecutionCutoff: unreachable, applyRunDispatchPostCommitEffects: unreachable,
+      runDispatch: { nextScheduledRetryAt: unreachable, evaluateScheduledRetryGate: unreachable,
+        promoteDueScheduledRetries: unreachable, promoteScheduledRetry: unreachable },
+    });
+  }
+
+  it.each([
+    ["hermes_gateway", "provider", false, true],
+    ["hermes_gateway", "provider", true, false],
+    ["hermes_gateway", "operator", false, false],
+    ["claude_local", "provider", false, false],
+  ] as const)("gates %s cancellation from %s with expected=%s", async (adapterType, source, expected, continues) => {
+    const { legacyExecutionNeedsReconciliation } = await import("../legacy-execution-recovery.js");
+    const f = await fixture({
+      runnerProfileJson: { adapterDispatch: { adapterType } },
+      // The provider sends only terminal status. Completion supplies the cancellation record.
+      resultJson: source === "provider" && !expected ? null : {
+        cancellation: { source, expected, reason: "Stopped", recordedAt: new Date().toISOString(),
+          initiator: { type: source === "provider" ? "provider" : "user" } },
+      },
+    }, `HG${randomUUID().slice(0, 6)}`);
+    await f.completion.completeRun({
+      ...f.input,
+      agent: { ...f.agent, adapterType },
+      adapterResult: { exitCode: 1, signal: "SIGTERM", timedOut: false,
+        errorMessage: "Hermes run cancelled", resultJson: { status: "cancelled", run_id: "remote" } },
+    });
+    const run = await read(f.run.id);
+    expect(run).toMatchObject({ status: "cancelled", resultJson: { cancellation: { source, expected } } });
+    expect(run.resultJson?.executionCancellation).toBeUndefined();
+    expect(run.resultJson?.conversationContinuation).toBe(continues ? "continue_conversation_v1" : undefined);
+    expect(legacyExecutionNeedsReconciliation(run)).toBe(!continues);
+    expect(f.deps.scheduleBoundedRetryForRun).toHaveBeenCalledTimes(continues ? 1 : 0);
+    if (continues) {
+      const exhausted = { ...run, scheduledRetryAttempt: 2, scheduledRetryReason: "transient_failure" };
+      expect(await guardedRetries().scheduleBoundedRetryForRun(exhausted, f.agent)).toMatchObject({
+        outcome: "retry_exhausted", maxAttempts: 2,
+      });
+    }
+  });
+
+  it.each(["create_run", "events", "poll", "stream"])("gates Hermes remote_unavailable during %s", async (operation) => {
+    const { legacyExecutionNeedsReconciliation } = await import("../legacy-execution-recovery.js");
+    const { runUsedConversationAdapter } = await import("../conversation-continuation.js");
+    const adapterType = "hermes_gateway";
+    const f = await fixture({ runnerProfileJson: { adapterDispatch: { adapterType } } }, `HF${randomUUID().slice(0, 6)}`);
+    await f.completion.completeRun({
+      ...f.input,
+      agent: { ...f.agent, adapterType },
+      adapterResult: {
+        exitCode: 1, signal: null, timedOut: false, errorCode: "hermes_gateway_upstream_error",
+        errorMessage: "HTTP 502", errorFamily: "transient_upstream", provider: adapterType,
+        resultJson: { connectionFailure: { schemaVersion: 1, provider: adapterType, operation, reason: "remote_unavailable" } },
+      },
+    });
+    const run = await read(f.run.id);
+    const continues = operation === "create_run";
+    expect(run.status).toBe("failed");
+    expect(run.resultJson?.conversationContinuation).toBe(continues ? "continue_conversation_v1" : undefined);
+    expect(legacyExecutionNeedsReconciliation(run)).toBe(!continues);
+    expect(await runUsedConversationAdapter(db, run)).toBe(continues);
+    expect(f.deps.scheduleBoundedRetryForRun).toHaveBeenCalledWith(expect.objectContaining({ id: run.id }), expect.anything());
+    expect(legacyExecutionNeedsReconciliation({
+      ...run, resultJson: { ...run.resultJson, workspaceRestoreFailure: "restore_unsafe_archive" },
+    })).toBe(true);
+  });
+
   it("routes hermes_gateway shutdown interruptions through failed transient retry while keeping deliberate cancels cancelled", async () => {
     const { mapFinalResultForTest } = await import("@paperclipai/hermes-paperclip-adapter/gateway/server");
 
@@ -2530,7 +2605,7 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
       hermesAgent,
     );
 
-    const fCancel = await fixture({}, `HC${randomUUID().slice(0, 6)}`);
+    const fCancel = await fixture({ resultJson: { cancelledByActorType: "board" } }, `HC${randomUUID().slice(0, 6)}`);
     const [hermesCancelAgent] = await db.update(agents).set({ adapterType: "hermes_gateway" })
       .where(eq(agents.id, fCancel.agent.id)).returning();
     const cancelResult = mapFinalResultForTest({
@@ -2552,6 +2627,7 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
       status: "cancelled",
       resultJson: { status: "cancelled" },
     });
+    expect((await read(fCancel.run.id)).resultJson?.conversationContinuation).toBeUndefined();
     expect(fCancel.deps.scheduleBoundedRetryForRun).not.toHaveBeenCalled();
 
     const { hasConversationContinuationPolicy } = await import("../conversation-continuation.js");
@@ -2599,27 +2675,15 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
     expect(hasConversationContinuationPolicy(confirmedPersisted?.resultJson)).toBe(true);
     expect(legacyExecutionNeedsReconciliation(confirmedPersisted!)).toBe(false);
 
-    // Ambiguous outbound POST /v1/runs HTTP 429/5xx responses do not prove non-dispatch
-    // (a proxy or redirect may have created the remote run), so they fail closed without
-    // stamping conversationContinuation and keep legacyExecutionNeedsReconciliation true.
-    for (const [tag, errorCode, reason] of [
-      ["H4", "hermes_gateway_rate_limited", "rate_limited"],
-      ["H5", "hermes_gateway_upstream_error", "remote_unavailable"],
-    ] as const) {
+    // A rate limit does not establish that the gateway was unavailable.
+    {
+      const tag = "H4";
+      const errorCode = "hermes_gateway_rate_limited";
+      const reason = "rate_limited";
       const fCreateErr = await fixture({}, `${tag}${randomUUID().slice(0, 6)}`);
       const [hermesCreateAgent] = await db.update(agents).set({ adapterType: "hermes_gateway" })
         .where(eq(agents.id, fCreateErr.agent.id)).returning();
-      const unreachable = () => { throw new Error("retry scheduling passed the reconciliation gate"); };
-      const realRetries = createHeartbeatRetries(db, {
-        getAgent: unreachable, getRun: unreachable, resolveSessionBeforeForWakeup: unreachable,
-        resolveResponsibleUserIdForRunContext: unreachable, getAgentInvokability: unreachable,
-        appendRunEvent: unreachable, escalatePlanApprovalResumeFailureNeedsAttention: unreachable,
-        recordPlanApprovalResumeFailureRetry: unreachable, setRunStatusIfRunning: unreachable,
-        setWakeupStatus: unreachable, releaseIssueExecutionAndPromote: unreachable, finalizeAgentStatus: unreachable,
-        getWorktreeExecutionCutoff: unreachable, applyRunDispatchPostCommitEffects: unreachable,
-        runDispatch: { nextScheduledRetryAt: unreachable, evaluateScheduledRetryGate: unreachable,
-          promoteDueScheduledRetries: unreachable, promoteScheduledRetry: unreachable },
-      });
+      const realRetries = guardedRetries();
       fCreateErr.deps.scheduleBoundedRetryForRun.mockImplementation((run, agent, opts) =>
         realRetries.scheduleBoundedRetryForRun(run, agent, opts));
       await fCreateErr.completion.completeRun({

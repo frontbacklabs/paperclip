@@ -705,3 +705,18 @@ delete the rule instead of carrying a parallel fork divergence.
    "pauses visible blurred decisions reads and resumes once per key",
    "doubles timeout abort and server error delays to sixty seconds" and
    "limits ten simultaneous transcript reads to three".
+
+19. **Continue Hermes gateway turns after a restart.**
+    In `packages/adapters/hermes/src/gateway/server/terminal-failure.ts`, `hasHermesGatewayTerminalStopProof`
+    accepts Hermes `create_run` with `remote_unavailable` as a failed start.
+    Lost event streams and polls cannot establish that the remote run stopped.
+    In `server/src/services/heartbeat/run-completion.ts`, `completeRun` resolves cancellation
+    evidence before classifying the stop and uses the bounded retry scheduler.
+    In `server/src/services/heartbeat/run-lifecycle.ts`, `mergeRunStopMetadataForAgent` requires
+    stop proof and uses `isUnexpectedHermesGatewayCancellation` from
+    `server/src/services/conversation-continuation.ts` to allow unexpected
+    provider cancellations without a server stop receipt. Preserve operator
+    stops and workspace holds. Taking upstream would strand these two restart
+    outcomes behind board Retry. Candidate for upstreaming. Regression tests
+    live in `packages/adapters/hermes/src/gateway/server/execute.test.ts` and
+    `server/src/services/heartbeat/run-completion.test.ts`.

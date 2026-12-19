@@ -741,5 +741,61 @@
         "reconciles final cost totals when the last subtask finishes before focus"
       ]
     }
+  },
+  {
+    "rule": 19,
+    "title": "Continue Hermes gateway turns after a restart.",
+    "files": {
+      "packages/adapters/hermes/src/gateway/server/terminal-failure.ts": [
+        {
+          "text": "connectionFailure.operation === \"create_run\" && connectionFailure.reason === \"remote_unavailable\"",
+          "scope": "hasHermesGatewayTerminalStopProof"
+        }
+      ],
+      "server/src/services/conversation-continuation.ts": [
+        {
+          "text": "adapterType !== \"hermes_gateway\"",
+          "scope": "isUnexpectedHermesGatewayCancellation"
+        },
+        {
+          "text": "cancellation?.source === \"provider\" && cancellation.expected === false",
+          "scope": "isUnexpectedHermesGatewayCancellation"
+        }
+      ],
+      "server/src/services/heartbeat/run-lifecycle.ts": [
+        {
+          "text": "isUnexpectedHermesGatewayCancellation(agent.adapterType, result)",
+          "scope": "mergeRunStopMetadataForAgent"
+        },
+        {
+          "text": "isConversationContinuationEligible(agent.adapterType, result)",
+          "scope": "mergeRunStopMetadataForAgent"
+        }
+      ],
+      "server/src/services/heartbeat/run-completion.ts": [
+        {
+          "text": "resultJson: cancellationResultJson(latestRun ?? run, outcome,",
+          "scope": "completeRun"
+        },
+        {
+          "text": "isUnexpectedHermesGatewayCancellation(agent.adapterType, livenessRun.resultJson)",
+          "scope": "completeRun"
+        },
+        {
+          "text": "await scheduleBoundedRetryForRun(livenessRun, agent)",
+          "scope": "completeRun"
+        }
+      ]
+    },
+    "tests": {
+      "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
+        "recognizes confirmed terminal stop proofs and fails closed on unconfirmed timeout or missing status"
+      ],
+      "server/src/services/heartbeat/run-completion.test.ts": [
+        "gates %s cancellation from %s with expected=%s",
+        "gates Hermes remote_unavailable during %s",
+        "routes hermes_gateway shutdown interruptions through failed transient retry while keeping deliberate cancels cancelled"
+      ]
+    }
   }
 ]
