@@ -28,7 +28,7 @@ export function getPageVisibility(): PageVisibility {
     // SSR / non-browser: treat as focused so data loads normally.
     return { visible: true, focused: true };
   }
-  const visible = document.visibilityState === "visible";
+  const visible = !document.hidden && document.visibilityState === "visible";
   if (!visible) return HIDDEN;
   const focused = typeof document.hasFocus === "function" ? document.hasFocus() : true;
   return { visible: true, focused };

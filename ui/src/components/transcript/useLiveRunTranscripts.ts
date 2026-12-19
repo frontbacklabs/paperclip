@@ -2,12 +2,11 @@ import { TranscriptSequence } from "../../lib/transcript-sequence";
 import { useTranscriptLiveStream } from "../../context/LiveUpdatesProvider";
 import { usePageVisibility } from "../../lib/page-visibility";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { readTranscriptRequest } from "./read-transcript-request";
+import { readLogPage, RunLogPoll } from "./run-log-poll";
 import { useQuery } from "@tanstack/react-query";
 import type { LiveEvent } from "@paperclipai/shared";
 import { ApiError } from "../../api/client";
 import { instanceSettingsApi } from "../../api/instanceSettings";
-import { heartbeatsApi } from "../../api/heartbeats";
 import { buildTranscript, getUIAdapter, onAdapterChange, type RunLogChunk, type TranscriptEntry } from "../../adapters";
 import { queryKeys } from "../../lib/queryKeys";
 import {
@@ -147,6 +146,7 @@ export function useLiveRunTranscripts({
     return value;
   };
   const gapPendingRef = useRef(new Set<string>());
+  const pollsRef = useRef(new Map<string, RunLogPoll>());
   const refreshByRunRef = useRef(new Map<string, (force?: boolean) => void>());
   const requestCatchUp = (runId: string) => {
     if (gapPendingRef.current.has(runId)) return;
@@ -199,6 +199,7 @@ export function useLiveRunTranscripts({
     if (previousCompanyRef.current === companyId) return;
     previousCompanyRef.current = companyId;
     setChunksByRun(new Map()); setHydratedRunIds(new Set()); setErrorsByRun(new Map());
+    pollsRef.current.clear();
     seenChunkKeysRef.current.clear(); trimmedSeqFloorByRunRef.current.clear();
     pendingLogRowsByRunRef.current.clear(); logOffsetByRunRef.current.clear(); logReadLimitByRunRef.current.clear();
     logIdentityRef.current.clear(); retiredLogIdentitiesRef.current.clear(); sequencesRef.current.clear();
@@ -313,6 +314,9 @@ export function useLiveRunTranscripts({
         pendingLogRowsByRunRef.current.delete(key);
       }
     }
+    for (const runId of pollsRef.current.keys()) {
+      if (!retainedRunIds.has(runId)) pollsRef.current.delete(runId);
+    }
     for (const runId of logOffsetByRunRef.current.keys()) {
       if (!retainedRunIds.has(runId)) {
         logOffsetByRunRef.current.delete(runId);
@@ -418,16 +422,21 @@ export function useLiveRunTranscripts({
     let cancelled = false;
     const controller = new AbortController();
     const inFlightRunIds = new Set<string>();
-    const retryTimers = new Map<string, number>();
+    const polls = pollsRef.current;
+    const fallbackMs = enableRealtimeUpdates
+      ? Math.max(logPollIntervalMs, REALTIME_FALLBACK_POLL_INTERVAL_MS)
+      : logPollIntervalMs;
     const pendingRefresh = new Set<string>();
+    const finished = new Set<string>();
 
-    const readRunLog = async (run: RunTranscriptSource) => {
+    const readRunLog = async (run: RunTranscriptSource, fromTimer = false) => {
       if (cancelled || missingTerminalLogRunIdsRef.current.has(run.id) || inFlightRunIds.has(run.id)) {
         return;
       }
       pendingRefresh.delete(run.id);
-      window.clearTimeout(retryTimers.get(run.id));
-      retryTimers.delete(run.id);
+      const poll = polls.get(run.id) ?? new RunLogPoll();
+      polls.set(run.id, poll);
+      poll.clear();
       inFlightRunIds.add(run.id);
       let failed = false;
       let alignStartToRecord = !logOffsetByRunRef.current.has(run.id);
@@ -445,11 +454,10 @@ export function useLiveRunTranscripts({
       let recordInitialWindow = previousReadLimit === undefined || rewinding;
       try {
         for (;;) {
-          const result = await readTranscriptRequest(
-            (signal) => heartbeatsApi.log(run.id, offset, logReadLimitBytes, {
-              signal,
-              ...(alignStartToRecord && offset > 0 ? { alignStartToRecord: true } : {}),
-            }), controller.signal,
+          const result = await readLogPage(
+            run.id, offset, logReadLimitBytes, controller.signal,
+            { align: alignStartToRecord && offset > 0, poll: fromTimer,
+              clock: run.status === "running" && !finished.has(run.id) ? poll : undefined },
           );
           if (cancelled) return;
           const binding = bindLog(run.id, result.store, result.logRef);
@@ -513,9 +521,9 @@ export function useLiveRunTranscripts({
           if (pendingRefresh.has(run.id)) {
             missingTerminalLogRunIdsRef.current.delete(run.id);
             void readRunLog(run);
-          } else if (failed && stream.healthy) {
-            const timer = window.setTimeout(() => { retryTimers.delete(run.id); void readRunLog(run); }, LOG_POLL_INTERVAL_MS);
-            retryTimers.set(run.id, timer);
+          } else if (run.status === "running" && !finished.has(run.id)) {
+            const interval = stream.healthy ? (failed ? LOG_POLL_INTERVAL_MS : 0) : fallbackMs;
+            if (interval > 0) poll.schedule(interval, failed, () => void readRunLog(run, true));
           }
           setHydratedRunIds((prev) => {
             if (prev.has(run.id)) return prev;
@@ -529,30 +537,20 @@ export function useLiveRunTranscripts({
 
     for (const run of readableRuns) {
       refreshByRunRef.current.set(run.id, (force = false) => {
-        if (force) { pendingRefresh.add(run.id); missingTerminalLogRunIdsRef.current.delete(run.id); }
+        if (force) {
+          finished.add(run.id);
+          pendingRefresh.add(run.id);
+          missingTerminalLogRunIdsRef.current.delete(run.id);
+        }
         void readRunLog(run);
       });
       void readRunLog(run);
     }
-    const activeRuns = readableRuns.filter((run) => run.status === "running");
-    // The realtime websocket is the primary live source when enabled, so the
-    // recurring poll only needs to run as a slow fallback rather than doubling
-    // the live update work every couple of seconds.
-    const effectivePollMs = enableRealtimeUpdates
-      ? Math.max(logPollIntervalMs, REALTIME_FALLBACK_POLL_INTERVAL_MS)
-      : logPollIntervalMs;
-    const interval = !stream.healthy && activeRuns.length > 0 && effectivePollMs > 0
-      ? window.setInterval(() => {
-          void Promise.all(activeRuns.map((run) => readRunLog(run)));
-        }, effectivePollMs)
-      : null;
-
     return () => {
       cancelled = true;
       refreshByRunRef.current.clear();
       controller.abort();
-      for (const timer of retryTimers.values()) window.clearTimeout(timer);
-      if (interval !== null) window.clearInterval(interval);
+      for (const poll of polls.values()) poll.clear();
     };
   }, [visible, enableRealtimeUpdates, logPollIntervalMs, logReadLimitBytes, normalizedRuns, runIdsKey, retryGeneration, enabled, companyId, stream.healthy, stream.epoch]);
 
