@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { adapterExecutionControls, createAdapterExecutionControl } from "../services/adapter-execution-control.js";
 import {
   activityLog,
   agents,
@@ -546,10 +547,25 @@ const support = await getEmbeddedPostgresTestSupport();
     const server = askingServer();
     const ctx = await setup(server.handle);
     await ctx.call("create_ticket", { ref: "a" }, { idempotencyKey: "ticket-key" }).catch(() => undefined);
+    const [card] = await ctx.cards();
+    await ctx.answer(card!.id, [{ questionId: "title", optionIds: ["paperclip_text_answer"], otherText: "Retry" }, { questionId: "priority", optionIds: ["choice_1"] }]);
+    const control = createAdapterExecutionControl();
+    control.controller.abort();
+    adapterExecutionControls.set(ctx.run.id, control);
+    try {
+      await expect(ctx.call("create_ticket", { ref: "a" }, { idempotencyKey: "ticket-key" }))
+        .rejects.toMatchObject({ reasonCode: "run_cancelled" });
+    } finally {
+      adapterExecutionControls.delete(ctx.run.id);
+    }
+    await ctx.nextRun();
     const other = await ctx.call("create_ticket", { ref: "b" }, { idempotencyKey: "ticket-key" }).catch((error) => error);
     expect(other).not.toMatchObject({ status: "completed" });
     expect(server.calls()).toHaveLength(1);
     expect((await ctx.rounds())[0]).toMatchObject({ status: "waiting" });
+    await expect(ctx.call("create_ticket", { ref: "a" }, { idempotencyKey: "ticket-key" }))
+      .resolves.toMatchObject({ status: "completed" });
+    expect(server.calls()).toHaveLength(2);
   });
 
   it("refuses to continue a keyed call whose saved data was deleted after its run ended", async () => {
