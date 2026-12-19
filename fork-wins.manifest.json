@@ -278,6 +278,148 @@
     }
   },
   {
+    "id": "hermes-restart-continuation",
+    "formerlyRule": 22,
+    "title": "Continue Hermes gateway turns after a restart.",
+    "files": {
+      "server/src/services/legacy-execution-recovery.ts": [
+        {
+          "text": "failure.reason === \"remote_unavailable\") return null",
+          "scope": "terminalizeLegacyExecution"
+        },
+        {
+          "text": "readRunCancellation(current.resultJson)?.expected",
+          "scope": "terminalizeLegacyExecution"
+        }
+      ],
+      "server/src/services/run-cancellation.ts": [
+        {
+          "text": "delete result.conversationContinuation",
+          "scope": "cancellationResultJson"
+        },
+        {
+          "text": "requestedRunCancellation(run.resultJson, \"Execution stop requested\")",
+          "scope": "cancellationResultJson"
+        }
+      ],
+      "packages/adapters/hermes/src/gateway/server/terminal-failure.ts": [
+        {
+          "text": "connectionFailure.operation === \"create_run\" && connectionFailure.reason === \"remote_unavailable\"",
+          "scope": "hasHermesGatewayTerminalStopProof"
+        }
+      ],
+      "server/src/services/conversation-continuation.ts": [
+        {
+          "text": "adapterType !== \"hermes_gateway\"",
+          "scope": "isUnexpectedHermesGatewayCancellation"
+        },
+        {
+          "text": "cancellation?.source === \"provider\" && cancellation.expected === false",
+          "scope": "isUnexpectedHermesGatewayCancellation"
+        },
+        {
+          "text": "hasHermesGatewayTerminalStopProof(run.resultJson)",
+          "scope": "isRetryableHermesCancellation"
+        }
+      ],
+      "server/src/services/heartbeat/run-lifecycle.ts": [
+        {
+          "text": "isUnexpectedHermesGatewayCancellation(agent.adapterType, result)",
+          "scope": "mergeRunStopMetadataForAgent"
+        },
+        {
+          "text": "isConversationContinuationEligible(agent.adapterType, result)",
+          "scope": "mergeRunStopMetadataForAgent"
+        },
+        {
+          "text": "conversationContinuation: undefined",
+          "scope": "mergeRunStopMetadataForAgent"
+        }
+      ],
+      "server/src/services/heartbeat/run-completion.ts": [
+        {
+          "text": "resultJson: cancellationResultJson(latestRun ?? run, outcome,",
+          "scope": "completeRun"
+        },
+        {
+          "text": "isUnexpectedHermesGatewayCancellation(agent.adapterType, livenessRun.resultJson)",
+          "scope": "completeRun"
+        },
+        {
+          "text": "await scheduleBoundedRetryForRun(livenessRun, agent)",
+          "scope": "completeRun"
+        }
+      ],
+      "packages/adapters/hermes/src/gateway/server/execute.ts": [
+        {
+          "text": "input.terminal.status === \"canceled\" ? \"cancelled\"",
+          "scope": "mapFinalResultForTest"
+        },
+        {
+          "text": "Hermes reported an operator Stop",
+          "scope": "mapFinalResultForTest"
+        }
+      ],
+      "server/src/services/heartbeat.ts": [
+        {
+          "text": "isRetryableHermesCancellation(latestRun)",
+          "scope": "executeRunAttempt"
+        }
+      ],
+      "server/src/services/heartbeat/run-state.ts": [
+        "'status', ${heartbeatRuns.resultJson} -> 'status'"
+      ],
+      "server/src/services/explicit-continuation-retry-claim.ts": [
+        {
+          "text": "isRetryableHermesCancellation(run)",
+          "scope": "isExplicitContinuationRetryClaim"
+        }
+      ],
+      "server/src/services/explicit-native-continuation.ts": [
+        {
+          "text": "isRetryableHermesCancellation(parent)",
+          "scope": "admitExplicitContinuationRetry"
+        }
+      ],
+      "server/src/modules/wake-queue/adapters/postgres.ts": [
+        {
+          "text": "isRetryableHermesCancellation(row)",
+          "scope": "toRunSnapshot"
+        },
+        {
+          "text": "runSnapshot.retryableProviderCancellation",
+          "scope": "createPostgresWakeQueueAdapter"
+        }
+      ],
+      "server/src/modules/wake-queue/application/use-cases.ts": [
+        {
+          "text": "run.retryableProviderCancellation",
+          "scope": "runReleaseRecoveryTail"
+        }
+      ]
+    },
+    "tests": {
+      "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
+        "recognizes confirmed terminal stop proofs and fails closed on unconfirmed timeout or missing status",
+        "ignores Hermes message output when identifying operator Stops",
+        "normalizes the Hermes canceled alias for cancellation provenance"
+      ],
+      "server/src/services/heartbeat/run-completion.test.ts": [
+        "gates %s cancellation from %s with expected=%s",
+        "gates Hermes remote_unavailable during %s",
+        "holds a Hermes operator Stop without a local cancellation receipt",
+        "leaves Hermes creation failure settlement to a racing board Stop",
+        "keeps a board Stop that wins after Hermes provider cancellation was classified",
+        "routes hermes_gateway shutdown interruptions through failed transient retry while keeping deliberate cancels cancelled",
+        "honors the initial board Stop fence before structured cancellation exists",
+        "drops inherited Hermes continuation proof on unconfirmed Stop"
+      ],
+      "server/src/services/explicit-native-continuation.test.ts": [
+        "revalidates a user turn after unexpected Hermes cancellation"
+      ]
+    }
+  },
+  {
     "id": "hermes-stop-proof",
     "formerlyRule": 11,
     "title": "Hermes gateway adapter honors operator cancellation with provider stop proof.",
@@ -553,7 +695,11 @@
         "inlineHealthCooldownMs = 30_000",
         "inlineHealthChecks.get(id)",
         "\"connection_unhealthy\"",
-        "normalizedError instanceof RemoteHealthCheckError && !retryingMcpTaskRecordId",
+        "normalizedError instanceof RemoteHealthCheckError",
+        "normalizedError instanceof RemoteCallCancelledError;",
+        "if (method === \"tools/call\" && taskSignals.run?.aborted) throw new RemoteCallCancelledError();",
+        "response = await dispatchRemote(endpoint, toolCallInit(), \"tools/call\");",
+        "failedBeforeDispatch && !retryingMcpTaskRecordId && !retryingElicitation",
         "connectionId: id, lastError: current.connection.lastError"
       ]
     },
@@ -566,12 +712,16 @@
         "keeps known tools unavailable after an insufficient-scope recovery probe",
         "recovers an ask-first test call only after approval",
         "releases the retry key when a health probe prevents dispatch",
+        "releases the retry key when Stop interrupts a protocol-version retry",
         "shares one failed inline check across MCP and REST test calls",
         "rechecks an on-demand target after the 30 second cooldown",
         "confirms HTTP %i with a failing connection check"
       ],
       "server/src/__tests__/mcp-tasks.test.ts": [
         "keeps a pending task's key when health blocks collection"
+      ],
+      "server/src/__tests__/mcp-elicitation.test.ts": [
+        "runs a keyed retry again only for the same request"
       ],
       "server/src/__tests__/tool-gateway-oauth-and-plugins.test.ts": [
         "keeps personal OAuth retries independent of organization discovery",

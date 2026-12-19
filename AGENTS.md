@@ -333,6 +333,38 @@ equivalent conversation detection.
 _Formerly rule 9._
 `HERMES_RUN_SUMMARY_MAX_CHARS` and `sliceHermesRunSummary` in `packages/adapters/hermes/src/shared/run-summary.ts` are shared by `packages/adapters/hermes/src/gateway/server/execute.ts` and `packages/adapters/hermes/src/server/execute.ts`; both adapters must use the helper for final Hermes output/response summaries rather than upstream's 2,000 character literal. Upstream slices run summaries to 2,000 characters, which cuts agent replies mid-sentence in the issue thread because the summary becomes the reply comment. Taking upstream's version restores those truncated replies. Regression coverage: the summary-length tests in `packages/adapters/hermes/src/gateway/server/execute.test.ts` and `packages/adapters/hermes/src/server/execute.onspawn.test.ts`, covering a 5,000-character reply preserved at 5,000 characters, a 25,000-character reply capped at exactly 20,000 characters, and an emoji kept whole at the cutoff. Candidate for upstreaming; if upstream ships an equivalent shared cap, take upstream's version and drop this rule.
 
+### `hermes-restart-continuation`: Continue Hermes gateway turns after a restart.
+_Formerly rule 22._
+In `packages/adapters/hermes/src/gateway/server/terminal-failure.ts`, `hasHermesGatewayTerminalStopProof`
+accepts Hermes `create_run` with `remote_unavailable` as a failed start.
+Lost event streams and polls cannot establish that the remote run stopped.
+In `server/src/services/heartbeat/run-completion.ts`, `completeRun` resolves cancellation
+evidence before classifying the stop and uses the bounded retry scheduler.
+In `server/src/services/heartbeat/run-lifecycle.ts`, `mergeRunStopMetadataForAgent` requires
+stop proof and uses `isUnexpectedHermesGatewayCancellation` from
+`server/src/services/conversation-continuation.ts` to allow unexpected
+provider cancellations without a server stop receipt. Preserve operator
+stops and workspace holds. In `server/src/services/legacy-execution-recovery.ts`,
+`terminalizeLegacyExecution` rechecks the locked row so `cancellationResultJson`
+in `server/src/services/run-cancellation.ts` can discard a stale provider
+grant when Stop wins. Taking upstream would strand these two restart
+outcomes behind board Retry. Candidate for upstreaming. Regression tests
+live in `packages/adapters/hermes/src/gateway/server/execute.test.ts` and
+`server/src/services/heartbeat/run-completion.test.ts`.
+Reject a stale create_run failure under the same lock when Stop owns
+settlement, before transient retry scheduling.
+Normalize `canceled` in gateway `execute.ts` (`mapFinalResultForTest`).
+Treat gateway-reported operator Stops as expected provider cancellations.
+Exclude top-level message output from operator Stop evidence.
+A pending Stop fence outranks provider evidence. Recompute the grant for
+each turn. For explicit retries, `isRetryableHermesCancellation` in
+`conversation-continuation.ts` keeps `isExplicitContinuationRetryClaim`
+(explicit-continuation-retry-claim.ts), wake-queue release (postgres.ts
+and use-cases.ts), and `executeRunAttempt` (heartbeat.ts, using run-state.ts
+execution evidence) aligned until cleanup. Otherwise the task loses its
+claim before `admitExplicitContinuationRetry` in explicit-native-continuation.ts
+can revalidate user authority. See server/src/services/explicit-native-continuation.test.ts.
+
 ### `hermes-stop-proof`: Hermes gateway adapter honors operator cancellation with provider stop proof.
 _Formerly rule 11._
 `execute` in `packages/adapters/hermes/src/gateway/server/execute.ts` must opt in with `ctx.onCancellationReady` before creating the remote run, return bootstrap cancellation without dispatch when the signal is already aborted, race `ctx.signal` with the terminal and timeout streams after `POST /v1/runs`, call `POST /v1/runs/{run_id}/stop` once when cancellation wins, and then use the existing `STOP_GRACE_MS`-bounded `GET /v1/runs/{run_id}` final-status read. A confirmed terminal gateway status is returned as `resultJson.status` with `run_id`, redacted `final_status`, and `executionCancellation.state:"acknowledged"` carrying `proof:"provider_api_stop_receipt"`; if the gateway never confirms terminal state the adapter must omit `status` and the acknowledgement rather than fabricate stop proof. Upstream ignores `ctx.signal` / `onCancellationReady` and stops only on timeout, so taking its version either leaves the remote Hermes run overlapping the replacement turn or leaves continuation blocked without physical proof. Regression coverage: the operator-cancellation tests in `packages/adapters/hermes/src/gateway/server/execute.test.ts` plus the queued-interrupt Hermes cases in `server/src/services/explicit-native-continuation.test.ts`. Candidate for upstreaming; if upstream ships an equivalent cancellation contract, take upstream's version and drop this rule.
@@ -475,8 +507,10 @@ on a miss. Probe in `ensureRemoteHealth` after policy and grant checks.
 Share `inlineHealthChecks` for 30 seconds and return
 `connection_unhealthy` with the connection ID and last error on failure.
 Keep `connection_unhealthy` in `MCP_TASK_RETRY_CODES`. In `executeTool`,
-preserve the idempotency key when `retryingMcpTaskRecordId` identifies
-already dispatched work so a retry can collect the original task.
+preserve the idempotency key when `retryingMcpTaskRecordId` or
+`retryingElicitation` identifies a retry of already dispatched work.
+Release the key if Stop prevents a protocol-version retry after the
+server rejected the first request before running the tool.
 Taking upstream would hide all sibling tools behind misleading 404s
 until the next scheduled check. Candidate for upstreaming.
 Regression coverage in `server/src/__tests__/tool-gateway-remote-errors.test.ts`
@@ -487,6 +521,7 @@ Regression coverage in `server/src/__tests__/tool-gateway-remote-errors.test.ts`
 "keeps known tools unavailable after an insufficient-scope recovery probe",
 "recovers an ask-first test call only after approval",
 "releases the retry key when a health probe prevents dispatch",
+"releases the retry key when Stop interrupts a protocol-version retry",
 "shares one failed inline check across MCP and REST test calls",
 "rechecks an on-demand target after the 30 second cooldown",
 "confirms HTTP %i with a failing connection check".
@@ -495,6 +530,8 @@ In `server/src/__tests__/tool-gateway-oauth-and-plugins.test.ts`
 "refreshes customer OAuth after a session 401 without replaying the call, then uses a fresh session on explicit retry".
 In `server/src/__tests__/mcp-tasks.test.ts`
 "keeps a pending task's key when health blocks collection".
+In `server/src/__tests__/mcp-elicitation.test.ts`
+"runs a keyed retry again only for the same request".
 
 ### `routine-dispatch-connection`: Keep routine dispatch row-lock transactions on one pooled connection.
 _Formerly rule 6._
