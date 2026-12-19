@@ -52,6 +52,104 @@ describeDatabase("concurrent runtime skill preparation", () => {
     }, config));
   }
 
+  it("never snapshots a partially written missing-source fallback", async () => {
+    const companyId = randomUUID();
+    await db.insert(companies).values({ id: companyId, name: "Fallback", issuePrefix: `SF${companyId.slice(0, 6)}` });
+    await db.insert(companySkills).values({
+      companyId, key: "linked", slug: "linked", name: "Linked", markdown: "# Complete",
+      sourceType: "local_path", sourceLocator: path.join(home, companyId, "missing"),
+      fileInventory: [{ path: "SKILL.md", kind: "skill" }],
+    });
+    const onlyKeys = new Set(["linked"]);
+    const opened = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const writeFile = fs.writeFile.bind(fs);
+    const write = vi.spyOn(fs, "writeFile").mockImplementation(async (target, data, options) => {
+      if (String(target).includes("__runtime__") && String(target).endsWith("/SKILL.md")) {
+        await writeFile(target, "");
+        opened.resolve();
+        await resume.promise;
+      }
+      return writeFile(target, data, options);
+    });
+    const sync = companySkillService(db).listRuntimeSkillEntries(companyId, { onlyKeys });
+    try {
+      await Promise.race([opened.promise, sync.then(() => { throw new Error("missed fallback write"); })]);
+      const [entry] = await companySkillService(db).listRuntimeSkillEntries(companyId, { onlyKeys, snapshotLatest: true });
+      expect(entry?.versionId).toBeTruthy();
+      expect(await fs.readFile(path.join(entry!.source, "SKILL.md"), "utf8")).toBe("# Complete");
+    } finally {
+      resume.resolve();
+      write.mockRestore();
+      await sync;
+    }
+    expect(await sync).toMatchObject([{ sourceStatus: "available" }]);
+  });
+
+  it("does not overwrite a newer linked edit when an earlier snapshot finishes last", async () => {
+    const companyId = randomUUID();
+    await db.insert(companies).values({ id: companyId, name: "Linked edits", issuePrefix: `SE${companyId.slice(0, 6)}` });
+    const directory = await fs.mkdtemp(path.join(home, "edits-"));
+    const file = path.join(directory, "SKILL.md");
+    await fs.writeFile(file, "# Original");
+    const [skill] = await db.insert(companySkills).values({
+      companyId, key: "linked", slug: "linked", name: "Linked", markdown: "# Original",
+      sourceType: "local_path", sourceLocator: directory, fileInventory: [{ path: "SKILL.md", kind: "skill" }],
+    }).returning();
+    await companySkillService(db).createVersion(companyId, skill!.id);
+    const prepare = () => companySkillService(db).listRuntimeSkillEntries(companyId, {
+      onlyKeys: new Set(["linked"]), snapshotLatest: true,
+    });
+    await fs.writeFile(file, "# Earlier");
+    const captured = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const readFile = fs.readFile.bind(fs);
+    let paused = false;
+    const read = vi.spyOn(fs, "readFile").mockImplementation(async (target, options) => {
+      const bytes = await readFile(target, options);
+      if (!paused && String(target) === file && options === undefined) {
+        paused = true;
+        captured.resolve();
+        await resume.promise;
+      }
+      return bytes;
+    });
+    const earlier = prepare();
+    try {
+      await Promise.race([captured.promise, earlier.then(() => { throw new Error("missed snapshot read"); })]);
+      await fs.writeFile(file, "# Newer");
+      const [newer] = await prepare();
+      resume.resolve();
+      expect(await earlier).toMatchObject([{ versionId: newer!.versionId, sourceStatus: "available" }]);
+      const [row] = await db.select().from(companySkills).where(eq(companySkills.id, skill!.id));
+      expect(row!.currentVersionId).toBe(newer!.versionId);
+    } finally {
+      resume.resolve();
+      read.mockRestore();
+      await earlier;
+    }
+  });
+
+  it("records one revision when concurrent starts snapshot the same linked edit", async () => {
+    const companyId = randomUUID();
+    await db.insert(companies).values({ id: companyId, name: "Linked readers", issuePrefix: `SL${companyId.slice(0, 6)}` });
+    const directory = await fs.mkdtemp(path.join(home, "linked-"));
+    const file = path.join(directory, "SKILL.md");
+    await fs.writeFile(file, "# Original");
+    const [skill] = await db.insert(companySkills).values({
+      companyId, key: "linked", slug: "linked", name: "Linked", markdown: "# Original",
+      sourceType: "local_path", sourceLocator: directory, fileInventory: [{ path: "SKILL.md", kind: "skill" }],
+    }).returning();
+    const original = await companySkillService(db).createVersion(companyId, skill!.id);
+    await fs.writeFile(file, "# Edited");
+    const results = await Promise.all(Array.from({ length: 6 }, () =>
+      companySkillService(db).listRuntimeSkillEntries(companyId, { onlyKeys: new Set(["linked"]), snapshotLatest: true })));
+    const versions = await db.select().from(companySkillVersions).where(eq(companySkillVersions.companySkillId, skill!.id));
+    expect(versions).toHaveLength(2);
+    const edited = versions.find(version => version.id !== original.id)!;
+    for (const entries of results) expect(entries).toMatchObject([{ versionId: edited.id, sourceStatus: "available" }]);
+  });
+
   it("shares an in-flight inventory refresh across service instances before snapshot locking", async () => {
     const companyId = randomUUID();
     await db.insert(companies).values({ id: companyId, name: "Concurrent skill readers", issuePrefix: `SC${companyId.slice(0, 6)}` });

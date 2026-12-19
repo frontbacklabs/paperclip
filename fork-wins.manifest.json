@@ -704,5 +704,37 @@
         "keeps a configured input override when the Hermes conversation is found"
       ]
     }
+  },
+  {
+    "rule": 19,
+    "title": "Concurrent runtime skill preparation must converge after cold fills.",
+    "files": {
+      "server/src/services/skill-version-cache.ts": [
+        "code !== \"ENOTDIR\""
+      ],
+      "server/src/services/company-skills.ts": [
+        "options.executionSnapshot && locked?.current_id",
+        "throw new ExecutionSnapshotChanged()",
+        "publishSkillDirectoryAtomically(db, staging, skillDir"
+      ],
+      "server/src/services/skill-package-cache.ts": [
+        "if (!acquired) break;"
+      ]
+    },
+    "tests": {
+      "server/src/__tests__/skill-version-cache.test.ts": [
+        "repairs a %s at the version directory without touching external files",
+        "keeps dedicated backends out of the advisory wait queue during same-company skill preparation"
+      ],
+      "server/src/__tests__/company-skills-runtime-concurrency.test.ts": [
+        "records one revision when concurrent starts snapshot the same linked edit",
+        "does not overwrite a newer linked edit when an earlier snapshot finishes last",
+        "never snapshots a partially written missing-source fallback"
+      ],
+      "server/src/__tests__/skill-package-store.test.ts": [
+        "catches up after overlapping cold fills miss their exclusive trim",
+        "keeps warm preparation responsive while a read-triggered cache trim verifies storage"
+      ]
+    }
   }
 ]

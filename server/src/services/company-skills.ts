@@ -3,11 +3,11 @@ import { skillExecutionContent } from "./skill-execution-content.js";
 import { notifySkillVersionRetention } from "./skill-version-retention-notifications.js";
 import { managedSkillContent, type SkillContentPublication } from "./managed-skill-content.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notifications.js";
-import { verifyFileManifest } from "./file-manifest-cache.js";
+import { verifyFileManifest, type FileManifestEntry } from "./file-manifest-cache.js";
 import { skillPackageStorageEnabled, skillPackageStore, skillVersionFileMap, skillVersionUsesWholePackage, skillVersionMetadataColumns, withSkillPackageReadScope, type StoredSkillVersion } from "./skill-package-store.js";
 import { skillPackageRuntime } from "./skill-package-runtime.js";
 import type { SkillPackageFileMapping } from "@paperclipai/db";
-import { ensureSkillCacheDirectory, protectedVersions, withSkillVersionCacheLock } from "./skill-version-cache.js";
+import { ensureSkillCacheDirectory, protectedVersions, publishSkillDirectoryAtomically, withSkillVersionCacheLock } from "./skill-version-cache.js";
 import { measureRunPhase } from "./execution-preparation-timing.js";
 import { verifyExistingBundledSkillRelease } from "./bundled-skill-release-validation.js";
 import { retainProjectSkillAccess, skillAccessService } from "./skill-access.js";
@@ -438,7 +438,14 @@ type BundledSkillReleaseManifestEntry = {
   dir: string;
 };
 
+class ExecutionSnapshotChanged extends HttpError {
+  constructor() {
+    super(409, "Linked skill changed during snapshot preparation. Retry the operation.");
+  }
+}
+
 type CreateVersionOptions = {
+  executionSnapshot?: boolean;
   publication?: SkillContentPublication;
   repositorySnapshotId?: string;
   repositorySkillPath?: string;
@@ -3657,7 +3664,7 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
           fileInventory: version.repositorySnapshotId || version.packageSnapshotId
             ? await packageRuntime.inventory(version) : await packages.versionFiles(version),
         });
-      });
+      }, false, "shared");
     }
     if (skill.sourceType !== "catalog" && skill.sourceType !== "local_path") {
       throw unprocessable("Only local-path and catalog-managed company skills support audit.");
@@ -3861,13 +3868,29 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
     const persist = async (tx: DbOrTransaction) => {
       await notifyDeliveryWork(tx, DELIVERY_QUEUES.skillPackages);
       await notifySkillVersionRetention(tx, companyId);
-      await tx.execute(sql`
-        select ${companySkills.id}
+      const [locked] = await tx.execute<{ current_id: string | null }>(sql`
+        select ${companySkills.currentVersionId} as current_id
         from ${companySkills}
         where ${companySkills.id} = ${skillId}
           and ${companySkills.companyId} = ${companyId}
         for update
       `);
+      // A concurrent start can publish the same edit while we prepare its package.
+      if (options.executionSnapshot && locked?.current_id !== skill.currentVersionId) {
+        if (!locked?.current_id) throw new ExecutionSnapshotChanged();
+        const [current] = await tx.select().from(companySkillVersions).where(and(
+          eq(companySkillVersions.companyId, companyId), eq(companySkillVersions.companySkillId, skillId),
+          eq(companySkillVersions.id, locked.current_id)));
+        if (current && current.packageSnapshotId === packageSnapshotId) {
+          const matches = packageSnapshotId
+            ? skillVersionUsesWholePackage(current, { files: fileInventory })
+            : skillSnapshotHash(toCompanySkillVersion(current).fileInventory) === skillSnapshotHash(fileInventory);
+          if (matches) return current;
+        }
+        // Upload order does not establish edit order. Read the linked files
+        // again outside this transaction before publishing a different edit.
+        throw new ExecutionSnapshotChanged();
+      }
       if (options.release) {
         const [existing] = await tx.select().from(companySkillVersions).where(and(
           eq(companySkillVersions.companyId, companyId), eq(companySkillVersions.companySkillId, skillId),
@@ -6002,31 +6025,32 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
   }
 
   async function materializeRuntimeSkillFiles(companyId: string, skill: CompanySkill) {
-    const runtimeRoot = path.resolve(resolveManagedSkillsRoot(companyId), "__runtime__");
-    const skillDir = path.resolve(runtimeRoot, buildSkillRuntimeName(skill.key, skill.slug));
-    await fs.rm(skillDir, { recursive: true, force: true });
-    await fs.mkdir(skillDir, { recursive: true });
-
-    let wroteSkillFile = false;
-    for (const entry of skill.fileInventory) {
-      const normalizedPath = normalizePortablePath(entry.path);
-      const detail = await readLoadedSkillFile(skill, normalizedPath);
-      const content = detail?.content ?? (normalizedPath === "SKILL.md" ? skill.markdown : null);
-      if (content === null) throw unprocessable("Declared skill file is unavailable");
-      const resolved = resolveVersionSnapshotPath(skillDir, entry.path);
-      if (!resolved) throw unprocessable("Invalid skill file path");
-      const targetPath = resolved.targetPath;
-      await fs.mkdir(path.dirname(targetPath), { recursive: true });
-      await fs.writeFile(targetPath, content, "utf8");
-      if (normalizedPath === "SKILL.md") wroteSkillFile = true;
+    const skillDir = resolveRuntimeSkillMaterializedPath(companyId, skill);
+    const runtimeRoot = path.dirname(skillDir);
+    await ensureSkillCacheDirectory(runtimeRoot, true);
+    // A concurrent run can snapshot this fallback as soon as SKILL.md exists.
+    const staging = await fs.mkdtemp(path.join(runtimeRoot, ".fallback-"));
+    try {
+      const files: FileManifestEntry[] = [];
+      for (const entry of skill.fileInventory) {
+        const resolved = resolveVersionSnapshotPath(staging, entry.path);
+        if (!resolved) throw unprocessable("Invalid skill file path");
+        const { normalizedPath, targetPath } = resolved;
+        const detail = await readLoadedSkillFile(skill, normalizedPath);
+        const content = detail?.content ?? (normalizedPath === "SKILL.md" ? skill.markdown : null);
+        if (content === null) throw unprocessable("Declared skill file is unavailable");
+        await fs.mkdir(path.dirname(targetPath), { recursive: true });
+        await fs.writeFile(targetPath, content, "utf8");
+        files.push({ path: normalizedPath, size: Buffer.byteLength(content), sha256: sha256Buffer(content), executable: false });
+      }
+      if (!files.some(file => file.path === "SKILL.md")) {
+        throw unprocessable("Company skill could not be materialized because its stored SKILL.md copy is missing.");
+      }
+      await publishSkillDirectoryAtomically(db, staging, skillDir, () => verifyFileManifest(skillDir, files));
+      return skillDir;
+    } finally {
+      await fs.rm(staging, { recursive: true, force: true });
     }
-
-    if (!wroteSkillFile) {
-      await fs.rm(skillDir, { recursive: true, force: true });
-      throw unprocessable("Company skill could not be materialized because its stored SKILL.md copy is missing.");
-    }
-
-    return skillDir;
   }
 
   function resolveVersionSnapshotPath(skillDir: string, relativePath: string) {
@@ -6201,8 +6225,12 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
       // Recheck scope on the full row read: a public-to-project change between
       // the probe and consumption must fail closed.
       const runtimeOptions = preparedSelection ? { ...selected, onlyKeys: requested } : selected;
-      const entries = await listRuntimeSkillEntriesLocked(companyId, runtimeOptions,
+      const readEntries = () => listRuntimeSkillEntriesLocked(companyId, runtimeOptions,
         Boolean(preparedSelection && installed.every(skill => skill.accessSourceId === null)));
+      const entries = await readEntries().catch(error => {
+        if (!(error instanceof ExecutionSnapshotChanged)) throw error;
+        return readEntries();
+      });
       return measureRunPhase("skills.consume", () => consume(entries));
     };
     // Saved versions only: nothing is published to or pinned in the cache, so
@@ -6210,7 +6238,7 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
     if (options.admittedVersionsOnly) {
       return withSkillPackageReadScope(db, () => resolve({ ...options, snapshotLatest: false }));
     }
-    return withSkillPackageReadScope(db, () => withSkillVersionCacheLock(db, companyId, () => resolve(options)));
+    return withSkillPackageReadScope(db, () => withSkillVersionCacheLock(db, companyId, () => resolve(options), false, "shared"));
   }
 
   async function listRuntimeSkillEntriesLocked(
@@ -6276,7 +6304,7 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
             : previous ? skillSnapshotHash(await packages.versionFiles(previous)) : null;
           if (previousHash !== skillSnapshotHash(inventory)) {
             const version = await createVersion(companyId, skill.id, { label: "Execution snapshot" }, { type: "system" },
-              { skipInventoryRefresh: true, skill, fileInventory: inventory });
+              { skipInventoryRefresh: true, skill, fileInventory: inventory, executionSnapshot: true });
             skill = { ...skill, currentVersionId: version.id };
           }
         } else installedResolution = installed;
