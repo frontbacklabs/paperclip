@@ -414,6 +414,13 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: oauth and plugins", (
     expect(methods).toEqual(["tools/call", "tools/call"]);
     const [current] = await db.select().from(toolConnections).where(eq(toolConnections.id, connection.id));
     expect(current.healthStatus).toBe("error");
+
+    // A missing personal access token must not block the next shared probe.
+    grant.credentialSecretRefs = [{ secretId: randomUUID(), configPath: "oauth.access_token", versionSelector: "latest" }];
+    await expect(call()).rejects.toMatchObject({ reasonCode: "grant_credential_invalid" });
+    const [afterFailure] = await db.select().from(toolConnections).where(eq(toolConnections.id, connection.id));
+    expect(afterFailure.healthStatus).toBe("error");
+    expect(methods).toEqual(["tools/call", "tools/call"]);
   });
 
   it("refreshes customer OAuth after a session 401 without replaying the call, then uses a fresh session on explicit retry", async () => {
