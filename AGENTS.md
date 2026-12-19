@@ -531,3 +531,23 @@ delete the rule instead of carrying a parallel fork divergence.
    "refreshes customer OAuth after a session 401 without replaying the call, then uses a fresh session on explicit retry".
    In `server/src/__tests__/mcp-tasks.test.ts`
    "keeps a pending task's key when health blocks collection".
+
+21. **Pause background board polling and back off slow reads.**
+   Under `ui/src/lib`, keep `page-visibility.ts` focus and visibility checks,
+   `foreground-polling.ts` (`bindBoardPolling`, `nextPollDelay`) and the
+   `AppQueryClient` hooks in `query-client.ts`. Route disconnected board
+   reads through `setBoardFallback` in `ui/src/context/LiveUpdatesProvider.tsx`.
+   In `ui/src/components`, keep `readLogPage` and `RunLogPoll` from
+   `transcript/run-log-poll.ts` in `transcript/useLiveRunTranscripts.ts`,
+   `run-log/LogViewer.tsx` and `useSummaryDraftStream.ts`.
+   Upstream visibility alone lets idle windows overload the server with
+   attention, issue and log reads. Preserve one resume per key, exponential
+   delays after slow or failed reads, live refreshes, and the three-read
+   log limit. Poll only live logs. Candidate for upstreaming.
+   Keep "refreshes a paused badge once across tab restore and socket reopen"
+   and "reconciles final cost totals when the last subtask finishes before focus"
+   in `ui/src/context/LiveUpdatesProvider.recovery.test.tsx`.
+   Regression tests in `ui/src/lib/foreground-polling.test.tsx` include
+   "pauses visible blurred decisions reads and resumes once per key",
+   "doubles timeout abort and server error delays to sixty seconds" and
+   "limits ten simultaneous transcript reads to three".

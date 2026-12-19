@@ -1,3 +1,4 @@
+import { afterBoardPoll, bindBoardPolling, manageBoardInterval } from "./foreground-polling";
 /**
  * The app's React Query client and its outage-aware defaults.
  *
@@ -24,6 +25,7 @@ import {
   type Mutation,
   type MutationOptions,
   type QueryClientConfig,
+  type QueryObserverOptions,
   type QueryKey,
   type RefetchOptions,
   type RefetchQueryFilters,
@@ -150,7 +152,32 @@ export function shouldToastMutationError(
   return kind !== "transient" || !connectionDown;
 }
 
+// The next foreground interval owns the retry and observes the full backoff.
+const pollRetry = retryTransientOnly(0);
+
 class AppQueryClient extends QueryClient {
+  private mounts = 0;
+  private stopPolling?: () => void;
+
+  override mount() {
+    super.mount();
+    if (++this.mounts === 1) this.stopPolling = bindBoardPolling(this, pollRetry);
+  }
+
+  override unmount() {
+    super.unmount();
+    if (--this.mounts === 0) this.stopPolling?.();
+  }
+
+  override defaultQueryOptions<TFn = unknown, TError = DefaultError, TData = TFn,
+    TQuery = TFn, TKey extends QueryKey = QueryKey, TPage = never>(
+    options: QueryObserverOptions<TFn, TError, TData, TQuery, TKey, TPage>,
+  ) {
+    const defaults = super.defaultQueryOptions(options);
+    if (!options._defaulted) manageBoardInterval(defaults, pollRetry);
+    return defaults;
+  }
+
   override defaultMutationOptions<T extends MutationOptions<any, any, any, any>>(options?: T): T {
     const defaulted = super.defaultMutationOptions(options);
     if (options?._defaulted || defaulted.meta?.replay !== "idempotent") return defaulted;
@@ -167,13 +194,18 @@ class AppQueryClient extends QueryClient {
     options?: RefetchOptions,
   ): Promise<void> {
     const predicate = filters?.predicate;
-    return super.refetchQueries(
-      {
-        ...filters,
-        predicate: (query) => query.options.queryFn !== undefined && (predicate?.(query) ?? true),
+    const pending: Promise<void>[] = [];
+    const immediate = super.refetchQueries({
+      ...filters,
+      predicate: query => {
+        if (query.options.queryFn === undefined || (predicate && !predicate(query))) return false;
+        const refresh = options?.cancelRefetch === false ? undefined : afterBoardPoll(this, query);
+        if (!refresh) return true;
+        pending.push(refresh);
+        return false;
       },
-      options,
-    );
+    }, options);
+    return Promise.all([immediate, ...pending]).then(() => undefined);
   }
 }
 
