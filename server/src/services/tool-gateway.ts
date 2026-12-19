@@ -4586,7 +4586,10 @@ export function createToolGatewayService(
     connection: typeof toolConnections.$inferSelect,
     status: "ok" | "error" | "missing_secret" | "degraded",
     message: string | null,
+    grantKind?: typeof connectionGrants.$inferSelect.kind,
   ) {
+    // A personal credential says nothing about the shared connection's health.
+    if (grantKind === "user" && connection.credentialPolicy !== "per_user") return;
     const now = new Date();
     await writeToolConnectionHealthChange(db, connection, tx => tx
       .update(toolConnections)
@@ -5033,6 +5036,7 @@ export function createToolGatewayService(
             ? "degraded"
             : "error",
           message,
+          grant.kind,
         );
         throw new ToolGatewayHttpError(status, message, code, {
           connectionId: connection.id,
@@ -5114,6 +5118,7 @@ export function createToolGatewayService(
           connection,
           "missing_secret",
           "A configured credential secret could not be resolved.",
+          grant.kind,
         );
         if (error instanceof ToolGatewayHttpError && error.reasonCode === "grant_credential_invalid") throw error;
         throw new ToolGatewayHttpError(
@@ -5141,6 +5146,7 @@ export function createToolGatewayService(
           connection,
           "missing_secret",
           "A configured credential secret could not be resolved.",
+          grant.kind,
         );
         if (error instanceof ToolGatewayHttpError && error.reasonCode === "grant_credential_invalid") throw error;
         throw new ToolGatewayHttpError(
@@ -5171,13 +5177,13 @@ export function createToolGatewayService(
       });
     } catch (error) {
       if (error instanceof ToolGatewayHttpError) {
-        await markRemoteConnectionHealth(connection, "missing_secret", "A configured credential secret could not be resolved.");
+        await markRemoteConnectionHealth(connection, "missing_secret", "A configured credential secret could not be resolved.", grant.kind);
         throw error;
       }
       const known = error instanceof AwsMcpCredentialError
         ? error
         : new AwsMcpCredentialError("aws_unavailable", 503, "AWS credentials could not be prepared. Try again.", "degraded");
-      await markRemoteConnectionHealth(connection, known.health, known.message);
+      await markRemoteConnectionHealth(connection, known.health, known.message, grant.kind);
       throw new ToolGatewayHttpError(known.status, known.message, known.code, {
         connectionId: connection.id,
         grantId: grant.id,
@@ -5193,6 +5199,7 @@ export function createToolGatewayService(
   async function resolveConnectedCredentialVersion(
     connection: typeof toolConnections.$inferSelect,
     input: {
+      grantKind: typeof connectionGrants.$inferSelect.kind;
       secretId: string;
       versionSelector: SecretVersionSelector | undefined;
       configPath: string;
@@ -5220,6 +5227,7 @@ export function createToolGatewayService(
         connection,
         "missing_secret",
         "A configured credential secret could not be resolved.",
+        input.grantKind,
       );
       if (input.requireResolved) {
         throw new ToolGatewayHttpError(
@@ -5259,6 +5267,7 @@ export function createToolGatewayService(
           : grantRef.configPath;
       headerCredentialVersions.push(
         await resolveConnectedCredentialVersion(connection, {
+          grantKind: grant.kind,
           secretId: grantRef.secretId,
           versionSelector: grantRef.versionSelector,
           configPath,
@@ -5280,6 +5289,7 @@ export function createToolGatewayService(
       const typedRef = ref as ToolCredentialSecretRef;
       credentialSecretVersions.push(
         await resolveConnectedCredentialVersion(connection, {
+          grantKind: grant.kind,
           secretId: typedRef.secretId,
           versionSelector: typedRef.versionSelector,
           configPath: typedRef.configPath,
@@ -8560,8 +8570,7 @@ export function createToolGatewayService(
       }
     };
     const markCallHealth = (status: Parameters<typeof markRemoteConnectionHealth>[1], message: string) =>
-      (grant.kind === "user" && connection.credentialPolicy !== "per_user") || (workspaceTarget && status !== "ok")
-        ? Promise.resolve() : markRemoteConnectionHealth(connection, status, message);
+      workspaceTarget && status !== "ok" ? Promise.resolve() : markRemoteConnectionHealth(connection, status, message, grant.kind);
     if (connection.config.sourceTemplateKey === "google-workspace"
       && (!workspaceTarget || !isGoogleWorkspaceToolGranted(entry.toolName, googleWorkspaceGrantedScopes(grant)))) {
       throw new ToolGatewayHttpError(403, "This Google action needs a permission you have not granted. Reconnect Google Workspace to change access.", "oauth_insufficient_scope");
