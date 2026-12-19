@@ -4,10 +4,13 @@ import { resolve } from "node:path";
 const agentsPath = "AGENTS.md";
 const manifestPath = "fork-wins.manifest.json";
 const sectionHeading = "## Fork-wins rules (upstream sync guardrails)";
+const slugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const input = { title: "Fork-wins guard inputs" };
 let failed = false;
 
-function fail({ rule, title }, problem, file) {
-  console.error(`FORK-WINS FAIL rule ${rule} "${title}": ${problem} (${file})`);
+function fail({ id, title }, problem, file) {
+  const prefix = id ? `FORK-WINS FAIL ${id}` : "FORK-WINS FAIL rule-inputs";
+  console.error(`${prefix} "${title}": ${problem} (${file})`);
   failed = true;
 }
 
@@ -27,16 +30,17 @@ function parseRules(agents) {
 
   const rules = [];
   for (const line of lines.slice(start + 1)) {
-    if (/^#{1,2}\s/.test(line)) break;
-    const numbered = /^(\d+)\.\s+(.*)$/.exec(line);
-    if (numbered) {
-      const title = /^\*\*(.+?)\*\*\s*$/.exec(numbered[2])?.[1];
-      const rule = Number(numbered[1]);
-      if (!title) {
-        fail({ rule, title: numbered[2] }, "expected a bold rule title", agentsPath);
+    if (/^#{1,2}(?:\s|$)/.test(line)) break;
+    if (/^\d+\.\s+\*\*/.test(line)) {
+      fail(input, `numbered rule must use a slug heading: ${line}`, agentsPath);
+    } else if (/^ {0,3}###(?:\s|$)/.test(line)) {
+      const heading = /^### `([^`]*)`: (\S.*)$/.exec(line.trimEnd());
+      if (!heading || !slugPattern.test(heading[1])) {
+        fail(input, `missing or malformed slug heading: ${line}`, agentsPath);
         continue;
       }
-      rules.push({ rule, title, body: "" });
+      const [, id, title] = heading;
+      rules.push({ id, title, body: "" });
     } else if (rules.length > 0) {
       rules.at(-1).body += `\n${line}`;
     }
@@ -150,12 +154,11 @@ function checkArtifacts(rule, entry) {
 }
 
 function check() {
-  const input = { rule: 0, title: "Fork-wins guard inputs" };
   const agents = read(agentsPath, input);
   const manifest = read(manifestPath, input);
   if (agents === null || manifest === null) return;
   const rules = parseRules(agents);
-  if (!rules.length) fail(input, "no numbered rules in the fork-wins section", agentsPath);
+  if (!rules.length) fail(input, "no slug headings in the fork-wins section", agentsPath);
   let entries;
   try {
     entries = JSON.parse(manifest);
@@ -165,32 +168,35 @@ function check() {
     return;
   }
 
-  const byRule = new Map();
+  const byId = new Map();
   for (const entry of entries) {
-    if (!Number.isSafeInteger(entry?.rule) || entry.rule < 1 ||
-        typeof entry.title !== "string" || !entry.title) {
-      fail(input, "manifest entry must have a positive rule number and nonempty title", manifestPath);
+    if (typeof entry?.id !== "string" || !slugPattern.test(entry.id) ||
+        typeof entry.title !== "string" || !entry.title.trim()) {
+      fail(input, "manifest entry must have a valid slug id and nonempty title", manifestPath);
       continue;
     }
-    if (byRule.has(entry.rule)) fail(entry, "duplicate manifest rule number", manifestPath);
-    byRule.set(entry.rule, entry);
-    if (!rules.some(({ rule, title }) => rule === entry.rule && title === entry.title)) {
-      fail(entry, "manifest entry has no matching rule number and title", agentsPath);
-    }
+    if (byId.has(entry.id)) fail(entry, "duplicate manifest id", manifestPath);
+    byId.set(entry.id, entry);
   }
+
   const seen = new Set();
   for (const rule of rules) {
-    if (seen.has(rule.rule)) fail(rule, "duplicate rule number", agentsPath);
-    seen.add(rule.rule);
-    const entry = byRule.get(rule.rule);
-    if (entry?.title !== rule.title) {
-      fail(rule, "missing manifest entry with matching rule number and title", manifestPath);
+    if (seen.has(rule.id)) fail(rule, "duplicate rule slug", agentsPath);
+    seen.add(rule.id);
+    const entry = byId.get(rule.id);
+    if (!entry) {
+      fail(rule, "missing manifest entry", manifestPath);
+    } else if (entry.title !== rule.title) {
+      fail(rule, `manifest title mismatch: "${entry.title}"`, manifestPath);
     } else {
       checkArtifacts(rule, entry);
     }
   }
+  for (const entry of byId.values()) {
+    if (!seen.has(entry.id)) fail(entry, "manifest entry has no matching rule", agentsPath);
+  }
   if (!failed) {
-    for (const { rule, title } of rules) console.log(`FORK-WINS OK rule ${rule} "${title}"`);
+    for (const { id, title } of rules) console.log(`FORK-WINS OK ${id} "${title}"`);
   }
 }
 
