@@ -42,7 +42,7 @@ import {
   issues,
   nativeRunFinalizations,
 } from "@paperclipai/db";
-import { hasConversationContinuationPolicy } from "../../../services/conversation-continuation.js";
+import { hasConversationContinuationPolicy, isRetryableHermesCancellation } from "../../../services/conversation-continuation.js";
 import { readQueuedInteractionResponse } from "../../../services/queued-interaction-response.js";
 import { legacyExecutionNeedsReconciliationWithEvidence } from "../../../services/legacy-execution-recovery.js";
 import {
@@ -125,7 +125,7 @@ function toRequestedByActorType(value: string | null): "user" | "agent" | "syste
   return value === "user" || value === "agent" || value === "system" ? value : null;
 }
 
-function toRunSnapshot(row: ReleaseRun): RunSnapshot {
+function toRunSnapshot(row: ReleaseRun | HeartbeatRunRow): RunSnapshot {
   const configurationIncompletePayload = parseObject(parseObject(row.resultJson).configurationIncomplete);
   return {
     id: row.id,
@@ -133,6 +133,7 @@ function toRunSnapshot(row: ReleaseRun): RunSnapshot {
     agentId: row.agentId,
     status: row.status,
     runtimeMode: row.runtimeMode,
+    retryableProviderCancellation: "runnerProfileJson" in row && isRetryableHermesCancellation(row),
     conversationContinuation: row.runtimeMode === "legacy" && hasConversationContinuationPolicy(row.resultJson),
     errorCode: row.errorCode,
     responsibleUserId: row.responsibleUserId,
@@ -1673,7 +1674,8 @@ export function createPostgresWakeQueueAdapter(db: Db, deps: WakeQueuePostgresAd
         const executionBlocker = await getExecutionBlocker(tx, issueRow.companyId, issueRow.id);
         const recoveryOnly = Boolean(executionBlocker &&
           executionBlocker.cause === "execution_owner_active" && executionBlocker.runId === run.id &&
-          runSnapshot.conversationContinuation && ["failed", "timed_out", "interrupted"].includes(run.status));
+          runSnapshot.conversationContinuation &&
+          (["failed", "timed_out", "interrupted"].includes(run.status) || runSnapshot.retryableProviderCancellation));
         if (executionBlocker && !recoveryOnly) {
           return { outcome: { kind: "released" }, postCommitEffects: [], run: runSnapshot };
         }
@@ -1684,7 +1686,7 @@ export function createPostgresWakeQueueAdapter(db: Db, deps: WakeQueuePostgresAd
         // Explicit retry admission requires the exact source's task claim.
         // Preserve it only when the existing queue-first recovery policy
         // requests that retry. The clear/restore stays inside this task lock.
-        if (run.runtimeMode === "legacy" && ["failed", "timed_out"].includes(run.status) &&
+        if (run.runtimeMode === "legacy" && (["failed", "timed_out"].includes(run.status) || runSnapshot.retryableProviderCancellation) &&
             run.contextSnapshot?.explicitUserContinuation && issueRow.executionRunId === run.id &&
             result.postCommitEffects.some(effect => effect.kind === "conversation_retry_requested" && effect.runId === run.id)) {
           await tx.update(issues).set({ executionRunId: run.id,

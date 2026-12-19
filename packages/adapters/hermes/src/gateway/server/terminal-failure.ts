@@ -145,12 +145,9 @@ export function classifyTerminalFailure(
 }
 
 /**
- * Remote hermes_gateway runs have no local host PID; require either a saved
- * terminal gateway status or a pre-request configuration failure (returned
- * before any outbound fetch). Outbound create_run HTTP 429/5xx and transport
- * failures intentionally fail closed because redirect-following fetch or an
- * intermediary may have already created the remote run and retries mint a new
- * Idempotency-Key.
+ * Gateway runs have no local PID. Accept terminal status, configuration
+ * failure, or gateway unavailability at creation. Other create failures
+ * and lost streams leave the remote execution outcome uncertain.
  */
 export function hasHermesGatewayTerminalStopProof(
   resultJson: Record<string, unknown> | null | undefined,
@@ -160,5 +157,8 @@ export function hasHermesGatewayTerminalStopProof(
   const status = nonEmpty(result.status)?.toLowerCase() ?? "";
   if (TERMINAL_STOP_STATUSES.has(status)) return true;
   const connectionFailure = asRecord(result.connectionFailure);
-  return connectionFailure?.provider === "hermes_gateway" && connectionFailure?.operation === "configuration";
+  return connectionFailure?.provider === "hermes_gateway" && (
+    connectionFailure.operation === "configuration" ||
+    (connectionFailure.operation === "create_run" && connectionFailure.reason === "remote_unavailable")
+  );
 }

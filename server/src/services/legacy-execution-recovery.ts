@@ -22,7 +22,7 @@ import { randomUUID } from "node:crypto";
 import { and, desc, eq, getTableColumns, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { environmentLeases, heartbeatRunEvents, heartbeatRuns, issueRecoveryActions, issues, nativeRunFinalizations, type Db } from "@paperclipai/db";
 import { executionStartedEventPredicate, isPreDispatchResourceWait } from "./pre-dispatch-execution-evidence.js";
-import { readRunCancellation } from "./run-cancellation.js";
+import { cancellationResultJson, readRunCancellation } from "./run-cancellation.js";
 import { hasRemoteTerminationReceipt } from "./remote-execution-termination.js";
 import { issueRecoveryActionService } from "./issue-recovery-actions.js";
 import { parseIssueExecutionState } from "./issue-execution-policy.js";
@@ -215,6 +215,19 @@ export async function terminalizeLegacyExecution(input: {
         return unchanged;
       if (!task || !decisionOwner(task, unchanged, 0).owns) return unchanged;
       if (await findRecordedLegacyDecision(tx as unknown as Db, run, task.id, unchanged.resultJson)) return unchanged;
+    }
+    // Recheck against the locked row if a Stop landed after the lifecycle read.
+    const stopRequested = readRunCancellation(current.resultJson)?.expected ||
+      (current.resultJson?.executionCancellation as { state?: unknown } | undefined)?.state === "requested";
+    if (stopRequested && status === "failed" && current.status === "running" && !input.recordRestoreFailureOnly) {
+      const failure = patch?.resultJson?.connectionFailure as Record<string, unknown> | undefined;
+      // Stop owns settlement. Report the lost conditional write so completion
+      // cannot run the transient failure scheduler against stale evidence.
+      if (failure?.provider === "hermes_gateway" && failure.operation === "create_run" &&
+          failure.reason === "remote_unavailable") return null;
+    }
+    if (stopRequested && status === "cancelled" && readRunCancellation(patch?.resultJson)?.source === "provider") {
+      patch = { ...patch, resultJson: cancellationResultJson({ ...run, ...current }, status, patch?.resultJson) };
     }
     if (patch?.resultJson !== undefined) patch = { ...patch,
       resultJson: preserveWorkspaceRestoreRecoveryMetadata(current.resultJson,

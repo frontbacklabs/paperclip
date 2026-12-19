@@ -1,4 +1,5 @@
 import { hasHermesGatewayTerminalStopProof } from "@paperclipai/hermes-paperclip-adapter/gateway/server";
+import { readRunCancellation } from "./run-cancellation.js";
 import { hasRequiredWorkspaceRecovery } from "./workspace-restore-recovery-state.js";
 import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { environmentLeases, heartbeatRunEvents, heartbeatRuns, issueRecoveryActions, type Db } from "@paperclipai/db";
@@ -30,6 +31,25 @@ export function isConversationContinuationEligible(
   if (!isConversationAdapter(adapterType)) return false;
   if (adapterType === "hermes_gateway") return hasHermesGatewayTerminalStopProof(resultJson);
   return true;
+}
+
+export function isUnexpectedHermesGatewayCancellation(
+  adapterType: string,
+  resultJson: Record<string, unknown> | null | undefined,
+): boolean {
+  if (adapterType !== "hermes_gateway") return false;
+  const cancellation = readRunCancellation(resultJson);
+  return cancellation?.source === "provider" && cancellation.expected === false;
+}
+
+/** Only a settled gateway cancellation may enter the ordinary failure retry path. */
+export function isRetryableHermesCancellation(
+  run: Pick<typeof heartbeatRuns.$inferSelect, "status" | "runtimeMode" | "resultJson" | "runnerProfileJson">,
+): boolean {
+  return run.status === "cancelled" && run.runtimeMode === "legacy" &&
+    !run.resultJson?.executionCancellation && hasConversationContinuationPolicy(run.resultJson) &&
+    isUnexpectedHermesGatewayCancellation(claimedAdapterType(run) ?? "", run.resultJson) &&
+    hasHermesGatewayTerminalStopProof(run.resultJson);
 }
 
 export const CONVERSATION_CONTINUATION_POLICY = "continue_conversation_v1";
