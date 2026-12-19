@@ -890,7 +890,8 @@ export function mapFinalResultForTest(input: {
     : { errorFamily: null, retryNotBefore: null, gatewayShutdown: false };
   const effectiveSignal = terminalClassification.gatewayShutdown ? null : mapped.signal;
   const effectiveErrorCode = terminalClassification.gatewayShutdown ? "hermes_gateway_run_failed" : mapped.errorCode;
-  const resultStatus = terminalClassification.gatewayShutdown ? "interrupted" : input.terminal.status;
+  const normalizedStatus = input.terminal.status === "canceled" ? "cancelled" : input.terminal.status;
+  const resultStatus = terminalClassification.gatewayShutdown ? "interrupted" : normalizedStatus;
   return {
     exitCode: mapped.exitCode,
     signal: effectiveSignal,
