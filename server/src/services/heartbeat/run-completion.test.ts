@@ -2543,6 +2543,27 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
     }
   });
 
+  it("honors the initial board Stop fence before structured cancellation exists", async () => {
+    const { cancellationResultJson } = await import("../run-cancellation.js");
+    const { terminalizeLegacyExecution, legacyExecutionNeedsReconciliation } = await import("../legacy-execution-recovery.js");
+    const f = await fixture({ runnerProfileJson: { adapterDispatch: { adapterType: "hermes_gateway" } } },
+      `HS${randomUUID().slice(0, 6)}`);
+    const provider = cancellationResultJson(f.run, "cancelled", {
+      status: "cancelled", conversationContinuation: "continue_conversation_v1",
+    });
+    await db.update(heartbeatRuns).set({ resultJson: {
+      cancelledByActorType: "user", cancelledByUserId: "board-user", executionCancellation: { state: "requested" },
+    } }).where(eq(heartbeatRuns.id, f.run.id));
+    const settled = await terminalizeLegacyExecution({
+      db, run: f.run, status: "cancelled", patch: { resultJson: provider, finishedAt: new Date() },
+    });
+    expect(settled?.resultJson?.cancellation).toMatchObject({
+      source: "operator", expected: true, initiator: { id: "board-user" },
+    });
+    expect(settled?.resultJson?.conversationContinuation).toBeUndefined();
+    expect(legacyExecutionNeedsReconciliation(settled!)).toBe(true);
+  });
+
   it("keeps a board Stop that wins after Hermes provider cancellation was classified", async () => {
     const { cancellationResultJson, requestedRunCancellation } = await import("../run-cancellation.js");
     const { terminalizeLegacyExecution, legacyExecutionNeedsReconciliation } = await import("../legacy-execution-recovery.js");

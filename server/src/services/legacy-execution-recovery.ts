@@ -223,7 +223,8 @@ export async function terminalizeLegacyExecution(input: {
     }
     // Recheck against the locked row if a Stop landed after the lifecycle read.
     if (status === "cancelled" && readRunCancellation(patch?.resultJson)?.source === "provider" &&
-        readRunCancellation(current.resultJson)?.expected) {
+        (readRunCancellation(current.resultJson)?.expected ||
+          (current.resultJson?.executionCancellation as { state?: unknown } | undefined)?.state === "requested")) {
       patch = { ...patch, resultJson: cancellationResultJson({ ...run, ...current }, status, patch?.resultJson) };
     }
     if (patch?.resultJson !== undefined) patch = { ...patch,
