@@ -1,6 +1,61 @@
 [
   {
-    "rule": 1,
+    "id": "chat-presend-retry",
+    "formerlyRule": 16,
+    "title": "Chat publication pre-send failures retry instead of delivery_unknown.",
+    "files": {
+      "server/src/services/chat-channels/publications/worker.ts": [
+        {
+          "text": "let providerInvocation: \"possible\" | \"not_started\" = \"not_started\"",
+          "scope": "processSelectedPublication"
+        },
+        {
+          "text": "providerInvocation = \"possible\"",
+          "scope": "processSelectedPublication"
+        },
+        {
+          "text": "const sent = await postSafePublication(",
+          "scope": "processSelectedPublication"
+        },
+        {
+          "text": "credentialLease ?? publicationLease,\n            providerInvocation,",
+          "scope": "processSelectedPublication"
+        }
+      ],
+      "server/src/services/chat-channels/publication-replacement.ts": [
+        {
+          "text": "retryTransientCommitConflict(() => db.transaction(",
+          "scope": "runOwnershipMilestoneSupersessionReason"
+        },
+        {
+          "text": ".for(\"no key update\")",
+          "scope": "runOwnershipMilestoneSupersessionReason"
+        },
+        {
+          "text": ".for(\"update\")",
+          "scope": "runOwnershipMilestoneSupersessionReason"
+        }
+      ],
+      "server/src/services/chat-channels/transient-conflict-retry.ts": [
+        "TRANSIENT_CONFLICT_ATTEMPTS = 4",
+        "code === \"40P01\" || code === \"40001\"",
+        "!isTransientCommitConflict(error)",
+        "TRANSIENT_CONFLICT_RETRY_DELAY_MS * attempt"
+      ]
+    },
+    "tests": {
+      "server/src/__tests__/chat-channels/slack-interactions-and-files.integration.test.ts": [
+        "backs off before provider invocation when %s throws",
+        "keeps ambiguous Slack delivery unknown after provider invocation",
+        "retries a milestone snapshot after %s",
+        "propagates a non-transient milestone snapshot error immediately",
+        "allows issue key share while a milestone snapshot waits for the run"
+      ]
+    }
+  },
+  {
+    "id": "deploy-release-tags",
+    "formerlyRule": 1,
     "title": "Deploy branches track upstream release tags, never upstream master.",
     "files": {},
     "tests": {},
@@ -8,7 +63,628 @@
     "reason": "Release tags and deployment policy are managed outside this repository's CI."
   },
   {
-    "rule": 2,
+    "id": "dismissed-interaction-reminders",
+    "formerlyRule": 4,
+    "title": "Human-dismissed interaction reminders stay out of inbox and needs-you surfaces.",
+    "files": {
+      "server/src/services/issue-question-context.ts": [
+        {
+          "scope": "inboxVisibleIssueInteractionCondition",
+          "text": "${issueThreadInteractions.dismissedAt} is null"
+        }
+      ],
+      "server/src/services/attention-source-lanes.ts": [
+        "inboxVisibleIssueInteractionCondition()",
+        "closed_issue.status in ('done', 'cancelled')"
+      ],
+      "server/src/services/issue-participation.ts": [
+        "inboxVisibleIssueInteractionCondition()"
+      ],
+      "server/src/services/issues.ts": [
+        "inboxVisible: sql<boolean>`${inboxVisibleIssueInteractionCondition()}`"
+      ]
+    },
+    "tests": {
+      "server/src/__tests__/issue-blocker-attention.test.ts": [
+        "excludes dismissed and terminal interactions from blocked inbox attention"
+      ],
+      "server/src/__tests__/issues-unread-inbox.test.ts": [
+        "preserves pending request audience, self-creator, dismissal and completion rules"
+      ]
+    }
+  },
+  {
+    "id": "fork-wins-guard",
+    "formerlyRule": 11,
+    "title": "The fork-wins guard and its manifest stay in sync with these rules.",
+    "files": {
+      "scripts/check-fork-wins.mjs": [
+        "fork-wins.manifest.json",
+        "FORK-WINS FAIL rule"
+      ],
+      "fork-wins.manifest.json": [],
+      ".github/workflows/fork-wins.yml": [
+        "  fork-wins:",
+        "runs-on: ubuntu-latest",
+        "types: [opened, synchronize, reopened, edited]",
+        "node --test scripts/check-fork-wins.test.mjs",
+        "node scripts/check-fork-wins.mjs"
+      ]
+    },
+    "tests": {
+      "scripts/check-fork-wins.test.mjs": [
+        "passes when rules, scoped symbols, and tests are present",
+        "fails with the rule name if a scoped literal is missing from its function",
+        "fails if the exact test title is missing",
+        "finds scoped literals after multiline destructured parameters",
+        "accepts a parameterized test's literal title template",
+        "does not count skipped or todo tests as regression coverage",
+        "fails if a documented regression test file is not in the manifest",
+        "fails if an AGENTS rule has no manifest entry",
+        "fails if a manifest entry has no AGENTS rule",
+        "fails if the manifest and AGENTS rule titles differ"
+      ]
+    }
+  },
+  {
+    "id": "hermes-issue-probes",
+    "formerlyRule": 14,
+    "title": "Hermes gateway probes only issue-strategy conversations before sending a fresh prompt.",
+    "files": {
+      "packages/adapters/hermes/src/gateway/server/execute.ts": [
+        {
+          "text": "strategy === \"issue\" && sessionKey && !hasRuntimeSession",
+          "scope": "execute"
+        },
+        {
+          "text": "probeHermesConversation(",
+          "scope": "execute"
+        },
+        {
+          "text": "conversation.resumed",
+          "scope": "buildInput"
+        },
+        "hermes_conversation_probe",
+        "hermes_conversation_resumed"
+      ]
+    },
+    "tests": {
+      "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
+        "resumes a found Hermes conversation for the issue session key without saved runtime state",
+        "keeps the first issue brief in an agent-scoped conversation without saved runtime state",
+        "resumes an agent-scoped conversation with saved runtime state and keeps its session handoff",
+        "preserves the full prompt when the Hermes conversation returns 404",
+        "dispatches with the full prompt after a Hermes conversation probe %s",
+        "skips the Hermes conversation probe when the runtime session id is set",
+        "skips the Hermes conversation probe for the %s strategy and keeps the full prompt",
+        "classifies the Hermes conversation with end reason %s and %i messages as %s",
+        "reports Hermes conversation probe state %s in the terminal result and stdout",
+        "keeps a configured input override when the Hermes conversation is found"
+      ]
+    }
+  },
+  {
+    "id": "hermes-reply-20k-chars",
+    "formerlyRule": 7,
+    "title": "Hermes run replies keep up to 20,000 characters.",
+    "files": {
+      "packages/adapters/hermes/src/shared/run-summary.ts": [
+        "HERMES_RUN_SUMMARY_MAX_CHARS = 20_000;",
+        "sliceHermesRunSummary"
+      ],
+      "packages/adapters/hermes/src/gateway/server/execute.ts": [
+        "summary: sliceHermesRunSummary(output)"
+      ],
+      "packages/adapters/hermes/src/server/execute.ts": [
+        "executionResult.summary = sliceHermesRunSummary(parsed.response);"
+      ]
+    },
+    "tests": {
+      "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
+        "keeps a %d-character completed output summary at %d characters",
+        "does not split a surrogate pair at the summary cutoff"
+      ],
+      "packages/adapters/hermes/src/server/execute.onspawn.test.ts": [
+        "keeps a %d-character Hermes response summary at %d characters",
+        "does not split a surrogate pair at the summary cutoff"
+      ]
+    }
+  },
+  {
+    "id": "hermes-stop-proof",
+    "formerlyRule": 10,
+    "title": "Hermes gateway adapter honors operator cancellation with provider stop proof.",
+    "files": {
+      "packages/adapters/hermes/src/gateway/server/execute.ts": [
+        "await ctx.onCancellationReady?.();",
+        "/v1/runs/${encodeURIComponent(input.runId)}/stop",
+        "proof: \"provider_api_stop_receipt\"",
+        "STOP_GRACE_MS",
+        "const outcome = await Promise.race([\n    state.terminalPromise,\n    timeoutPromise,\n    ...(cancellationPromise ? [cancellationPromise] : []),"
+      ]
+    },
+    "tests": {
+      "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
+        "stops the remote run and returns terminal proof on operator cancellation",
+        "returns no terminal status proof when the gateway never confirms cancellation",
+        "aborts a stalled operator stop request inside the cancellation grace budget",
+        "aborts a stalled final-status read inside the cancellation grace budget",
+        "keeps reading final status past two seconds when grace remains"
+      ],
+      "server/src/services/explicit-native-continuation.test.ts": [
+        "admits a queued-comment Interrupt with no live target behind a resolved Hermes no-replay hold",
+        "keeps a queued legacy Hermes Interrupt deferred until the newer run has verified stop proof"
+      ]
+    }
+  },
+  {
+    "id": "hermes-usage-deltas",
+    "formerlyRule": 6,
+    "title": "Hermes gateway session usage fallback uses cumulative-counter deltas.",
+    "files": {
+      "packages/adapters/hermes/src/gateway/server/execute.ts": [
+        "resolveTerminalSessionId",
+        "fetchSessionUsage",
+        "/sessions/${encodeURIComponent(sessionId)}",
+        "sessionUsageSnapshot",
+        "runtimeProvider",
+        "resolveRuntimeBilling"
+      ],
+      "packages/adapters/hermes/src/gateway/server/session-usage.ts": [
+        "parseHermesSessionStats",
+        "cacheDeltaForSession"
+      ],
+      "packages/adapters/hermes/src/gateway/server/index.ts": [
+        "sessionCodec",
+        "...(sessionUsageSnapshot ? { sessionUsageSnapshot } : {})"
+      ]
+    },
+    "tests": {
+      "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
+        "does not fetch run status or session stats when terminal runtime and cache tokens are complete",
+        "keeps terminal runtime identity authoritative when session stats are fetched for missing cache tokens",
+        "fills model and billing from session stats and runtimeProvider when runtime is absent",
+        "resolves the session id from run status when the SSE terminal omits it",
+        "uses a polled terminal session id without another run-status lookup",
+        "keeps the first cache split unknown, stores a snapshot, then reports the follow-up delta",
+        "keeps the cache split unknown when a shared session includes intervening work",
+        "keeps the cache split unknown when Hermes rotates the session id",
+        "keeps the cache split unknown when any cumulative delta is negative",
+        "treats malformed session stats JSON as unenriched without failing the run",
+        "keeps the run successful and unenriched when the session stats fetch fails"
+      ]
+    }
+  },
+  {
+    "id": "interaction-card-bluf",
+    "formerlyRule": 8,
+    "title": "Agent-authored person-addressed interaction cards must open with the BLUF.",
+    "files": {
+      "server/src/services/card-bluf.ts": [
+        "hasCardBluf",
+        "hasRequiredCardBluf",
+        "card_bluf_required"
+      ],
+      "server/src/routes/issues.ts": [
+        "enforceCardBluf: req.actor.type === \"agent\""
+      ],
+      "server/src/services/issue-thread-interactions.ts": [
+        "options.enforceCardBluf",
+        "!hasRequiredCardBluf(normalizedData)"
+      ],
+      "server/src/services/plugin-host-services.ts": [
+        "enforceCardBluf: params.authorAgentId != null"
+      ],
+      "server/src/services/native-runtime/paperclip-runner-tool-authority.ts": [
+        "request_human_input",
+        "enforceCardBluf: true"
+      ]
+    },
+    "tests": {
+      "server/src/services/card-bluf.test.ts": [
+        "accepts card.py's exact output with details below it",
+        "rejects a missing %s line"
+      ],
+      "server/src/__tests__/issue-thread-interaction-routes.test.ts": [
+        "rejects an agent chat question whose person addressee is server-inferred when the BLUF is missing",
+        "creates a board user card addressed to a person without the BLUF"
+      ],
+      "server/src/__tests__/issue-thread-interactions-service.test.ts": [
+        "applies the BLUF gate to a server-inferred chat question recipient"
+      ],
+      "server/src/__tests__/agent-interaction-mutations.test.ts": [
+        "enforces the BLUF for plugin-created person cards authored by an agent"
+      ],
+      "server/src/services/native-runtime/paperclip-runner-tool-authority.test.ts": [
+        "requires the BLUF for native questions addressed to a chat owner"
+      ],
+      "server/src/services/native-runtime/paperclip-control-plane-port.test.ts": [
+        "projects a native Codex chat question without a form description"
+      ]
+    }
+  },
+  {
+    "id": "no-dependabot-config",
+    "formerlyRule": 15,
+    "title": "The fork has no Dependabot version-update config.",
+    "files": {},
+    "tests": {},
+    "absentFiles": [
+      ".github/dependabot.yml"
+    ]
+  },
+  {
+    "id": "oauth-reconsent-refresh",
+    "formerlyRule": 5,
+    "title": "OAuth reconsent resets the default organization grant's refresh lifecycle.",
+    "files": {
+      "server/src/services/tool-access/connections/organization-grant.ts": [
+        "ensureDefaultOrganizationGrant",
+        {
+          "scope": "providerTenantWithOauth",
+          "text": "delete carriedOauth.refreshLease;"
+        },
+        {
+          "scope": "providerTenantWithOauth",
+          "text": "delete carriedOauth.accessTokenExpiresAt;"
+        },
+        {
+          "scope": "providerTenantWithOauth",
+          "text": "delete carriedOauth.refreshedAt;"
+        }
+      ],
+      "server/src/services/tool-access/oauth/client-settings.ts": [
+        "oauthGrantExpiresAtMs",
+        "accessTokenExpiresAt"
+      ],
+      "server/src/services/tool-access/oauth/refresh-leases.ts": [
+        "acquireOAuthGrantRefreshLease",
+        "oauth_refresh_outcome_unknown"
+      ]
+    },
+    "tests": {
+      "server/src/__tests__/tool-access-oauth-protocol.integration.test.ts": [
+        "reconnecting organization OAuth drops stale refresh lease state before token use"
+      ]
+    }
+  },
+  {
+    "id": "pr-reference-links",
+    "formerlyRule": 9,
+    "title": "Agent-authored bare frontbacklabs PR references are stored as markdown links.",
+    "files": {
+      "server/src/services/pr-ref-autolink.ts": [
+        "autolinkPrRefs(",
+        "autolinkPrRefsForAgent",
+        "sliceUtf16WholeCharacters"
+      ],
+      "server/src/services/issue-comment-writes.ts": [
+        "insertIssueComment",
+        "const body = autolinkPrRefsForAgent("
+      ],
+      "server/src/routes/headless-channels-schemas.ts": [
+        "body: autolinkPrRefsForAgent(",
+        "updates.description = autolinkPrRefsForAgent(",
+        "sliceUtf16WholeCharacters("
+      ],
+      "server/src/services/headless-comment-group-commit.ts": [
+        "body: autolinkPrRefsForAgent(",
+        "sliceUtf16WholeCharacters("
+      ],
+      "server/src/services/headless-events-schedules-interactions.ts": [
+        "body: autolinkPrRefsForAgent(",
+        "description: autolinkPrRefsForAgent("
+      ],
+      "server/src/services/headless-task-dependencies.ts": [
+        "body: autolinkPrRefsForAgent("
+      ],
+      "server/src/services/headless-task-queue.ts": [
+        "body: autolinkPrRefsForAgent("
+      ],
+      "server/src/services/headless-task-workflows.ts": [
+        "body: autolinkPrRefsForAgent("
+      ],
+      "server/src/services/agent-chat-messages.ts": [
+        "sendAgentChatMessage",
+        "bodyMaxLength: 20_000"
+      ],
+      "server/src/services/issues.ts": [
+        "description: autolinkPrRefsForAgent(",
+        "issueData.description = autolinkPrRefsForAgent("
+      ],
+      "server/src/services/headless-post-group-commit.ts": [
+        "const storedDescription = autolinkPrRefsForAgent(",
+        "sliceUtf16WholeCharacters("
+      ],
+      "server/src/services/headless-labels-batch.ts": [
+        "description: autolinkPrRefsForAgent(",
+        "sliceUtf16WholeCharacters("
+      ],
+      "server/src/services/issue-thread-interactions.ts": [
+        "isEquivalentCreateRequest",
+        "autolinkCreateInteractionPayloadPrRefs(",
+        "autolinkPrRefsWithinLimit(",
+        "detailsMarkdown",
+        "const description = autolinkPrRefsWithinLimit("
+      ]
+    },
+    "tests": {
+      "server/src/__tests__/pr-ref-autolink.test.ts": [
+        "rewrites a plain bare ref",
+        "leaves refs inside bare URLs and autolinks untouched",
+        "does not split a surrogate pair at the UTF-16 cutoff"
+      ],
+      "server/src/__tests__/canonical-issue-structured-parity.test.ts": [
+        "stores agent-authored PR references as markdown links and leaves board-authored comments verbatim"
+      ],
+      "server/src/__tests__/issue-thread-interactions-service.test.ts": [
+        "autolinks canonical question-set descriptions for agent-authored cards only",
+        "autolinks confirmation detailsMarkdown while leaving raw prompt and labels untouched",
+        "replays an accepted confirmation stored before agent markdown was autolinked"
+      ]
+    }
+  },
+  {
+    "id": "provider-quota-backoff",
+    "formerlyRule": 12,
+    "title": "Provider-quota failures use persisted errorFamily and per-issue exponential backoff.",
+    "files": {
+      "packages/adapters/hermes/src/gateway/server/terminal-failure.ts": [
+        "parseProviderQuotaResetNotBefore",
+        { "text": "errorFamily === \"provider_quota\" ? parseProviderQuotaResetNotBefore(errorMessage, nowMs) : null", "scope": "classifyTerminalFailure" }
+      ],
+      "server/src/services/provider-quota-reset.ts": [
+        "PROVIDER_QUOTA_BACKOFF_BASE_MS = 15 * 60_000",
+        "PROVIDER_QUOTA_BACKOFF_MAX_MS = 2 * 60 * 60_000",
+        "computeProviderQuotaBackoffMs",
+        "computeProviderQuotaRetryAt",
+        "countConsecutiveProviderQuotaRuns",
+        "readHeartbeatRunErrorFamily"
+      ],
+      "server/src/services/provider-quota-backoff.ts": [
+        "countConsecutiveProviderQuotaFailures"
+      ],
+      "server/src/services/heartbeat/retries.ts": [
+        { "text": "computeProviderQuotaRetryAt(", "scope": "scheduleBoundedRetryForRun" },
+        { "text": "parseProviderQuotaClockReset(", "scope": "readTransientRecoveryContractFromRun" }
+      ],
+      "server/src/services/recovery/service.ts": [
+        "const isPersistedProviderQuota = readHeartbeatRunErrorFamily(latestRun) === \"provider_quota\";",
+        "readHeartbeatRunErrorFamily(latestRun) === \"provider_quota\"",
+        "computeProviderQuotaRetryAt({"
+      ],
+      "server/src/services/continuation-cause.ts": [
+        { "text": "readHeartbeatRunErrorFamily(run) === \"provider_quota\"", "scope": "continuationCauseIsSystemOwned" },
+        { "text": "coalesce(${column(\"result_json\")}->>'errorFamily', '') <> 'provider_quota'", "scope": "continuationCauseIsSystemOwnedSql" }
+      ],
+      "server/src/services/recovery/sweep-saved-work-continuation.ts": [
+        "resultJson: heartbeatRuns.resultJson"
+      ],
+      "server/src/services/recovery/assigned-work-sweep.ts": [
+        { "text": "readHeartbeatRunErrorFamily(latestRun) === \"provider_quota\"", "scope": "claimContinuation" },
+        { "text": "computeProviderQuotaRetryAt(", "scope": "claimContinuation" }
+      ]
+    },
+    "tests": {
+      "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
+        "extracts provider_quota and stated reset retryNotBefore from verbatim weekly-limit 429 error without payload retry_not_before"
+      ],
+      "server/src/services/provider-quota-reset.test.ts": [
+        "classifies hermes_gateway_run_failed with resultJson.errorFamily provider_quota using min(reset, backoff)",
+        "uses stated reset when sooner than backoff and never parks past the stated reset"
+      ],
+      "server/src/__tests__/heartbeat-retry-scheduling.test.ts": [
+        "backs off consecutive hermes_gateway provider_quota retries per issue (15m, 30m, 1h, 2h cap), respects sooner reset, and resets after success"
+      ]
+    }
+  },
+  {
+    "id": "remote-mcp-recovery",
+    "formerlyRule": 17,
+    "title": "Isolate remote MCP call errors and recover known tools inline.",
+    "files": {
+      "server/src/services/tool-gateway.ts": [
+        "await confirmCallAuthorization();",
+        "await healthService.checkHealth(connectionId",
+        "if (!result.data.isError || connection.credentialPolicy === \"per_user\")",
+        "includeErroredRemote ? and(",
+        "await recoverRemoteTool(session, toolName)",
+        "await recoverRemoteTool(session, input.toolName, input.connectionId)",
+        "inlineHealthCooldownMs = 30_000",
+        "inlineHealthChecks.get(id)",
+        "\"connection_unhealthy\"",
+        "normalizedError instanceof RemoteHealthCheckError",
+        "normalizedError instanceof RemoteCallCancelledError && !normalizedError.dispatched",
+        "failedBeforeDispatch && !retryingMcpTaskRecordId && !retryingElicitation",
+        "connectionId: id, lastError: current.connection.lastError"
+      ]
+    },
+    "tests": {
+      "server/src/__tests__/tool-gateway-remote-errors.test.ts": [
+        "stops before dispatch when the run ends during remote recovery",
+        "keeps known tools unavailable after credential status %s",
+        "keeps the same and sibling tools usable after HTTP 500 and 403",
+        "leaves health untouched on a tool error result",
+        "recovers an errored remote connection before the next call",
+        "does not probe an errored connection for denied callers",
+        "keeps known tools unavailable after an insufficient-scope recovery probe",
+        "recovers an ask-first test call only after approval",
+        "releases the retry key when a health probe prevents dispatch",
+        "shares one failed inline check across MCP and REST test calls",
+        "rechecks an on-demand target after the 30 second cooldown",
+        "confirms HTTP %i with a failing connection check"
+      ],
+      "server/src/__tests__/mcp-tasks.test.ts": [
+        "keeps a pending task's key when health blocks collection"
+      ],
+      "server/src/__tests__/mcp-elicitation.test.ts": [
+        "runs a keyed retry again only for the same request"
+      ],
+      "server/src/__tests__/tool-gateway-oauth-and-plugins.test.ts": [
+        "keeps managed GitHub personal identity even under a legacy shared policy",
+        "keeps personal OAuth retries independent of organization discovery",
+        "refreshes customer OAuth after a session 401 without replaying the call, then uses a fresh session on explicit retry"
+      ]
+    }
+  },
+  {
+    "id": "sidebar-recents-limit",
+    "formerlyRule": 13,
+    "title": "Cap sidebar Recents at 50 and refresh only affected summaries.",
+    "files": {
+      "ui/src/lib/recent-tasks.ts": [
+        "RECENT_TASKS_DISPLAY_LIMIT = 50",
+        {
+          "text": ".slice(0, RECENT_TASKS_DISPLAY_LIMIT)",
+          "scope": "normalizeRecentTasks"
+        },
+        {
+          "text": ".slice(0, RECENT_TASKS_DISPLAY_LIMIT)",
+          "scope": "readLegacyRecords"
+        }
+      ],
+      "ui/src/hooks/useRecentTasks.ts": [
+        "entries.slice(0, RECENT_TASKS_DISPLAY_LIMIT)",
+        "...recentIds, ...pinnedTaskIds"
+      ],
+      "ui/src/lib/recent-task-summary-refresh.ts": [
+        "ids.filter(id => affected.has(id))",
+        "issuesApi.summaries(companyId, ids, { navigation: true })",
+        "client.setQueryData<IssueSummary[]>",
+        "!getPageVisibility().visible",
+        "Date.now() + AMBIENT_INVALIDATION_SPACING_MS",
+        "queryKey: batch.queryKey, exact: true"
+      ],
+      "ui/src/context/LiveUpdatesProvider.tsx": [
+        "refreshRecentTaskSummaries(queryClient, companyId, entityId, subtaskParents)"
+      ]
+    },
+    "tests": {
+      "ui/src/lib/recent-tasks.test.ts": [
+        "keeps the newest 50 of 500 stored Recents"
+      ],
+      "ui/src/hooks/useRecentTasks.test.tsx": [
+        "requests only 50 Recents plus pins from 500 stored tasks",
+        "refreshes only the affected summaries on one live issue update",
+        "defers hidden summary updates until visibility returns",
+        "spaces repeated live reads and combines pending task IDs"
+      ],
+      "ui/src/context/LiveUpdatesProvider.fanout.test.ts": [
+        "refreshes ambient lists after one normal batch when the company is quiet"
+      ]
+    }
+  },
+  {
+    "id": "stale-run-cancel",
+    "formerlyRule": 3,
+    "title": "RunId-less preservation evidence cannot crash the stale-queued-run cancel.",
+    "files": {
+      "server/src/modules/run-dispatch/adapters/postgres.ts": [
+        {
+          "scope": "deferUnstartedUserComment",
+          "text": "readNonEmptyString(preservationEvidence.runId)"
+        },
+        {
+          "scope": "deferUnstartedUserComment",
+          "text": "readNonEmptyString(preservationEvidence.sourceRunId)"
+        },
+        {
+          "scope": "deferUnstartedUserComment",
+          "text": "${heartbeatRuns.finishedAt} desc nulls last"
+        },
+        {
+          "scope": "deferUnstartedUserComment",
+          "text": "${preservationRunId}` : undefined"
+        }
+      ]
+    },
+    "tests": {
+      "server/src/modules/run-dispatch/adapters/postgres.test.ts": [
+        "defers a queued user comment when the blocking preservation action's evidence has no runId",
+        "defers a queued user comment against the stopped run named only by sourceRunId",
+        "bounds a queued user comment by the most recently finished matching run when evidence has no runId"
+      ]
+    }
+  },
+  {
+    "id": "ui-polling-throttle",
+    "formerlyRule": 18,
+    "title": "Pause background board polling and back off slow reads.",
+    "files": {
+      "ui/src/lib/page-visibility.ts": [
+        "!document.hidden",
+        "document.hasFocus()"
+      ],
+      "ui/src/lib/foreground-polling.ts": [
+        "bindBoardPolling",
+        "MAX_DELAY_MS = 60_000",
+        "SLOW_READ_MS = 5000",
+        "nextPollDelay",
+        "subscribePageVisibility",
+        "cancelRefetch: false",
+        "afterBoardPoll"
+      ],
+      "ui/src/lib/query-client.ts": [
+        "bindBoardPolling(this, pollRetry)",
+        "manageBoardInterval(defaults, pollRetry)",
+        "afterBoardPoll(this, query)"
+      ],
+      "ui/src/context/LiveUpdatesProvider.tsx": [
+        "setBoardFallback(queryClient, DISCONNECTED_POLL_INTERVAL_MS",
+        "!isBoardRead(query.queryKey",
+        "!hasBoardInterval(query)"
+      ],
+      "ui/src/components/transcript/run-log-poll.ts": [
+        "MAX_LOG_READS = 3",
+        "readLogPage",
+        "RunLogPoll",
+        "nextPollDelay",
+        "getPageVisibility().focused"
+      ],
+      "ui/src/components/transcript/useLiveRunTranscripts.ts": [
+        "!finished.has(run.id)",
+        "readLogPage(",
+        "poll.schedule("
+      ],
+      "ui/src/components/run-log/LogViewer.tsx": [
+        "readLogPage(",
+        "logPoll.schedule(",
+        "finishedLogRun === run.id"
+      ],
+      "ui/src/components/useSummaryDraftStream.ts": [
+        "readLogPage(",
+        "new RunLogPoll()",
+        "runId !== finishedRun"
+      ]
+    },
+    "tests": {
+      "ui/src/lib/foreground-polling.test.tsx": [
+        "pauses visible blurred decisions reads and resumes once per key",
+        "refreshes final subtask costs once when polling stops during visible blur",
+        "holds hidden lists and summaries until visible and focused",
+        "backs off slow reads without overlap through focus and resets after fast success",
+        "doubles timeout abort and server error delays to sixty seconds",
+        "limits ten simultaneous transcript reads to three",
+        "pauses ten live fallback logs for a blurred minute and catches up once",
+        "coalesces invalidations during a poll into one trailing live refresh",
+        "shares the same log page between mounted transcript consumers",
+        "holds queued fallback pages on blur and keeps timed out logs in backoff",
+        "retries the first interaction read before a conditional interval exists",
+        "keeps a live log deadline across hidden tab cleanup",
+        "measures log latency from admission instead of queue entry",
+        "holds LogViewer continuation pages on blur",
+        "honors a conditional poll deadline on visibility restore",
+        "admits explicit gap repairs after backoff while blurred"
+      ],
+      "ui/src/context/LiveUpdatesProvider.recovery.test.tsx": [
+        "refreshes a paused badge once across tab restore and socket reopen",
+        "reconciles final cost totals when the last subtask finishes before focus"
+      ]
+    }
+  },
+  {
+    "id": "verified-person-wakes",
+    "formerlyRule": 2,
     "title": "Resolved no-replay recovery holds do not fence verified person wakes.",
     "files": {
       "server/src/services/execution-blocker.ts": [
@@ -89,664 +765,6 @@
         "keeps person input behind an active Hermes no-replay hold",
         "dispatches a verified user comment immediately after an operator stop",
         "keeps a queued legacy Hermes Interrupt deferred until the newer run has verified stop proof"
-      ]
-    }
-  },
-  {
-    "rule": 3,
-    "title": "RunId-less preservation evidence cannot crash the stale-queued-run cancel.",
-    "files": {
-      "server/src/modules/run-dispatch/adapters/postgres.ts": [
-        {
-          "scope": "deferUnstartedUserComment",
-          "text": "readNonEmptyString(preservationEvidence.runId)"
-        },
-        {
-          "scope": "deferUnstartedUserComment",
-          "text": "readNonEmptyString(preservationEvidence.sourceRunId)"
-        },
-        {
-          "scope": "deferUnstartedUserComment",
-          "text": "${heartbeatRuns.finishedAt} desc nulls last"
-        },
-        {
-          "scope": "deferUnstartedUserComment",
-          "text": "${preservationRunId}` : undefined"
-        }
-      ]
-    },
-    "tests": {
-      "server/src/modules/run-dispatch/adapters/postgres.test.ts": [
-        "defers a queued user comment when the blocking preservation action's evidence has no runId",
-        "defers a queued user comment against the stopped run named only by sourceRunId",
-        "bounds a queued user comment by the most recently finished matching run when evidence has no runId"
-      ]
-    }
-  },
-  {
-    "rule": 4,
-    "title": "Human-dismissed interaction reminders stay out of inbox and needs-you surfaces.",
-    "files": {
-      "server/src/services/issue-question-context.ts": [
-        {
-          "scope": "inboxVisibleIssueInteractionCondition",
-          "text": "${issueThreadInteractions.dismissedAt} is null"
-        }
-      ],
-      "server/src/services/attention-source-lanes.ts": [
-        "inboxVisibleIssueInteractionCondition()",
-        "closed_issue.status in ('done', 'cancelled')"
-      ],
-      "server/src/services/issue-participation.ts": [
-        "inboxVisibleIssueInteractionCondition()"
-      ],
-      "server/src/services/issues.ts": [
-        "inboxVisible: sql<boolean>`${inboxVisibleIssueInteractionCondition()}`"
-      ]
-    },
-    "tests": {
-      "server/src/__tests__/issue-blocker-attention.test.ts": [
-        "excludes dismissed and terminal interactions from blocked inbox attention"
-      ],
-      "server/src/__tests__/issues-unread-inbox.test.ts": [
-        "preserves pending request audience, self-creator, dismissal and completion rules"
-      ]
-    }
-  },
-  {
-    "rule": 5,
-    "title": "OAuth reconsent resets the default organization grant's refresh lifecycle.",
-    "files": {
-      "server/src/services/tool-access/connections/organization-grant.ts": [
-        "ensureDefaultOrganizationGrant",
-        {
-          "scope": "providerTenantWithOauth",
-          "text": "delete carriedOauth.refreshLease;"
-        },
-        {
-          "scope": "providerTenantWithOauth",
-          "text": "delete carriedOauth.accessTokenExpiresAt;"
-        },
-        {
-          "scope": "providerTenantWithOauth",
-          "text": "delete carriedOauth.refreshedAt;"
-        }
-      ],
-      "server/src/services/tool-access/oauth/client-settings.ts": [
-        "oauthGrantExpiresAtMs",
-        "accessTokenExpiresAt"
-      ],
-      "server/src/services/tool-access/oauth/refresh-leases.ts": [
-        "acquireOAuthGrantRefreshLease",
-        "oauth_refresh_outcome_unknown"
-      ]
-    },
-    "tests": {
-      "server/src/__tests__/tool-access-oauth-protocol.integration.test.ts": [
-        "reconnecting organization OAuth drops stale refresh lease state before token use"
-      ]
-    }
-  },
-  {
-    "rule": 6,
-    "title": "Hermes gateway session usage fallback uses cumulative-counter deltas.",
-    "files": {
-      "packages/adapters/hermes/src/gateway/server/execute.ts": [
-        "resolveTerminalSessionId",
-        "fetchSessionUsage",
-        "/sessions/${encodeURIComponent(sessionId)}",
-        "sessionUsageSnapshot",
-        "runtimeProvider",
-        "resolveRuntimeBilling"
-      ],
-      "packages/adapters/hermes/src/gateway/server/session-usage.ts": [
-        "parseHermesSessionStats",
-        "cacheDeltaForSession"
-      ],
-      "packages/adapters/hermes/src/gateway/server/index.ts": [
-        "sessionCodec",
-        "...(sessionUsageSnapshot ? { sessionUsageSnapshot } : {})"
-      ]
-    },
-    "tests": {
-      "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
-        "does not fetch run status or session stats when terminal runtime and cache tokens are complete",
-        "keeps terminal runtime identity authoritative when session stats are fetched for missing cache tokens",
-        "fills model and billing from session stats and runtimeProvider when runtime is absent",
-        "resolves the session id from run status when the SSE terminal omits it",
-        "uses a polled terminal session id without another run-status lookup",
-        "keeps the first cache split unknown, stores a snapshot, then reports the follow-up delta",
-        "keeps the cache split unknown when a shared session includes intervening work",
-        "keeps the cache split unknown when Hermes rotates the session id",
-        "keeps the cache split unknown when any cumulative delta is negative",
-        "treats malformed session stats JSON as unenriched without failing the run",
-        "keeps the run successful and unenriched when the session stats fetch fails"
-      ]
-    }
-  },
-  {
-    "rule": 7,
-    "title": "Hermes run replies keep up to 20,000 characters.",
-    "files": {
-      "packages/adapters/hermes/src/shared/run-summary.ts": [
-        "HERMES_RUN_SUMMARY_MAX_CHARS = 20_000;",
-        "sliceHermesRunSummary"
-      ],
-      "packages/adapters/hermes/src/gateway/server/execute.ts": [
-        "summary: sliceHermesRunSummary(output)"
-      ],
-      "packages/adapters/hermes/src/server/execute.ts": [
-        "executionResult.summary = sliceHermesRunSummary(parsed.response);"
-      ]
-    },
-    "tests": {
-      "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
-        "keeps a %d-character completed output summary at %d characters",
-        "does not split a surrogate pair at the summary cutoff"
-      ],
-      "packages/adapters/hermes/src/server/execute.onspawn.test.ts": [
-        "keeps a %d-character Hermes response summary at %d characters",
-        "does not split a surrogate pair at the summary cutoff"
-      ]
-    }
-  },
-  {
-    "rule": 8,
-    "title": "Agent-authored person-addressed interaction cards must open with the BLUF.",
-    "files": {
-      "server/src/services/card-bluf.ts": [
-        "hasCardBluf",
-        "hasRequiredCardBluf",
-        "card_bluf_required"
-      ],
-      "server/src/routes/issues.ts": [
-        "enforceCardBluf: req.actor.type === \"agent\""
-      ],
-      "server/src/services/issue-thread-interactions.ts": [
-        "options.enforceCardBluf",
-        "!hasRequiredCardBluf(normalizedData)"
-      ],
-      "server/src/services/plugin-host-services.ts": [
-        "enforceCardBluf: params.authorAgentId != null"
-      ],
-      "server/src/services/native-runtime/paperclip-runner-tool-authority.ts": [
-        "request_human_input",
-        "enforceCardBluf: true"
-      ]
-    },
-    "tests": {
-      "server/src/services/card-bluf.test.ts": [
-        "accepts card.py's exact output with details below it",
-        "rejects a missing %s line"
-      ],
-      "server/src/__tests__/issue-thread-interaction-routes.test.ts": [
-        "rejects an agent chat question whose person addressee is server-inferred when the BLUF is missing",
-        "creates a board user card addressed to a person without the BLUF"
-      ],
-      "server/src/__tests__/issue-thread-interactions-service.test.ts": [
-        "applies the BLUF gate to a server-inferred chat question recipient"
-      ],
-      "server/src/__tests__/agent-interaction-mutations.test.ts": [
-        "enforces the BLUF for plugin-created person cards authored by an agent"
-      ],
-      "server/src/services/native-runtime/paperclip-runner-tool-authority.test.ts": [
-        "requires the BLUF for native questions addressed to a chat owner"
-      ],
-      "server/src/services/native-runtime/paperclip-control-plane-port.test.ts": [
-        "projects a native Codex chat question without a form description"
-      ]
-    }
-  },
-  {
-    "rule": 9,
-    "title": "Agent-authored bare frontbacklabs PR references are stored as markdown links.",
-    "files": {
-      "server/src/services/pr-ref-autolink.ts": [
-        "autolinkPrRefs(",
-        "autolinkPrRefsForAgent",
-        "sliceUtf16WholeCharacters"
-      ],
-      "server/src/services/issue-comment-writes.ts": [
-        "insertIssueComment",
-        "const body = autolinkPrRefsForAgent("
-      ],
-      "server/src/routes/headless-channels-schemas.ts": [
-        "body: autolinkPrRefsForAgent(",
-        "updates.description = autolinkPrRefsForAgent(",
-        "sliceUtf16WholeCharacters("
-      ],
-      "server/src/services/headless-comment-group-commit.ts": [
-        "body: autolinkPrRefsForAgent(",
-        "sliceUtf16WholeCharacters("
-      ],
-      "server/src/services/headless-events-schedules-interactions.ts": [
-        "body: autolinkPrRefsForAgent(",
-        "description: autolinkPrRefsForAgent("
-      ],
-      "server/src/services/headless-task-dependencies.ts": [
-        "body: autolinkPrRefsForAgent("
-      ],
-      "server/src/services/headless-task-queue.ts": [
-        "body: autolinkPrRefsForAgent("
-      ],
-      "server/src/services/headless-task-workflows.ts": [
-        "body: autolinkPrRefsForAgent("
-      ],
-      "server/src/services/agent-chat-messages.ts": [
-        "sendAgentChatMessage",
-        "bodyMaxLength: 20_000"
-      ],
-      "server/src/services/issues.ts": [
-        "description: autolinkPrRefsForAgent(",
-        "issueData.description = autolinkPrRefsForAgent("
-      ],
-      "server/src/services/headless-post-group-commit.ts": [
-        "const storedDescription = autolinkPrRefsForAgent(",
-        "sliceUtf16WholeCharacters("
-      ],
-      "server/src/services/headless-labels-batch.ts": [
-        "description: autolinkPrRefsForAgent(",
-        "sliceUtf16WholeCharacters("
-      ],
-      "server/src/services/issue-thread-interactions.ts": [
-        "isEquivalentCreateRequest",
-        "autolinkCreateInteractionPayloadPrRefs(",
-        "autolinkPrRefsWithinLimit(",
-        "detailsMarkdown",
-        "const description = autolinkPrRefsWithinLimit("
-      ]
-    },
-    "tests": {
-      "server/src/__tests__/pr-ref-autolink.test.ts": [
-        "rewrites a plain bare ref",
-        "leaves refs inside bare URLs and autolinks untouched",
-        "does not split a surrogate pair at the UTF-16 cutoff"
-      ],
-      "server/src/__tests__/canonical-issue-structured-parity.test.ts": [
-        "stores agent-authored PR references as markdown links and leaves board-authored comments verbatim"
-      ],
-      "server/src/__tests__/issue-thread-interactions-service.test.ts": [
-        "autolinks canonical question-set descriptions for agent-authored cards only",
-        "autolinks confirmation detailsMarkdown while leaving raw prompt and labels untouched",
-        "replays an accepted confirmation stored before agent markdown was autolinked"
-      ]
-    }
-  },
-  {
-    "rule": 10,
-    "title": "Hermes gateway adapter honors operator cancellation with provider stop proof.",
-    "files": {
-      "packages/adapters/hermes/src/gateway/server/execute.ts": [
-        "await ctx.onCancellationReady?.();",
-        "/v1/runs/${encodeURIComponent(input.runId)}/stop",
-        "proof: \"provider_api_stop_receipt\"",
-        "STOP_GRACE_MS",
-        "const outcome = await Promise.race([\n    state.terminalPromise,\n    timeoutPromise,\n    ...(cancellationPromise ? [cancellationPromise] : []),"
-      ]
-    },
-    "tests": {
-      "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
-        "stops the remote run and returns terminal proof on operator cancellation",
-        "returns no terminal status proof when the gateway never confirms cancellation",
-        "aborts a stalled operator stop request inside the cancellation grace budget",
-        "aborts a stalled final-status read inside the cancellation grace budget",
-        "keeps reading final status past two seconds when grace remains"
-      ],
-      "server/src/services/explicit-native-continuation.test.ts": [
-        "admits a queued-comment Interrupt with no live target behind a resolved Hermes no-replay hold",
-        "keeps a queued legacy Hermes Interrupt deferred until the newer run has verified stop proof"
-      ]
-    }
-  },
-  {
-    "rule": 11,
-    "title": "The fork-wins guard and its manifest stay in sync with these rules.",
-    "files": {
-      "scripts/check-fork-wins.mjs": [
-        "fork-wins.manifest.json",
-        "FORK-WINS FAIL rule"
-      ],
-      "fork-wins.manifest.json": [],
-      ".github/workflows/fork-wins.yml": [
-        "  fork-wins:",
-        "runs-on: ubuntu-latest",
-        "types: [opened, synchronize, reopened, edited]",
-        "node --test scripts/check-fork-wins.test.mjs",
-        "node scripts/check-fork-wins.mjs"
-      ]
-    },
-    "tests": {
-      "scripts/check-fork-wins.test.mjs": [
-        "passes when rules, scoped symbols, and tests are present",
-        "fails with the rule name if a scoped literal is missing from its function",
-        "fails if the exact test title is missing",
-        "finds scoped literals after multiline destructured parameters",
-        "accepts a parameterized test's literal title template",
-        "does not count skipped or todo tests as regression coverage",
-        "fails if a documented regression test file is not in the manifest",
-        "fails if an AGENTS rule has no manifest entry",
-        "fails if a manifest entry has no AGENTS rule",
-        "fails if the manifest and AGENTS rule titles differ"
-      ]
-    }
-  },
-  {
-    "rule": 12,
-    "title": "Provider-quota failures use persisted errorFamily and per-issue exponential backoff.",
-    "files": {
-      "packages/adapters/hermes/src/gateway/server/terminal-failure.ts": [
-        "parseProviderQuotaResetNotBefore",
-        { "text": "errorFamily === \"provider_quota\" ? parseProviderQuotaResetNotBefore(errorMessage, nowMs) : null", "scope": "classifyTerminalFailure" }
-      ],
-      "server/src/services/provider-quota-reset.ts": [
-        "PROVIDER_QUOTA_BACKOFF_BASE_MS = 15 * 60_000",
-        "PROVIDER_QUOTA_BACKOFF_MAX_MS = 2 * 60 * 60_000",
-        "computeProviderQuotaBackoffMs",
-        "computeProviderQuotaRetryAt",
-        "countConsecutiveProviderQuotaRuns",
-        "readHeartbeatRunErrorFamily"
-      ],
-      "server/src/services/provider-quota-backoff.ts": [
-        "countConsecutiveProviderQuotaFailures"
-      ],
-      "server/src/services/heartbeat/retries.ts": [
-        { "text": "computeProviderQuotaRetryAt(", "scope": "scheduleBoundedRetryForRun" },
-        { "text": "parseProviderQuotaClockReset(", "scope": "readTransientRecoveryContractFromRun" }
-      ],
-      "server/src/services/recovery/service.ts": [
-        "const isPersistedProviderQuota = readHeartbeatRunErrorFamily(latestRun) === \"provider_quota\";",
-        "readHeartbeatRunErrorFamily(latestRun) === \"provider_quota\"",
-        "computeProviderQuotaRetryAt({"
-      ],
-      "server/src/services/continuation-cause.ts": [
-        { "text": "readHeartbeatRunErrorFamily(run) === \"provider_quota\"", "scope": "continuationCauseIsSystemOwned" },
-        { "text": "coalesce(${column(\"result_json\")}->>'errorFamily', '') <> 'provider_quota'", "scope": "continuationCauseIsSystemOwnedSql" }
-      ],
-      "server/src/services/recovery/sweep-saved-work-continuation.ts": [
-        "resultJson: heartbeatRuns.resultJson"
-      ],
-      "server/src/services/recovery/assigned-work-sweep.ts": [
-        { "text": "readHeartbeatRunErrorFamily(latestRun) === \"provider_quota\"", "scope": "claimContinuation" },
-        { "text": "computeProviderQuotaRetryAt(", "scope": "claimContinuation" }
-      ]
-    },
-    "tests": {
-      "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
-        "extracts provider_quota and stated reset retryNotBefore from verbatim weekly-limit 429 error without payload retry_not_before"
-      ],
-      "server/src/services/provider-quota-reset.test.ts": [
-        "classifies hermes_gateway_run_failed with resultJson.errorFamily provider_quota using min(reset, backoff)",
-        "uses stated reset when sooner than backoff and never parks past the stated reset"
-      ],
-      "server/src/__tests__/heartbeat-retry-scheduling.test.ts": [
-        "backs off consecutive hermes_gateway provider_quota retries per issue (15m, 30m, 1h, 2h cap), respects sooner reset, and resets after success"
-      ]
-    }
-  },
-  {
-    "rule": 13,
-    "title": "Cap sidebar Recents at 50 and refresh only affected summaries.",
-    "files": {
-      "ui/src/lib/recent-tasks.ts": [
-        "RECENT_TASKS_DISPLAY_LIMIT = 50",
-        {
-          "text": ".slice(0, RECENT_TASKS_DISPLAY_LIMIT)",
-          "scope": "normalizeRecentTasks"
-        },
-        {
-          "text": ".slice(0, RECENT_TASKS_DISPLAY_LIMIT)",
-          "scope": "readLegacyRecords"
-        }
-      ],
-      "ui/src/hooks/useRecentTasks.ts": [
-        "entries.slice(0, RECENT_TASKS_DISPLAY_LIMIT)",
-        "...recentIds, ...pinnedTaskIds"
-      ],
-      "ui/src/lib/recent-task-summary-refresh.ts": [
-        "ids.filter(id => affected.has(id))",
-        "issuesApi.summaries(companyId, ids, { navigation: true })",
-        "client.setQueryData<IssueSummary[]>",
-        "!getPageVisibility().visible",
-        "Date.now() + AMBIENT_INVALIDATION_SPACING_MS",
-        "queryKey: batch.queryKey, exact: true"
-      ],
-      "ui/src/context/LiveUpdatesProvider.tsx": [
-        "refreshRecentTaskSummaries(queryClient, companyId, entityId, subtaskParents)"
-      ]
-    },
-    "tests": {
-      "ui/src/lib/recent-tasks.test.ts": [
-        "keeps the newest 50 of 500 stored Recents"
-      ],
-      "ui/src/hooks/useRecentTasks.test.tsx": [
-        "requests only 50 Recents plus pins from 500 stored tasks",
-        "refreshes only the affected summaries on one live issue update",
-        "defers hidden summary updates until visibility returns",
-        "spaces repeated live reads and combines pending task IDs"
-      ],
-      "ui/src/context/LiveUpdatesProvider.fanout.test.ts": [
-        "refreshes ambient lists after one normal batch when the company is quiet"
-      ]
-    }
-  },
-  {
-    "rule": 14,
-    "title": "Hermes gateway probes only issue-strategy conversations before sending a fresh prompt.",
-    "files": {
-      "packages/adapters/hermes/src/gateway/server/execute.ts": [
-        {
-          "text": "strategy === \"issue\" && sessionKey && !hasRuntimeSession",
-          "scope": "execute"
-        },
-        {
-          "text": "probeHermesConversation(",
-          "scope": "execute"
-        },
-        {
-          "text": "conversation.resumed",
-          "scope": "buildInput"
-        },
-        "hermes_conversation_probe",
-        "hermes_conversation_resumed"
-      ]
-    },
-    "tests": {
-      "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
-        "resumes a found Hermes conversation for the issue session key without saved runtime state",
-        "keeps the first issue brief in an agent-scoped conversation without saved runtime state",
-        "resumes an agent-scoped conversation with saved runtime state and keeps its session handoff",
-        "preserves the full prompt when the Hermes conversation returns 404",
-        "dispatches with the full prompt after a Hermes conversation probe %s",
-        "skips the Hermes conversation probe when the runtime session id is set",
-        "skips the Hermes conversation probe for the %s strategy and keeps the full prompt",
-        "classifies the Hermes conversation with end reason %s and %i messages as %s",
-        "reports Hermes conversation probe state %s in the terminal result and stdout",
-        "keeps a configured input override when the Hermes conversation is found"
-      ]
-    }
-  },
-  {
-    "rule": 15,
-    "title": "The fork has no Dependabot version-update config.",
-    "files": {},
-    "tests": {},
-    "absentFiles": [
-      ".github/dependabot.yml"
-    ]
-  },
-  {
-    "rule": 16,
-    "title": "Chat publication pre-send failures retry instead of delivery_unknown.",
-    "files": {
-      "server/src/services/chat-channels/publications/worker.ts": [
-        {
-          "text": "let providerInvocation: \"possible\" | \"not_started\" = \"not_started\"",
-          "scope": "processSelectedPublication"
-        },
-        {
-          "text": "providerInvocation = \"possible\"",
-          "scope": "processSelectedPublication"
-        },
-        {
-          "text": "const sent = await postSafePublication(",
-          "scope": "processSelectedPublication"
-        },
-        {
-          "text": "credentialLease ?? publicationLease,\n            providerInvocation,",
-          "scope": "processSelectedPublication"
-        }
-      ],
-      "server/src/services/chat-channels/publication-replacement.ts": [
-        {
-          "text": "retryTransientCommitConflict(() => db.transaction(",
-          "scope": "runOwnershipMilestoneSupersessionReason"
-        },
-        {
-          "text": ".for(\"no key update\")",
-          "scope": "runOwnershipMilestoneSupersessionReason"
-        },
-        {
-          "text": ".for(\"update\")",
-          "scope": "runOwnershipMilestoneSupersessionReason"
-        }
-      ],
-      "server/src/services/chat-channels/transient-conflict-retry.ts": [
-        "TRANSIENT_CONFLICT_ATTEMPTS = 4",
-        "code === \"40P01\" || code === \"40001\"",
-        "!isTransientCommitConflict(error)",
-        "TRANSIENT_CONFLICT_RETRY_DELAY_MS * attempt"
-      ]
-    },
-    "tests": {
-      "server/src/__tests__/chat-channels/slack-interactions-and-files.integration.test.ts": [
-        "backs off before provider invocation when %s throws",
-        "keeps ambiguous Slack delivery unknown after provider invocation",
-        "retries a milestone snapshot after %s",
-        "propagates a non-transient milestone snapshot error immediately",
-        "allows issue key share while a milestone snapshot waits for the run"
-      ]
-    }
-  },
-  {
-    "rule": 17,
-    "title": "Isolate remote MCP call errors and recover known tools inline.",
-    "files": {
-      "server/src/services/tool-gateway.ts": [
-        "await confirmCallAuthorization();",
-        "await healthService.checkHealth(connectionId",
-        "if (!result.data.isError || connection.credentialPolicy === \"per_user\")",
-        "includeErroredRemote ? and(",
-        "await recoverRemoteTool(session, toolName)",
-        "await recoverRemoteTool(session, input.toolName, input.connectionId)",
-        "inlineHealthCooldownMs = 30_000",
-        "inlineHealthChecks.get(id)",
-        "\"connection_unhealthy\"",
-        "normalizedError instanceof RemoteHealthCheckError",
-        "normalizedError instanceof RemoteCallCancelledError && !normalizedError.dispatched",
-        "failedBeforeDispatch && !retryingMcpTaskRecordId && !retryingElicitation",
-        "connectionId: id, lastError: current.connection.lastError"
-      ]
-    },
-    "tests": {
-      "server/src/__tests__/tool-gateway-remote-errors.test.ts": [
-        "stops before dispatch when the run ends during remote recovery",
-        "keeps known tools unavailable after credential status %s",
-        "keeps the same and sibling tools usable after HTTP 500 and 403",
-        "leaves health untouched on a tool error result",
-        "recovers an errored remote connection before the next call",
-        "does not probe an errored connection for denied callers",
-        "keeps known tools unavailable after an insufficient-scope recovery probe",
-        "recovers an ask-first test call only after approval",
-        "releases the retry key when a health probe prevents dispatch",
-        "shares one failed inline check across MCP and REST test calls",
-        "rechecks an on-demand target after the 30 second cooldown",
-        "confirms HTTP %i with a failing connection check"
-      ],
-      "server/src/__tests__/mcp-tasks.test.ts": [
-        "keeps a pending task's key when health blocks collection"
-      ],
-      "server/src/__tests__/mcp-elicitation.test.ts": [
-        "runs a keyed retry again only for the same request"
-      ],
-      "server/src/__tests__/tool-gateway-oauth-and-plugins.test.ts": [
-        "keeps managed GitHub personal identity even under a legacy shared policy",
-        "keeps personal OAuth retries independent of organization discovery",
-        "refreshes customer OAuth after a session 401 without replaying the call, then uses a fresh session on explicit retry"
-      ]
-    }
-  },
-  {
-    "rule": 18,
-    "title": "Pause background board polling and back off slow reads.",
-    "files": {
-      "ui/src/lib/page-visibility.ts": [
-        "!document.hidden",
-        "document.hasFocus()"
-      ],
-      "ui/src/lib/foreground-polling.ts": [
-        "bindBoardPolling",
-        "MAX_DELAY_MS = 60_000",
-        "SLOW_READ_MS = 5000",
-        "nextPollDelay",
-        "subscribePageVisibility",
-        "cancelRefetch: false",
-        "afterBoardPoll"
-      ],
-      "ui/src/lib/query-client.ts": [
-        "bindBoardPolling(this, pollRetry)",
-        "manageBoardInterval(defaults, pollRetry)",
-        "afterBoardPoll(this, query)"
-      ],
-      "ui/src/context/LiveUpdatesProvider.tsx": [
-        "setBoardFallback(queryClient, DISCONNECTED_POLL_INTERVAL_MS",
-        "!isBoardRead(query.queryKey",
-        "!hasBoardInterval(query)"
-      ],
-      "ui/src/components/transcript/run-log-poll.ts": [
-        "MAX_LOG_READS = 3",
-        "readLogPage",
-        "RunLogPoll",
-        "nextPollDelay",
-        "getPageVisibility().focused"
-      ],
-      "ui/src/components/transcript/useLiveRunTranscripts.ts": [
-        "!finished.has(run.id)",
-        "readLogPage(",
-        "poll.schedule("
-      ],
-      "ui/src/components/run-log/LogViewer.tsx": [
-        "readLogPage(",
-        "logPoll.schedule(",
-        "finishedLogRun === run.id"
-      ],
-      "ui/src/components/useSummaryDraftStream.ts": [
-        "readLogPage(",
-        "new RunLogPoll()",
-        "runId !== finishedRun"
-      ]
-    },
-    "tests": {
-      "ui/src/lib/foreground-polling.test.tsx": [
-        "pauses visible blurred decisions reads and resumes once per key",
-        "refreshes final subtask costs once when polling stops during visible blur",
-        "holds hidden lists and summaries until visible and focused",
-        "backs off slow reads without overlap through focus and resets after fast success",
-        "doubles timeout abort and server error delays to sixty seconds",
-        "limits ten simultaneous transcript reads to three",
-        "pauses ten live fallback logs for a blurred minute and catches up once",
-        "coalesces invalidations during a poll into one trailing live refresh",
-        "shares the same log page between mounted transcript consumers",
-        "holds queued fallback pages on blur and keeps timed out logs in backoff",
-        "retries the first interaction read before a conditional interval exists",
-        "keeps a live log deadline across hidden tab cleanup",
-        "measures log latency from admission instead of queue entry",
-        "holds LogViewer continuation pages on blur",
-        "honors a conditional poll deadline on visibility restore",
-        "admits explicit gap repairs after backoff while blurred"
-      ],
-      "ui/src/context/LiveUpdatesProvider.recovery.test.tsx": [
-        "refreshes a paused badge once across tab restore and socket reopen",
-        "reconciles final cost totals when the last subtask finishes before focus"
       ]
     }
   }
