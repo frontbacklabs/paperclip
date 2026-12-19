@@ -498,3 +498,36 @@ delete the rule instead of carrying a parallel fork divergence.
     In the same service, `materializeRuntimeSkillFiles` must publish complete fallback directories so a reader cannot snapshot an empty file.
     In `skill-package-cache.ts`, `trimSkillPackageCache` must handle a burst within its time budget because other readers can skip eviction.
     Candidates for upstreaming. Drop each override when upstream provides equivalent coverage and behavior.
+
+20. **Isolate remote MCP call errors and recover known tools inline.**
+   A provider can reject one request body with 403 while accepting other
+   calls. In `server/src/services/tool-gateway.ts`, keep
+   `executeRemoteHttpTool` and `confirmCallAuthorization` using the live
+   `toolAccessService.checkHealth` probe after a shared 401/403. A tool
+   error result must not record a successful health check. Keep
+   `connectedMcpConnectionFilter` strict for listing and let
+   `findToolForSession` and `executeTestCall` use `recoverRemoteTool`
+   on a miss. Probe in `ensureRemoteHealth` after policy and grant checks.
+   Share `inlineHealthChecks` for 30 seconds and return
+   `connection_unhealthy` with the connection ID and last error on failure.
+   Keep `connection_unhealthy` in `MCP_TASK_RETRY_CODES`. In `executeTool`,
+   preserve the idempotency key when `retryingMcpTaskRecordId` identifies
+   already dispatched work so a retry can collect the original task.
+   Taking upstream would hide all sibling tools behind misleading 404s
+   until the next scheduled check. Candidate for upstreaming.
+   Regression coverage in `server/src/__tests__/tool-gateway-remote-errors.test.ts`
+   "keeps the same and sibling tools usable after HTTP 500 and 403",
+   "leaves health untouched on a tool error result",
+   "recovers an errored remote connection before the next call",
+   "does not probe an errored connection for denied callers",
+   "keeps known tools unavailable after an insufficient-scope recovery probe",
+   "recovers an ask-first test call only after approval",
+   "releases the retry key when a health probe prevents dispatch",
+   "shares one failed inline check across MCP and REST test calls",
+   "rechecks an on-demand target after the 30 second cooldown",
+   "confirms HTTP %i with a failing connection check".
+   In `server/src/__tests__/tool-gateway-oauth-and-plugins.test.ts`
+   "keeps personal OAuth retries independent of organization discovery",
+   "refreshes customer OAuth after a session 401 without replaying the call, then uses a fresh session on explicit retry".
+   In `server/src/__tests__/mcp-tasks.test.ts`
+   "keeps a pending task's key when health blocks collection".
