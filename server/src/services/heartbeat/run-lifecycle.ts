@@ -3059,6 +3059,13 @@ export function createHeartbeatLifecycle(db: Db, dependencies: HeartbeatLifecycl
     );
     const cancellationAcknowledged =
       parseObject(result?.executionCancellation).state === "acknowledged";
+    // A retry can carry the prior turn's grant. Explicitly clear it through
+    // the subsequent result merges unless this turn independently qualifies.
+    if (agent.adapterType === "hermes_gateway" && outcome === "cancelled" && !cancellationAcknowledged &&
+        !(isUnexpectedHermesGatewayCancellation(agent.adapterType, result) &&
+          isConversationContinuationEligible(agent.adapterType, result))) {
+      return { ...result, conversationContinuation: undefined };
+    }
     return options?.conversationContinuationEligible !== false && outcome !== "succeeded" &&
       (outcome !== "cancelled" || cancellationAcknowledged ||
         isUnexpectedHermesGatewayCancellation(agent.adapterType, result)) &&
