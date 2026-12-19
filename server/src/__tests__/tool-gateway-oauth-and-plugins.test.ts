@@ -264,6 +264,9 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: oauth and plugins", (
     const session = await gateway.createSession(runSessionInput(company, agent, run));
     const tool = (await gateway.listToolsForSession(session.token)).find(t => t.providerType === "mcp_remote_http")!;
     for (const [index, user] of ["A", "B", "A"].entries()) {
+      if (index === 1) {
+        await db.update(toolConnections).set({ healthStatus: "error" }).where(eq(toolConnections.id, connection.id));
+      }
       if (index > 0) {
         const [message] = await db.insert(issueComments).values({ companyId: company.id, issueId: issue.id,
           authorUserId: user, body: "Next instruction" }).returning();

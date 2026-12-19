@@ -2226,6 +2226,7 @@ export function createToolGatewayService(
     companyId: string,
     connectionId: string,
     upstreamToolName?: string | null,
+    includeErroredRemote = false,
   ): Promise<ToolGatewayDescriptor[]> {
     const exact = typeof upstreamToolName === "string"
       ? { prefix: shortStableId(connectionId), slugs: [slugSegment(upstreamToolName, CONNECTED_TOOL_SLUG_FALLBACK)] }
@@ -2233,7 +2234,7 @@ export function createToolGatewayService(
     return connectedMcpToolsForCompany(companyId, {
       connectionIds: new Set([connectionId]),
       preserveToolNames: true,
-    }, exact);
+    }, exact, includeErroredRemote);
   }
 
   async function assertAgentInCompany(
@@ -3744,8 +3745,8 @@ export function createToolGatewayService(
             candidate.upstreamToolName === tool.upstreamToolName &&
             candidate.providerType === tool.providerType &&
             isModelVisibleTool(candidate);
-          const target = connectedTools.find(matchesTarget) ?? (exact
-            ? (await connectedMcpToolsForConnection(session.companyId, grant.connectionId, tool.upstreamToolName)).find(matchesTarget)
+          const target = matchesTarget(tool) ? tool : connectedTools.find(matchesTarget) ?? (exact
+            ? (await connectedMcpToolsForConnection(session.companyId, grant.connectionId, tool.upstreamToolName, true)).find(matchesTarget)
             : undefined);
           if (!target)
             throw new ToolGatewayHttpError(
