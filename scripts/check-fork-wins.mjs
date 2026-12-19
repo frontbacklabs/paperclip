@@ -33,7 +33,7 @@ function parseRules(agents) {
     if (/^#{1,2}(?:\s|$)/.test(line)) break;
     if (/^\d+\.\s+\*\*/.test(line)) {
       fail(input, `numbered rule must use a slug heading: ${line}`, agentsPath);
-    } else if (/^###(?:\s|$)/.test(line)) {
+    } else if (/^ {0,3}###(?:\s|$)/.test(line)) {
       const heading = /^### `([^`]*)`: (\S.*)$/.exec(line.trimEnd());
       if (!heading || !slugPattern.test(heading[1])) {
         fail(input, `missing or malformed slug heading: ${line}`, agentsPath);

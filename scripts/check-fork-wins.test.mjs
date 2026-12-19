@@ -219,3 +219,9 @@ test("fails if absentFiles is not an array of nonempty paths", (t) => {
     assert.match(stderr, /FORK-WINS FAIL keep-fix "Keep the fork fix\.": expected absentFiles to be a nonempty array of paths/);
   }
 });
+
+test("rejects an indented slug heading without a manifest entry", (t) => {
+  const { status, stderr } = fixture(t, { rules: "  ### `another-rule`: One more rule." });
+  assert.equal(status, 1);
+  assert.match(stderr, /missing or malformed slug heading/);
+});
