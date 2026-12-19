@@ -1,3 +1,4 @@
+import { MCP_ERROR_UNSUPPORTED_PROTOCOL_VERSION, MCP_MODERN_PROTOCOL_VERSION } from "../services/mcp-http.js";
 import { adapterExecutionControls, createAdapterExecutionControl } from "../services/adapter-execution-control.js";
 import * as injectionPreventionModule from "../services/prompt-injection-prevention.js";
 import { createServer } from "node:http";
@@ -354,12 +355,64 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: remote errors and eli
     await setError();
     adapterExecutionControls.set(run.id, control);
     try {
-      await expect(call()).rejects.toMatchObject({ name: "AbortError" });
+      const stopped = call();
+      await expect(stopped).rejects.toBeInstanceOf(ToolGatewayHttpError);
+      await expect(stopped).rejects.toMatchObject({ name: "AbortError", status: 409, reasonCode: "run_cancelled" });
       expect(methods).toContain("tools/list");
       expect(methods).not.toContain("tools/call");
     } finally {
       adapterExecutionControls.delete(run.id);
     }
+  });
+
+  it("releases the retry key when Stop interrupts a protocol-version retry", async () => {
+    const { company, agent, run } = await createRunFixture(db);
+    const { connection, catalogEntry } = await createRemoteMcpToolFixture(db, company.id);
+    await db.insert(toolPolicies).values(readPolicyRow(company, "Allow read tools"));
+    await db.update(toolConnections).set({
+      config: { ...connection.config, mcpProtocolVersion: MCP_MODERN_PROTOCOL_VERSION },
+    }).where(eq(toolConnections.id, connection.id));
+    const control = createAdapterExecutionControl();
+    const methods: string[] = [];
+    const gateway = createTestToolGatewayService(db, {
+      remoteHttpRequest: async (_url, init) => {
+        const { method, id } = JSON.parse(String(init.body));
+        methods.push(method);
+        const reply = (result: unknown) => Response.json({ jsonrpc: "2.0", id, result });
+        if (method === "initialize") {
+          control.controller.abort();
+          return reply({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "test", version: "1" } });
+        }
+        if (method === "notifications/initialized") return new Response(null, { status: 202 });
+        if (method !== "tools/call") return new Response(null, { status: 400 });
+        if (methods.length === 1) {
+          return Response.json({ jsonrpc: "2.0", id, error: {
+            code: MCP_ERROR_UNSUPPORTED_PROTOCOL_VERSION, message: "Unsupported protocol version",
+            data: { supported: ["2025-06-18"] },
+          } }, { status: 400 });
+        }
+        return reply({ content: [{ type: "text", text: "result" }] });
+      },
+    });
+    const session = await gateway.createSession(runSessionInput(company, agent, run));
+    const tools = await gateway.listToolsForSession(session.token);
+    const tool = tools.find(candidate => candidate.catalogEntryId === catalogEntry.id)!.name;
+    const call = { tool, parameters: {}, idempotencyKey: randomUUID() };
+    adapterExecutionControls.set(run.id, control);
+    try {
+      await expect(gateway.executeTool({ ...call, sessionToken: session.token }))
+        .rejects.toMatchObject({ status: 409, reasonCode: "run_cancelled" });
+      expect(methods).toEqual(["tools/call", "initialize", "notifications/initialized"]);
+    } finally {
+      adapterExecutionControls.delete(run.id);
+    }
+
+    const [nextRun] = await db.insert(heartbeatRuns).values({
+      companyId: company.id, agentId: agent.id, status: "running", invocationSource: "on_demand",
+    }).returning();
+    const next = await gateway.createSession(runSessionInput(company, agent, nextRun!));
+    await expect(gateway.executeTool({ ...call, sessionToken: next.token })).resolves.toMatchObject({ status: "completed" });
+    expect(methods.filter(method => method === "tools/call")).toHaveLength(2);
   });
 
   it("keeps the same and sibling tools usable after HTTP 500 and 403", async () => {
