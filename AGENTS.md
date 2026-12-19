@@ -564,14 +564,18 @@ error result must not record a successful health check. Keep
 `connectedMcpConnectionFilter` strict for listing and let
 `findToolForSession` and `executeTestCall` use `recoverRemoteTool`
 on a miss. Probe in `ensureRemoteHealth` after policy and grant checks.
+Personal grants must neither probe nor update shared health, even
+when a personal secret is missing. Recheck cancellation before dispatch.
 Share `inlineHealthChecks` for 30 seconds and return
 `connection_unhealthy` with the connection ID and last error on failure.
 Keep `connection_unhealthy` in `MCP_TASK_RETRY_CODES`. In `executeTool`,
-preserve the idempotency key when `retryingMcpTaskRecordId` identifies
-already dispatched work so a retry can collect the original task.
+preserve the idempotency key when `retryingMcpTaskRecordId` or
+`retryingElicitation` identifies a retry of already dispatched work.
 Taking upstream would hide all sibling tools behind misleading 404s
 until the next scheduled check. Candidate for upstreaming.
 Regression coverage in `server/src/__tests__/tool-gateway-remote-errors.test.ts`
+"stops before dispatch when the run ends during remote recovery",
+"keeps known tools unavailable after credential status %s",
 "keeps the same and sibling tools usable after HTTP 500 and 403",
 "leaves health untouched on a tool error result",
 "recovers an errored remote connection before the next call",
@@ -583,10 +587,13 @@ Regression coverage in `server/src/__tests__/tool-gateway-remote-errors.test.ts`
 "rechecks an on-demand target after the 30 second cooldown",
 "confirms HTTP %i with a failing connection check".
 In `server/src/__tests__/tool-gateway-oauth-and-plugins.test.ts`
+"keeps managed GitHub personal identity even under a legacy shared policy",
 "keeps personal OAuth retries independent of organization discovery",
 "refreshes customer OAuth after a session 401 without replaying the call, then uses a fresh session on explicit retry".
 In `server/src/__tests__/mcp-tasks.test.ts`
 "keeps a pending task's key when health blocks collection".
+In `server/src/__tests__/mcp-elicitation.test.ts`
+"runs a keyed retry again only for the same request".
 
 ### `sidebar-recents-limit`: Cap sidebar Recents at 50 and refresh only affected summaries.
 _Formerly rule 13._
