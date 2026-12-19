@@ -572,6 +572,7 @@ delete the rule instead of carrying a parallel fork divergence.
     Reject a stale create_run failure under the same lock when Stop owns
     settlement, before transient retry scheduling.
     Normalize `canceled` in gateway `execute.ts` (`mapFinalResultForTest`).
+    Treat gateway-reported operator Stops as expected provider cancellations.
     A pending Stop fence outranks provider evidence. Recompute the grant for
     each turn. For explicit retries, `isRetryableHermesCancellation` in
     `conversation-continuation.ts` keeps `isExplicitContinuationRetryClaim`

@@ -928,6 +928,10 @@
         {
           "text": "input.terminal.status === \"canceled\" ? \"cancelled\"",
           "scope": "mapFinalResultForTest"
+        },
+        {
+          "text": "Hermes reported an operator Stop",
+          "scope": "mapFinalResultForTest"
         }
       ],
       "server/src/services/heartbeat.ts": [
@@ -976,6 +980,7 @@
       "server/src/services/heartbeat/run-completion.test.ts": [
         "gates %s cancellation from %s with expected=%s",
         "gates Hermes remote_unavailable during %s",
+        "holds a Hermes operator Stop without a local cancellation receipt",
         "leaves Hermes creation failure settlement to a racing board Stop",
         "keeps a board Stop that wins after Hermes provider cancellation was classified",
         "routes hermes_gateway shutdown interruptions through failed transient retry while keeping deliberate cancels cancelled",
