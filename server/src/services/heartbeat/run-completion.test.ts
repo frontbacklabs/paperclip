@@ -2269,6 +2269,31 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
     expect(legacyExecutionNeedsReconciliation(settled!)).toBe(true);
   });
 
+  it("leaves Hermes creation failure settlement to a racing board Stop", async () => {
+    const adapterType = "hermes_gateway";
+    const f = await fixture({ runnerProfileJson: { adapterDispatch: { adapterType } } }, `HF${randomUUID().slice(0, 6)}`);
+    const fence = { cancelledByActorType: "user", cancelledByUserId: "board-user",
+      executionCancellation: { state: "requested", requestedAt: new Date().toISOString() } };
+    const write = f.deps.setRunStatusIfRunning.getMockImplementation()!;
+    f.deps.setRunStatusIfRunning.mockImplementationOnce(async (...args) => {
+      await db.update(heartbeatRuns).set({ resultJson: fence }).where(eq(heartbeatRuns.id, f.run.id));
+      return write(...args);
+    });
+    await f.completion.completeRun({
+      ...f.input, agent: { ...f.agent, adapterType },
+      adapterResult: {
+        exitCode: 1, signal: null, timedOut: false, errorCode: "hermes_gateway_upstream_error",
+        errorMessage: "HTTP 502", errorFamily: "transient_upstream", provider: adapterType,
+        resultJson: { connectionFailure: { schemaVersion: 1, provider: adapterType,
+          operation: "create_run", reason: "remote_unavailable" } },
+      },
+    });
+    const run = await read(f.run.id);
+    expect(run.resultJson).toMatchObject(fence);
+    expect(run.resultJson?.conversationContinuation).toBeUndefined();
+    expect(f.deps.scheduleBoundedRetryForRun).not.toHaveBeenCalled();
+  });
+
   it.each(["create_run", "events", "poll", "stream"])("gates Hermes remote_unavailable during %s", async (operation) => {
     const { legacyExecutionNeedsReconciliation } = await import("../legacy-execution-recovery.js");
     const { runUsedConversationAdapter } = await import("../conversation-continuation.js");
