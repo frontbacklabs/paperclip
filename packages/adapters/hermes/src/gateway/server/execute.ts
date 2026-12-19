@@ -828,15 +828,18 @@ function extractModel(value: unknown): { model: string; rawModel: string } | nul
   return null;
 }
 
-function extractErrorMessage(value: unknown): string | null {
+function extractErrorDiagnostic(value: unknown): string | null {
   const record = asRecord(value);
   const nestedError = asRecord(record?.error);
   return nonEmpty(record?.error)
     ?? nonEmpty(nestedError?.message)
     ?? nonEmpty(nestedError?.detail)
     ?? nonEmpty(record?.message)
-    ?? nonEmpty(record?.detail)
-    ?? extractOutput(value);
+    ?? nonEmpty(record?.detail);
+}
+
+function extractErrorMessage(value: unknown): string | null {
+  return extractErrorDiagnostic(value) ?? extractOutput(value);
 }
 
 function terminalResultCode(status: string): { exitCode: number; signal: string | null; errorCode: string | null } {
@@ -884,6 +887,11 @@ export function mapFinalResultForTest(input: {
   const effectiveErrorCode = terminalClassification.gatewayShutdown ? "hermes_gateway_run_failed" : mapped.errorCode;
   const normalizedStatus = input.terminal.status === "canceled" ? "cancelled" : input.terminal.status;
   const resultStatus = terminalClassification.gatewayShutdown ? "interrupted" : normalizedStatus;
+  // Only terminal diagnostics can identify a remote Stop. Ordinary model
+  // output is not cancellation evidence, even when used as the error fallback.
+  const diagnostic = extractErrorDiagnostic(payload);
+  const operatorStop = resultStatus === "cancelled" && diagnostic &&
+    /^(?:hermes run )?(?:stopped|cancelled|canceled) by (?:an? |the )?(?:operator|user)\.?$/i.test(diagnostic);
   return {
     exitCode: mapped.exitCode,
     signal: effectiveSignal,
@@ -909,6 +917,10 @@ export function mapFinalResultForTest(input: {
     resultJson: {
       run_id: input.terminal.runId,
       status: resultStatus,
+      ...(operatorStop ? { cancellation: {
+        source: "provider", expected: true, initiator: { type: "provider" },
+        reason: "Hermes reported an operator Stop", recordedAt: new Date().toISOString(),
+      } } : {}),
       ...(terminalClassification.gatewayShutdown ? { gateway_status: input.terminal.status } : {}),
       session_id: sessionDisplayId,
       last_event: input.terminal.eventName ?? null,
