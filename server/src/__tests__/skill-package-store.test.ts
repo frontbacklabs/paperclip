@@ -17,7 +17,7 @@ import * as storageModule from "../storage/index.js";
 import { createStorageService } from "../storage/service.js";
 import { createLocalDiskStorageProvider } from "../storage/local-disk-provider.js";
 import { companySkillService } from "../services/company-skills.js";
-import { skillPackageStore, skillPackagePaths, skillPackageStorageIoDepth, withSkillPackageReadScope } from "../services/skill-package-store.js";
+import { SKILL_PACKAGE_INVENTORY_IO_CONCURRENCY, SKILL_PACKAGE_STORAGE_IO_CONCURRENCY, skillPackageStore, skillPackagePaths, skillPackageStorageIoDepth, withSkillPackageReadScope } from "../services/skill-package-store.js";
 import { skillPackageMaintenance } from "../services/skill-package-maintenance.js";
 import { skillPackageManifest, validateSkillPackageManifest, writeSkillPackageArchive, extractSkillPackageArchive,
   verifySkillPackageDirectory } from "../services/skill-package-files.js";
@@ -696,6 +696,8 @@ describe.skipIf(!support.supported)("external skill packages", () => {
       release();
       expect((await reading)[0]!.content).toBe(changed[0]!.content);
       expect((await fs.stat(paths.directory)).isDirectory()).toBe(true);
+      const remaining = (await fs.readdir(paths.parent)).filter(name => /^[a-f0-9-]{36}$/i.test(name));
+      expect(remaining.length).toBeLessThanOrEqual(64);
     } finally { clearTimeout(timeout); release(); await Promise.allSettled([reading, warming]); }
   });
 
@@ -740,11 +742,11 @@ describe.skipIf(!support.supported)("external skill packages", () => {
     let release!: () => void;
     const blocked = new Promise<void>(resolve => { release = resolve; });
     let active = 0;
-    const occupying = Array.from({ length: 2 }, () => f.store.withIsolatedPackage(f.companyId, f.id, async () => {
+    const occupying = Array.from({ length: SKILL_PACKAGE_STORAGE_IO_CONCURRENCY }, () => f.store.withIsolatedPackage(f.companyId, f.id, async () => {
       active++;
       await blocked;
     }));
-    await vi.waitFor(() => expect(active).toBe(2));
+    await vi.waitFor(() => expect(active).toBe(SKILL_PACKAGE_STORAGE_IO_CONCURRENCY));
     let bodies = 0;
     const observe = (_connection: number, query: string) => {
       if (query.includes('"file_inventory"') && query.includes('"company_skill_repository_snapshots"')) bodies++;
@@ -770,7 +772,7 @@ describe.skipIf(!support.supported)("external skill packages", () => {
     const queued = rows.slice(0, 32).map(row => read(row.id));
     try {
       await vi.waitFor(() => expect(kind === "files" ? skillPackageStorageIoDepth().waiting : ready).toBe(32));
-      if (kind === "files") expect(dbModule.dedicatedDbConnectionStats(db)?.inUse).toBe(2);
+      if (kind === "files") expect(dbModule.dedicatedDbConnectionStats(db)?.inUse).toBe(SKILL_PACKAGE_STORAGE_IO_CONCURRENCY);
       // The final reader observes the full queue only after all earlier readers
       // have reached admission. None may preload repository bodies while waiting.
       await expect(read(rows[32]!.id)).rejects.toThrow("busy");
@@ -838,25 +840,25 @@ describe.skipIf(!support.supported)("external skill packages", () => {
     const blocked = new Promise<void>(resolve => { release = resolve; });
     vi.spyOn(fs, "open").mockImplementation(async (...args) => {
       if (args[0] === target) {
-        if (++entered === 2) bothEntered();
+        if (++entered === SKILL_PACKAGE_INVENTORY_IO_CONCURRENCY) bothEntered();
         await blocked;
       }
       return open(...args);
     });
     const version = { ...f.skills[0]!.version, packageFileMap: null };
     const storageRead = vi.spyOn(storage, "getObject");
-    const reads = [f.store.versionFiles(version), f.store.versionFiles(version)];
+    const reads = Array.from({ length: SKILL_PACKAGE_INVENTORY_IO_CONCURRENCY }, () => f.store.versionFiles(version));
     let preview: ReturnType<typeof f.store.readVersionFile> | undefined;
     try {
       await started;
       reads.push(f.store.versionFiles(version));
       preview = f.store.readVersionFile(version, files[0]!.path);
       reads.push(...Array.from({ length: 30 }, () => f.store.versionFiles(version)));
-      // These queries share the one-connection pool, so the third inventory has
+      // These queries share the one-connection pool, so the extra inventory has
       // loaded its descriptor by the time preparation finishes. Its byte read
-      // must still be queued behind the two active readers.
+      // must still be queued behind the active readers.
       expect((await f.resolve()).every(entry => entry.sourceStatus === "available")).toBe(true);
-      expect(entered).toBe(2);
+      expect(entered).toBe(SKILL_PACKAGE_INVENTORY_IO_CONCURRENCY);
       await expect(f.store.versionFiles(version)).rejects.toThrow("busy");
       expect(storageRead).not.toHaveBeenCalled();
       release();
@@ -917,7 +919,8 @@ describe.skipIf(!support.supported)("external skill packages", () => {
   });
 
   it("cancels queued and active uploads without publishing or leaking I/O capacity", async () => {
-    const ids = await Promise.all([company(), company(), company()]);
+    const ids = await Promise.all(Array.from({ length: SKILL_PACKAGE_STORAGE_IO_CONCURRENCY }, () => company()));
+    const queuedId = await company();
     const active = new AbortController();
     const queued = new AbortController();
     const put = vi.spyOn(storage, "putFile").mockImplementation(async input => {
@@ -928,21 +931,20 @@ describe.skipIf(!support.supported)("external skill packages", () => {
       throw new Error("Unreachable cancelled upload");
     });
     const store = skillPackageStore(db, storage);
-    const running = ids.slice(0, 2).map(id => store.prepare(id!, files, false, active.signal).catch(error => error));
+    const running = ids.map(id => store.prepare(id, files, false, active.signal).catch(error => error));
     try {
-      await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(2));
-      const waiting = store.prepare(ids[2]!, files, false, queued.signal).catch(error => error);
-      await vi.waitFor(async () => expect(await db.select({ id: snapshots.id }).from(snapshots)
-        .where(eq(snapshots.companyId, ids[2]!))).toHaveLength(1));
+      await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(ids.length));
+      const waiting = store.prepare(queuedId, files, false, queued.signal).catch(error => error);
+      await vi.waitFor(() => expect(skillPackageStorageIoDepth().waiting).toBe(1));
       queued.abort(new Error("queued cancellation"));
       expect((await waiting).message).toBe("queued cancellation");
-      expect(put).toHaveBeenCalledTimes(2);
+      expect(put).toHaveBeenCalledTimes(ids.length);
     } finally {
       active.abort(new Error("active cancellation"));
       await Promise.all(running);
       put.mockRestore();
     }
-    for (const id of ids) {
+    for (const id of [...ids, queuedId]) {
       const [row] = await db.select().from(snapshots).where(eq(snapshots.companyId, id!));
       expect(row!.storage).toBeNull();
       expect(row!.upload).not.toBeNull();
@@ -1079,5 +1081,61 @@ describe.skipIf(!support.supported)("external skill packages", () => {
         expect(entries.map(entry => entry.missingDetail ?? entry.sourceStatus)).toEqual(["available", "available"]);
       }
     } finally { release(); await Promise.allSettled([...occupied, ...herd]); }
+  });
+
+  it("catches up after overlapping cold fills miss their exclusive trim", async () => {
+    const f = await fixture();
+    const paths = skillPackagePaths(f.companyId, f.id);
+    await fs.mkdir(paths.parent, { recursive: true });
+    for (let index = 0; index < 64; index++) {
+      const orphan = path.join(paths.parent, randomUUID());
+      await fs.mkdir(orphan);
+      await fs.utimes(orphan, 1, 1);
+    }
+    const ids = await Promise.all([1, 2, 3].map(index => f.store.prepare(f.companyId,
+      [{ ...files[0]!, content: `# Edited ${index}` }])));
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holder = f.store.withPackage(f.companyId, f.id, async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    try {
+      await entered.promise;
+      await Promise.all(ids.map(id => f.store.files(f.companyId, id)));
+      expect((await fs.readdir(paths.parent)).filter(name => /^[a-f0-9-]{36}$/i.test(name))).toHaveLength(68);
+    } finally {
+      release.resolve();
+      await holder;
+    }
+    const remaining = (await fs.readdir(paths.parent)).filter(name => /^[a-f0-9-]{36}$/i.test(name));
+    expect(remaining.length).toBeLessThanOrEqual(64);
+    expect(remaining).toContain(f.id);
+  });
+
+  it("trims obsolete package cache directories after releasing the outer shared lock on runtime fills", async () => {
+    const f = await fixture();
+    const paths = skillPackagePaths(f.companyId, f.id);
+    await fs.rm(paths.directory, { recursive: true, force: true });
+    await fs.mkdir(paths.parent, { recursive: true });
+    // Seed 65 obsolete orphan package directories (> MAX_PACKAGES = 64) with old mtimes.
+    const orphans = Array.from({ length: 65 }, () => randomUUID());
+    const oldTime = new Date(Date.now() - 60 * 60_000);
+    for (const orphanId of orphans) {
+      const dir = path.join(paths.parent, orphanId);
+      await fs.mkdir(dir, { recursive: true });
+      await fs.utimes(dir, oldTime, oldTime);
+    }
+
+    // Runtime fill acquires the shared lock via withPackage, materializes f.id,
+    // and defers trimSkillPackageCache until the outer shared lock releases.
+    const entries = await f.resolve();
+    expect(entries.map(entry => entry.sourceStatus)).toEqual(["available", "available"]);
+
+    // Verify that deferred trimming actually acquired the exclusive lock and removed
+    // obsolete directories.
+    const remaining = (await fs.readdir(paths.parent)).filter(name => /^[a-f0-9-]{36}$/i.test(name));
+    expect(remaining).toContain(f.id);
+    expect(remaining.length).toBeLessThan(66);
   });
 });

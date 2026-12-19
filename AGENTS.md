@@ -490,7 +490,16 @@ delete the rule instead of carrying a parallel fork divergence.
     "keeps a configured input override when the Hermes conversation is found".
     Candidate for upstreaming; drop this rule when upstream adopts
     equivalent conversation detection.
-19. **Pause background board polling and back off slow reads.**
+
+19. **Concurrent runtime skill preparation must converge after cold fills.**
+    Keep the shared-reader waiter regression and the fork fixes for upstream #25298.
+    In `skill-version-cache.ts`, `publishSkillDirectoryAtomically` must repair ENOTDIR collisions or a file or symlink can block every later read.
+    In `company-skills.ts`, `createVersion` must recheck execution snapshots under the skill row lock to avoid duplicate revisions.
+    In the same service, `materializeRuntimeSkillFiles` must publish complete fallback directories so a reader cannot snapshot an empty file.
+    In `skill-package-cache.ts`, `trimSkillPackageCache` must handle a burst within its time budget because other readers can skip eviction.
+    Candidates for upstreaming. Drop each override when upstream provides equivalent coverage and behavior.
+
+20. **Pause background board polling and back off slow reads.**
    Under `ui/src/lib`, keep `page-visibility.ts` focus and visibility checks,
    `foreground-polling.ts` (`bindBoardPolling`, `nextPollDelay`) and the
    `AppQueryClient` hooks in `query-client.ts`. Route disconnected board
