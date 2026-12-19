@@ -354,7 +354,9 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: remote errors and eli
     await setError();
     adapterExecutionControls.set(run.id, control);
     try {
-      await expect(call()).rejects.toMatchObject({ name: "AbortError" });
+      const stopped = call();
+      await expect(stopped).rejects.toBeInstanceOf(ToolGatewayHttpError);
+      await expect(stopped).rejects.toMatchObject({ name: "AbortError", status: 409, reasonCode: "run_cancelled" });
       expect(methods).toContain("tools/list");
       expect(methods).not.toContain("tools/call");
     } finally {
