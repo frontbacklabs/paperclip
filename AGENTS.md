@@ -415,3 +415,18 @@ delete the rule instead of carrying a parallel fork divergence.
     In the same service, `materializeRuntimeSkillFiles` must publish complete fallback directories so a reader cannot snapshot an empty file.
     In `skill-package-cache.ts`, `trimSkillPackageCache` must handle a burst within its time budget because other readers can skip eviction.
     Candidates for upstreaming. Drop each override when upstream provides equivalent coverage and behavior.
+
+18. **Continue Hermes gateway turns after a restart.**
+    In `packages/adapters/hermes/src/gateway/server/terminal-failure.ts`, `hasHermesGatewayTerminalStopProof`
+    accepts Hermes `create_run` with `remote_unavailable` as a failed start.
+    Lost event streams and polls cannot establish that the remote run stopped.
+    In `server/src/services/heartbeat/run-completion.ts`, `completeRun` resolves cancellation
+    evidence before classifying the stop and uses the bounded retry scheduler.
+    In `server/src/services/heartbeat/run-lifecycle.ts`, `mergeRunStopMetadataForAgent` requires
+    stop proof and uses `isUnexpectedHermesGatewayCancellation` from
+    `server/src/services/conversation-continuation.ts` to allow unexpected
+    provider cancellations without a server stop receipt. Preserve operator
+    stops and workspace holds. Taking upstream would strand these two restart
+    outcomes behind board Retry. Candidate for upstreaming. Regression tests
+    live in `packages/adapters/hermes/src/gateway/server/execute.test.ts` and
+    `server/src/services/heartbeat/run-completion.test.ts`.
