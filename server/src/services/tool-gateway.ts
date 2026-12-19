@@ -569,6 +569,13 @@ export class ToolGatewayHttpError extends Error {
 // returning the same reason code may already have performed the action.
 class RemoteHealthCheckError extends ToolGatewayHttpError {}
 
+class RemoteCallCancelledError extends ToolGatewayHttpError {
+  constructor() {
+    super(409, "The run stopped before the remote tool call could be sent.", "run_cancelled");
+    this.name = "AbortError";
+  }
+}
+
 /** Repeated discovery rows are one tool; conflicting bindings stay ambiguous. */
 export function deduplicateToolDescriptors(tools: readonly ToolGatewayDescriptor[]): ToolGatewayDescriptor[] {
   const unique = new Map<string, ToolGatewayDescriptor>();
@@ -8573,7 +8580,7 @@ export function createToolGatewayService(
       if (admitted.kind === "user") personalGrant = admitted;
       else remote = await ensureRemoteHealth(session, tool, remote.connection);
       // The probe is shared across runs. Stop only this invocation if its run ended.
-      taskSignals.run?.throwIfAborted();
+      if (taskSignals.run?.aborted) throw new RemoteCallCancelledError();
     }
     const { entry, connection, sourceTemplateKey } = remote;
     await assertApplicationFeatureAvailable(tool.applicationKey);
@@ -8692,7 +8699,7 @@ export function createToolGatewayService(
         await assertWorkspaceGrantCurrent();
         // A Stop during credential refresh or negotiation must prevent tools/call.
         // Task cancellation and other cleanup requests still need to reach the app.
-        beforeDispatch?.throwIfAborted();
+        if (beforeDispatch?.aborted) throw new RemoteCallCancelledError();
         return options.remoteHttpRequest
           ? options.remoteHttpRequest(target, init)
           : guardedRemoteHttpFetch(target, init, {
@@ -9446,7 +9453,7 @@ export function createToolGatewayService(
       // The app never got the answers this call carried: the next identical call sends them.
       if (elicitationClaim) await releaseElicitationRound(elicitationClaim.row).catch(() => undefined);
       for (const used of legacyAnswered.splice(0)) await releaseElicitationRound(used.row).catch(() => undefined);
-      if (taskSignals.run?.aborted && error === taskSignals.run.reason) throw error;
+      if (error instanceof RemoteCallCancelledError) throw error;
       execution.error = remoteHttpErrorEvidence(error);
       execution.deadline = { timeoutMs: ms, aborted: controller.signal.aborted };
       if (execution.response && execution.stream) execution.response.bodySizeBytes = execution.stream.bytesReceived;
