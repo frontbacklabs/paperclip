@@ -723,3 +723,12 @@ delete the rule instead of carrying a parallel fork divergence.
     outcomes behind board Retry. Candidate for upstreaming. Regression tests
     live in `packages/adapters/hermes/src/gateway/server/execute.test.ts` and
     `server/src/services/heartbeat/run-completion.test.ts`.
+    Normalize `canceled` in gateway `execute.ts` (`mapFinalResultForTest`).
+    A pending Stop fence outranks provider evidence. Recompute the grant for
+    each turn. For explicit retries, `isRetryableHermesCancellation` in
+    `conversation-continuation.ts` keeps `isExplicitContinuationRetryClaim`
+    (explicit-continuation-retry-claim.ts), wake-queue release (postgres.ts
+    and use-cases.ts), and `executeRunAttempt` (heartbeat.ts, using run-state.ts
+    execution evidence) aligned until cleanup. Otherwise the task loses its
+    claim before `admitExplicitContinuationRetry` in explicit-native-continuation.ts
+    can revalidate user authority. See server/src/services/explicit-native-continuation.test.ts.
