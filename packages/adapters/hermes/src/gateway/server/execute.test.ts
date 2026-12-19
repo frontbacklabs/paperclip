@@ -2649,6 +2649,9 @@ describe("mapFinalResultForTest", () => {
     })).toBe(false);
     expect(hasHermesGatewayTerminalStopProof({
       connectionFailure: { provider: "hermes_gateway", operation: "create_run", reason: "remote_unavailable" },
+    })).toBe(true);
+    expect(hasHermesGatewayTerminalStopProof({
+      connectionFailure: { provider: "other", operation: "create_run", reason: "remote_unavailable" },
     })).toBe(false);
     expect(hasHermesGatewayTerminalStopProof({
       connectionFailure: { provider: "hermes_gateway", operation: "create_run", reason: "connection_refused" },
