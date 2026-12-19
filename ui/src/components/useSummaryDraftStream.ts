@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { LiveEvent, SummarySlotIssueRef } from "@paperclipai/shared";
 
-import { readTranscriptRequest } from "./transcript/read-transcript-request";
+import { readLogPage, RunLogPoll } from "./transcript/run-log-poll";
 import type { RunLogChunk } from "@/adapters";
 import { heartbeatsApi } from "@/api/heartbeats";
 import { useCompanyLiveEvent, useTranscriptLiveStream } from "@/context/LiveUpdatesProvider";
@@ -68,6 +68,7 @@ export function useSummaryDraftStream(
 ): SummaryDraftStream {
   const { visible } = usePageVisibility();
   const issueId = generatingIssue?.id ?? null;
+  const [finishedRun, setFinishedRun] = useState<string>();
   const [runId, setRunId] = useState<string | null>(null);
   const [chunks, setChunks] = useState<RunLogChunk[]>([]);
 
@@ -156,7 +157,13 @@ export function useSummaryDraftStream(
   // Live token deltas over the shared company-events socket.
   const stream = useTranscriptLiveStream(runId ? [runId] : [], { companyId, enabled: visible && Boolean(issueId) }, (event: LiveEvent) => {
     if (!visible || !runId) return;
-    if (event.type === "heartbeat.run.status" && event.payload.runId === runId) { setCatchupGeneration(value => value + 1); return; }
+    if (event.type === "heartbeat.run.status" && event.payload.runId === runId) {
+      if (["succeeded", "failed", "timed_out", "cancelled", "interrupted"].includes(String(event.payload.status))) {
+        setFinishedRun(runId);
+      }
+      setCatchupGeneration(value => value + 1);
+      return;
+    }
     if (event.type !== "heartbeat.run.log") return;
     const payload = event.payload ?? {};
     if (payload.runId !== runId) return;
@@ -177,18 +184,18 @@ export function useSummaryDraftStream(
     ]);
   });
 
+  const poll = useMemo(() => new RunLogPoll(), [companyId, runId]);
   // Hydrate already-emitted output and fill any gaps from the persisted run log.
   useEffect(() => {
     if (!visible || !runId) return;
     let cancelled = false;
     const controller = new AbortController();
-    let timer: number | undefined;
-    const read = async () => {
+    const read = async (fromTimer = false) => {
       let failed = false;
       try {
         for (;;) {
           const offset = logOffsetRef.current;
-          const result = await readTranscriptRequest(signal => heartbeatsApi.log(runId, offset, LOG_READ_LIMIT_BYTES, { signal }), controller.signal);
+          const result = await readLogPage(runId, offset, LOG_READ_LIMIT_BYTES, controller.signal, { poll: fromTimer, clock: runId === finishedRun ? undefined : poll });
           if (cancelled) return;
           const binding = bindLog(result.store, result.logRef);
           if (binding === "stale") { failed = true; break; }
@@ -205,14 +212,16 @@ export function useSummaryDraftStream(
       } catch {
         failed = true;
       }
-      if (!cancelled && (!stream.healthy || failed)) timer = window.setTimeout(() => void read(), LOG_POLL_INTERVAL_MS);
+      if (!cancelled && runId !== finishedRun && (!stream.healthy || failed)) {
+        poll.schedule(LOG_POLL_INTERVAL_MS, failed, () => void read(true));
+      }
     };
     void read();
     return () => {
       cancelled = true; controller.abort();
-      if (timer !== undefined) window.clearTimeout(timer);
+      poll.clear();
     };
-  }, [visible, companyId, runId, appendChunks, stream.healthy, stream.epoch, catchupGeneration]);
+  }, [visible, companyId, runId, appendChunks, stream.healthy, stream.epoch, catchupGeneration, finishedRun, poll]);
 
   const parse = useMemo(() => parseSummaryDraftStream(extractAssistantOutputText(chunks)), [chunks]);
 

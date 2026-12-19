@@ -324,7 +324,12 @@ describe("LiveUpdatesProvider socket run notification scope", () => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
     await vi.waitFor(() => expect(sockets).toHaveLength(2));
-    expect(invalidate).toHaveBeenCalledExactlyOnceWith({ type: "active", predicate: isLiveReconciledQuery }, { cancelRefetch: false });
+    expect(invalidate).toHaveBeenCalledExactlyOnceWith({ type: "active", predicate: expect.any(Function) }, { cancelRefetch: false });
+    const predicate = invalidate.mock.calls[0]![0]!.predicate!;
+    queryClient.setQueryData(queryKeys.instance.settings, {});
+    for (const query of queryClient.getQueryCache().getAll()) {
+      expect(predicate(query)).toBe(isLiveReconciledQuery(query));
+    }
   });
 
   it.each(["parent-agent", "child-agent"])("shows an unrelated retryable failure without issueId for %s", async (agentId) => {

@@ -540,6 +540,27 @@ evidence has no runId", "defers a queued user comment against the stopped
 run named only by sourceRunId", and "bounds a queued user comment by the
 most recently finished matching run when evidence has no runId".
 
+### `ui-polling-throttle`: Pause background board polling and back off slow reads.
+_Formerly rule 21._
+Under `ui/src/lib`, keep `page-visibility.ts` focus and visibility checks,
+`foreground-polling.ts` (`bindBoardPolling`, `nextPollDelay`) and the
+`AppQueryClient` hooks in `query-client.ts`. Route disconnected board
+reads through `setBoardFallback` in `ui/src/context/LiveUpdatesProvider.tsx`.
+In `ui/src/components`, keep `readLogPage` and `RunLogPoll` from
+`transcript/run-log-poll.ts` in `transcript/useLiveRunTranscripts.ts`,
+`run-log/LogViewer.tsx` and `useSummaryDraftStream.ts`.
+Upstream visibility alone lets idle windows overload the server with
+attention, issue and log reads. Preserve one resume per key, exponential
+delays after slow or failed reads, live refreshes, and the three-read
+log limit. Poll only live logs. Candidate for upstreaming.
+Keep "refreshes a paused badge once across tab restore and socket reopen"
+and "reconciles final cost totals when the last subtask finishes before focus"
+in `ui/src/context/LiveUpdatesProvider.recovery.test.tsx`.
+Regression tests in `ui/src/lib/foreground-polling.test.tsx` include
+"pauses visible blurred decisions reads and resumes once per key",
+"doubles timeout abort and server error delays to sixty seconds" and
+"limits ten simultaneous transcript reads to three".
+
 ### `verified-person-wakes`: Resolved no-replay recovery holds do not fence verified person wakes.
 _Formerly rule 2._
 `executionBlockerPredicate({ includeResolvedReplayHolds, excludeOperatorStops })` in `server/src/services/execution-blocker.ts` composes `effectiveReconciliationHoldPredicate({ includeResolvedReplayHolds })` from `server/src/services/pre-dispatch-execution-evidence.ts` so resolved `replay:"blocked"` evidence remains authoritative for automatic continuation, while `getExecutionBlocker`'s `userInitiated` option drops the resolved-residue arm for verified human input. `enqueueWakeup` in `server/src/services/heartbeat/queue.ts` validates a task-Retry receipt before recording its `taskRetryRequestId`; the wake-admission `readBlocker` in `server/src/modules/wake-queue/adapters/postgres.ts` treats only an authored user wake comment (`authorUserId` match, `authorType:"user"`, not deleted, not run-authored), one of those validated Retry receipts, or an exact queued-message Interrupt receipt as user-initiated. `verifiedPersonWake` in `server/src/modules/run-dispatch/adapters/postgres.ts` re-verifies the run's own wake receipt at dispatch, including the coalesced `task_retry` receipt recorded as `contextSnapshot.taskRetryRequestId`, so admission's relaxed read cannot produce runs dispatch cancels with `execution_reconciliation_required`. A board operator's exact queued-message Interrupt receipt is verified person authority at admission and dispatch even when the saved comments have another author; dropping that second lookup re-cancels resumed Retries or interrupts behind a resolved hold.
