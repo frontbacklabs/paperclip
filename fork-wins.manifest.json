@@ -641,7 +641,9 @@
         "inlineHealthCooldownMs = 30_000",
         "inlineHealthChecks.get(id)",
         "\"connection_unhealthy\"",
-        "normalizedError instanceof RemoteHealthCheckError && !retryingMcpTaskRecordId",
+        "normalizedError instanceof RemoteHealthCheckError",
+        "normalizedError instanceof RemoteCallCancelledError && !normalizedError.dispatched",
+        "failedBeforeDispatch && !retryingMcpTaskRecordId",
         "connectionId: id, lastError: current.connection.lastError"
       ]
     },
