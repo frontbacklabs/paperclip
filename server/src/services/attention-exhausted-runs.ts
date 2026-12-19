@@ -79,21 +79,35 @@ export function listAttentionExhaustedRuns(
       errorCode: heartbeatRuns.errorCode,
       providerLimited: sql<boolean>`${usageLimitFailure} is true`,
       providerResumed: sql<boolean>`case when ${usageLimitFailure} then ${providerWorkResumed} else false end`,
-      providerRetryAt: sql<string | null>`${heartbeatRuns.resultJson}#>>'{providerFailure,retryAt}'`,
-      account: sql<string | null>`coalesce(nullif(${heartbeatRuns.contextSnapshot}#>>'{aiConnection,subscriptionId}', ''),
-        nullif(${heartbeatRuns.contextSnapshot}#>>'{aiConnection,connectionId}', ''))`,
+      providerRetryAt: sql<string | null>`case
+        when ${usageLimitFailure}
+          then ${heartbeatRuns.resultJson}#>>'{providerFailure,retryAt}'
+        else null
+      end`,
+      account: sql<string | null>`case
+        when ${usageLimitFailure}
+          then coalesce(
+            nullif(${heartbeatRuns.contextSnapshot}#>>'{aiConnection,subscriptionId}', ''),
+            nullif(${heartbeatRuns.contextSnapshot}#>>'{aiConnection,connectionId}', '')
+          )
+        else null
+      end`,
       settledProviderHold: sql<boolean>`${heartbeatRuns.errorCode} = 'native_provider_usage_limit' and exists(
         select 1 from ${issueRecoveryActions} hold where hold.company_id = ${heartbeatRuns.companyId}
           and hold.source_issue_id = coalesce(${heartbeatRuns.issueId}, ${heartbeatRuns.nativeIssueId})
           and hold.evidence->>'runId' = ${heartbeatRuns.id}::text and hold.cause = 'native_provider_usage_limit'
           and hold.status in ('resolved','cancelled'))`,
       boundTaskId: sql<string | null>`coalesce(${heartbeatRuns.issueId}, ${heartbeatRuns.nativeIssueId})`,
-      // Preserve JSON types and issueId/taskId fallback semantics without
-      // transferring prompts, transcripts, or the rest of the run context.
-      contextSnapshot: sql<Record<string, unknown>>`jsonb_build_object(
-        'issueId', ${heartbeatRuns.contextSnapshot} -> 'issueId',
-        'taskId', ${heartbeatRuns.contextSnapshot} -> 'taskId'
-      )`,
+      // Bound runs resolve from the columns above. Only legacy runs need
+      // the original JSON types and issueId/taskId fallback from TOAST.
+      contextSnapshot: sql<Record<string, unknown>>`case
+        when ${heartbeatRuns.issueId} is not null then jsonb_build_object('issueId', ${heartbeatRuns.issueId}::text, 'taskId', null)
+        when ${heartbeatRuns.nativeIssueId} is not null then jsonb_build_object('issueId', ${heartbeatRuns.nativeIssueId}::text, 'taskId', null)
+        else jsonb_build_object(
+          'issueId', ${heartbeatRuns.contextSnapshot} -> 'issueId',
+          'taskId', ${heartbeatRuns.contextSnapshot} -> 'taskId'
+        )
+      end`,
       createdAt: heartbeatRuns.createdAt,
       updatedAt: heartbeatRuns.updatedAt,
       finishedAt: heartbeatRuns.finishedAt,
