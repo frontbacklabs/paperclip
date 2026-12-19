@@ -975,6 +975,7 @@
     "tests": {
       "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
         "recognizes confirmed terminal stop proofs and fails closed on unconfirmed timeout or missing status",
+        "ignores Hermes message output when identifying operator Stops",
         "normalizes the Hermes canceled alias for cancellation provenance"
       ],
       "server/src/services/heartbeat/run-completion.test.ts": [
