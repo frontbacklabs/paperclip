@@ -2653,6 +2653,23 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
     })).toBe(true);
   });
 
+  it("holds a Hermes operator Stop without a local cancellation receipt", async () => {
+    const { mapFinalResultForTest } = await import("@paperclipai/hermes-paperclip-adapter/gateway/server");
+    const { legacyExecutionNeedsReconciliation } = await import("../legacy-execution-recovery.js");
+    const f = await fixture({}, `HO${randomUUID().slice(0, 6)}`);
+    await f.completion.completeRun({
+      ...f.input, agent: { ...f.agent, adapterType: "hermes_gateway" },
+      adapterResult: mapFinalResultForTest({
+        terminal: { runId: "operator-stop", status: "cancelled", payload: { error: "Stopped by operator." } },
+        outputChunks: [], sessionKey: "session-stop", strategy: "issue",
+      }),
+    });
+    const run = await read(f.run.id);
+    expect(run.resultJson?.conversationContinuation).toBeUndefined();
+    expect(legacyExecutionNeedsReconciliation(run)).toBe(true);
+    expect(f.deps.scheduleBoundedRetryForRun).not.toHaveBeenCalled();
+  });
+
   it("routes hermes_gateway shutdown interruptions through failed transient retry while keeping deliberate cancels cancelled", async () => {
     const { mapFinalResultForTest } = await import("@paperclipai/hermes-paperclip-adapter/gateway/server");
 
