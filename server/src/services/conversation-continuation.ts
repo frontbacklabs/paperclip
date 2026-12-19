@@ -42,6 +42,16 @@ export function isUnexpectedHermesGatewayCancellation(
   return cancellation?.source === "provider" && cancellation.expected === false;
 }
 
+/** Only a settled gateway cancellation may enter the ordinary failure retry path. */
+export function isRetryableHermesCancellation(
+  run: Pick<typeof heartbeatRuns.$inferSelect, "status" | "runtimeMode" | "resultJson" | "runnerProfileJson">,
+): boolean {
+  return run.status === "cancelled" && run.runtimeMode === "legacy" &&
+    !run.resultJson?.executionCancellation && hasConversationContinuationPolicy(run.resultJson) &&
+    isUnexpectedHermesGatewayCancellation(claimedAdapterType(run) ?? "", run.resultJson) &&
+    hasHermesGatewayTerminalStopProof(run.resultJson);
+}
+
 export const CONVERSATION_CONTINUATION_POLICY = "continue_conversation_v1";
 
 export function hasConversationContinuationPolicy(result: Record<string, unknown> | null | undefined): boolean {
