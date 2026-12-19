@@ -1,3 +1,4 @@
+import { adapterExecutionControls, createAdapterExecutionControl } from "../services/adapter-execution-control.js";
 import * as injectionPreventionModule from "../services/prompt-injection-prevention.js";
 import { createServer } from "node:http";
 import { once } from "node:events";
@@ -391,9 +392,11 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: oauth and plugins", (
     await db.insert(toolPolicies).values(readPolicyRow(company, "Allow reads"));
     const methods: string[] = [];
     let refreshed = false;
+    let stopDuringRefresh: (() => void) | undefined;
     const gateway = createTestToolGatewayService(db, {
       oauthGrantRefresher: async ({ grantId, forceRefresh }) => {
         expect(grantId).toBe(grant.id);
+        stopDuringRefresh?.();
         if (forceRefresh) refreshed = true;
         return grant;
       },
@@ -414,6 +417,18 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: oauth and plugins", (
     expect(methods).toEqual(["tools/call", "tools/call"]);
     const [current] = await db.select().from(toolConnections).where(eq(toolConnections.id, connection.id));
     expect(current.healthStatus).toBe("error");
+
+    const control = createAdapterExecutionControl();
+    adapterExecutionControls.set(run.id, control);
+    stopDuringRefresh = () => control.controller.abort();
+    try {
+      await expect(call()).rejects.toMatchObject({ name: "AbortError" });
+      expect(control.controller.signal.aborted).toBe(true);
+      expect(methods).toEqual(["tools/call", "tools/call"]);
+    } finally {
+      stopDuringRefresh = undefined;
+      adapterExecutionControls.delete(run.id);
+    }
 
     // A missing personal access token must not block the next shared probe.
     grant.credentialSecretRefs = [{ secretId: randomUUID(), configPath: "oauth.access_token", versionSelector: "latest" }];
