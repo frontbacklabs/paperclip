@@ -55,6 +55,8 @@ for (const surface of ["Chat", "Tasks"]) test(`long mobile approval cards scroll
   const route = surface === "Chat"
     ? `/${company.issuePrefix}/chats/${agent.id}`
     : `/${company.issuePrefix}/issues/${issue.identifier}`;
+  // The remote announcement can overlay the mobile card's swipe area.
+  await page.route("**/api/announcements/current", route => route.fulfill({ json: null }));
   await page.goto(route);
   const card = page.getByTestId("task-chat-composer-takeover");
   await card.getByText("Details", { exact: true }).tap();
