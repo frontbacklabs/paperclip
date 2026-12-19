@@ -51,6 +51,7 @@ import { readGitConnectionFailure } from "../git-connection-failure.js";
 import { CONFIGURATION_INCOMPLETE_FAILURE_CODE, ConfigurationIncompleteFailure } from "./run-preparation.js";
 import { isWorkspaceValidationFailedRun, isWorkspaceValidationFailure, attachPaperclipSessionMetadataToSessionParams } from "./workspaces.js";
 import { preserveWorkspaceRestoreRecoveryMetadataSql } from "../legacy-workspace-restore-recovery.js";
+import { hasConversationContinuationPolicy, isUnexpectedHermesGatewayCancellation } from "../conversation-continuation.js";
 import { cancellationResultJson, controllerLeaseLossCancellation, readRunCancellation } from "../run-cancellation.js";
 import { CONTROLLER_LEASE_LOST_FAILURE_CODE, LegacyControllerLeaseLostError } from "../legacy-controller-lease.js";
 import { isOwnedAiConnectionSelectionRejection } from "../ai-connection-configuration-failure.js";
@@ -725,9 +726,10 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
       ),
     };
 
-    const persistedResultJson = cancellationResultJson(latestRun ?? run, outcome, mergeHeartbeatRunResultJson(
+    // Resolve server requests before deciding whether a provider cancellation can continue.
+    const persistedResultJson = mergeHeartbeatRunResultJson(
       mergeRunStopMetadataForAgent(agent, outcome, {
-        resultJson: mergeAdapterRecoveryMetadata({
+        resultJson: cancellationResultJson(latestRun ?? run, outcome, mergeAdapterRecoveryMetadata({
           resultJson: {
             ...(adapterResult.nativeFinalization || outcome === "cancelled"
               ? parseObject(latestRun?.resultJson)
@@ -742,12 +744,12 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
           },
           errorFamily: adapterResult.errorFamily ?? null,
           retryNotBefore: adapterResult.retryNotBefore ?? null,
-        }),
+        }), runErrorCode, runErrorMessage),
         errorCode: runErrorCode,
         errorMessage: runErrorMessage,
       }),
       adapterResult.summary ?? null,
-    ), runErrorCode, runErrorMessage);
+    );
 
     const ledgerScope = runLedgerScope;
     const finalRunPatch: Partial<typeof heartbeatRuns.$inferInsert> = {
@@ -1060,8 +1062,11 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
           });
         }
       } else if (
-        outcome === "failed" &&
-        readTransientRecoveryContractFromRun(livenessRun)
+        (outcome === "failed" && readTransientRecoveryContractFromRun(livenessRun)) ||
+        (outcome === "cancelled" && !signal.aborted && livenessRun.runtimeMode === "legacy" &&
+          parseObject(livenessRun.resultJson?.executionCancellation).state !== "acknowledged" &&
+          isUnexpectedHermesGatewayCancellation(agent.adapterType, livenessRun.resultJson) &&
+          hasConversationContinuationPolicy(livenessRun.resultJson))
       ) {
         await scheduleBoundedRetryForRun(livenessRun, agent);
       } else if (

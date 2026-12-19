@@ -101,8 +101,18 @@ export function isQueuedDependencyWait(run: Pick<Run, "status" | "errorCode" | "
 export function cancellationResultJson(run: Run, status: string, patch?: Run["resultJson"], errorCode?: string | null, error?: string | null): Run["resultJson"] {
   if (status !== "cancelled" && status !== "interrupted") return patch ?? run.resultJson;
   const result = { ...run.resultJson, ...patch };
-  const previous = readRunCancellation(run.resultJson);
-  let cancellation = previous?.expected ? previous : readRunCancellation(patch) ?? previous;
+  // The first board Stop write fences the run before the full receipt exists.
+  const requested = (run.resultJson?.executionCancellation as { state?: unknown } | undefined)?.state === "requested";
+  const previous = readRunCancellation(run.resultJson) ??
+    (requested ? requestedRunCancellation(run.resultJson, "Execution stop requested") : null);
+  const incoming = readRunCancellation(patch);
+  // A Stop can win between classification and persistence. Its receipt, if
+  // present, remains authoritative. Discard the stale provider-only grant.
+  if (status === "cancelled" && previous?.expected && incoming?.source === "provider" && !incoming.expected &&
+      (result.executionCancellation as Record<string, unknown> | undefined)?.state !== "acknowledged") {
+    delete result.conversationContinuation;
+  }
+  let cancellation = previous?.expected ? previous : incoming ?? previous;
   const code = errorCode ?? run.errorCode;
   if (!cancellation) {
     if (isQueuedDependencyWait({ ...run, status, errorCode: code, resultJson: result })) {
