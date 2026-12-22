@@ -29,7 +29,7 @@ import {
   isRemotePlainHttp,
   remotePlainHttpDeniedMessage,
 } from "./transport-security.js";
-import { classifyTerminalFailure } from "./terminal-failure.js";
+import { classifyTerminalFailure, parseTerminalRetryNotBefore } from "./terminal-failure.js";
 import {
   cacheDeltaForSession,
   normalizeHermesSessionUsageSnapshot,
@@ -72,8 +72,8 @@ type ExecutionState = {
   outputChunks: string[];
   lastEventName: string | null;
   terminal: TerminalState | null;
-  resolveTerminal: (state: TerminalState) => void;
-  terminalPromise: Promise<TerminalState>;
+  resolveTerminal: (state: TerminalState | "lost") => void;
+  terminalPromise: Promise<TerminalState | "lost">;
 };
 
 type TextRedactor = (value: string) => string;
@@ -534,8 +534,8 @@ export function parseSseFramesForTest(buffer: string): { frames: SseFrame[]; res
 }
 
 function createExecutionState(runId: string): ExecutionState {
-  let resolveTerminal!: (state: TerminalState) => void;
-  const terminalPromise = new Promise<TerminalState>((resolve) => {
+  let resolveTerminal!: (state: TerminalState | "lost") => void;
+  const terminalPromise = new Promise<TerminalState | "lost">((resolve) => {
     resolveTerminal = resolve;
   });
   return {
@@ -613,49 +613,104 @@ async function handleEvent(
 async function delay(ms: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return;
   await new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    signal.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        resolve();
-      },
-      { once: true },
-    );
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    signal.addEventListener("abort", finish, { once: true });
   });
 }
 
-async function pollStatus(input: {
+const UNKNOWN_RUN_WINDOW_MS = 60_000;
+const MAX_RESOLVE_BACKOFF_MS = 5_000;
+
+type StatusRequest = {
   ctx: AdapterExecutionContext;
   baseUrl: URL;
   headers: Record<string, string>;
-  state: ExecutionState;
+  runId: string;
   signal: AbortSignal;
-  intervalMs: number;
   redactText?: TextRedactor;
-}): Promise<void> {
-  while (!input.signal.aborted && !input.state.terminal) {
-    await delay(input.intervalMs, input.signal);
-    if (input.signal.aborted || input.state.terminal) break;
-    try {
-      const status = await fetchJson(apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.state.runId)}`), {
-        method: "GET",
-        headers: input.headers,
-        signal: input.signal,
-      });
-      const normalized = extractStatus(status);
-      if (normalized && TERMINAL_STATUSES.has(normalized)) {
-        markTerminal(input.state, {
-          runId: input.state.runId,
-          status: normalized,
-          payload: asRecord(status),
-          output: extractOutput(status),
-        });
+};
+
+async function resolveUnknown(input: StatusRequest, status: Record<string, unknown>): Promise<number> {
+  const { admission_id, execution_generation } = status;
+  if (typeof admission_id !== "string" || !admission_id.trim() || !Number.isSafeInteger(execution_generation)) {
+    await input.ctx.onLog("stderr", "[hermes-gateway] unknown run lacks valid resolution identifiers\n");
+    return 0;
+  }
+  await input.ctx.onLog("stdout", "[hermes-gateway] resolving unknown run\n");
+  if (input.signal.aborted) return 0;
+  try {
+    await fetchJson(apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.runId)}/resolve-unknown`), {
+      method: "POST",
+      headers: { ...input.headers, Accept: "application/json", "Content-Type": "application/json" },
+      body: JSON.stringify({ admission_id, execution_generation }),
+      signal: input.signal,
+    });
+    await input.ctx.onLog("stdout", "[hermes-gateway] resolution accepted, checking run status\n");
+  } catch (err) {
+    if (input.signal.aborted) return 0;
+    await input.ctx.onLog("stderr", `[hermes-gateway] resolution failed: ${redactErrorMessage(err, input.redactText)}\n`);
+    const retry = parseTerminalRetryNotBefore({ retry_after: (err as HermesHttpError).retryNotBefore });
+    if (retry) return Date.parse(retry);
+  }
+  return 0;
+}
+
+// Serialize resolution with reads. Only GET can establish the actual outcome.
+// Stop supplies its own grace signal and starts with an immediate read.
+async function pollStatus(input: StatusRequest & {
+  intervalMs: number;
+  onLost?: () => void;
+}): Promise<Record<string, unknown> | null> {
+  const url = apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.runId)}`);
+  let waitMs = input.onLost ? input.intervalMs : 0;
+  let nextResolveAt = 0;
+  let backoffMs = 500;
+  let lostTimer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    while (!input.signal.aborted) {
+      if (waitMs) await delay(waitMs, input.signal);
+      if (input.signal.aborted) break;
+      waitMs = input.intervalMs;
+      let status: Record<string, unknown> | null;
+      try {
+        status = asRecord(await fetchJson(url, { method: "GET", headers: input.headers, signal: input.signal }));
+      } catch (err) {
+        if (input.signal.aborted) break;
+        await input.ctx.onLog("stderr", `[hermes-gateway] status poll failed: ${redactErrorMessage(err, input.redactText)}\n`);
+        if (!input.onLost) return null;
+        continue;
       }
-    } catch (err) {
-      if (input.signal.aborted) return;
-      await input.ctx.onLog("stderr", `[hermes-gateway] status poll failed: ${redactErrorMessage(err, input.redactText)}\n`);
+      if (input.signal.aborted) break;
+      const normalized = extractStatus(status);
+      if (!status || !normalized) continue;
+      if (normalized !== "unknown") {
+        clearTimeout(lostTimer);
+        lostTimer = undefined;
+        if (nextResolveAt) await input.ctx.onLog("stdout", "[hermes-gateway] run status is known again\n");
+        nextResolveAt = 0;
+        backoffMs = 500;
+        if (TERMINAL_STATUSES.has(normalized)) return status;
+        continue;
+      }
+      if (input.onLost && !lostTimer) lostTimer = setTimeout(input.onLost, UNKNOWN_RUN_WINDOW_MS);
+      if (nextResolveAt > Date.now()) {
+        waitMs = Math.min(nextResolveAt - Date.now(), MAX_RESOLVE_BACKOFF_MS);
+        await input.ctx.onLog("stdout", `[hermes-gateway] run still unknown, checking again in ${waitMs}ms\n`);
+        continue;
+      }
+      const retryAt = await resolveUnknown(input, status);
+      nextResolveAt = Math.max(Date.now() + backoffMs, retryAt);
+      backoffMs = Math.min(backoffMs * 2, MAX_RESOLVE_BACKOFF_MS);
+      waitMs = 0;
     }
+    return null;
+  } finally {
+    clearTimeout(lostTimer);
   }
 }
 
@@ -970,33 +1025,6 @@ async function stopRun(input: {
   }
 }
 
-async function fetchFinalStatus(input: {
-  baseUrl: URL;
-  headers: Record<string, string>;
-  runId: string;
-  deadlineMs: number;
-}): Promise<Record<string, unknown> | null> {
-  const deadline = Date.now() + input.deadlineMs;
-  while (Date.now() < deadline) {
-    try {
-      const status = await fetchJson(apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.runId)}`), {
-        method: "GET",
-        headers: input.headers,
-        // The final-status read is the proof. Let it use the whole remaining
-        // grace budget rather than a shorter per-request ceiling.
-        signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
-      });
-      const record = asRecord(status);
-      const normalized = extractStatus(status);
-      if (normalized && TERMINAL_STATUSES.has(normalized)) return record;
-    } catch {
-      return null;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 500));
-  }
-  return null;
-}
-
 async function stopRunAndFetchFinalStatus(input: {
   ctx: AdapterExecutionContext;
   baseUrl: URL;
@@ -1007,12 +1035,15 @@ async function stopRunAndFetchFinalStatus(input: {
   const deadline = Date.now() + STOP_GRACE_MS;
   const remainingMs = () => Math.max(0, deadline - Date.now());
   await stopRun({ ...input, timeoutMs: boundedStopCommandTimeoutMs(remainingMs()) });
-  return fetchFinalStatus({
-    baseUrl: input.baseUrl,
-    headers: input.headers,
-    runId: input.runId,
-    deadlineMs: remainingMs(),
-  });
+  const remaining = remainingMs();
+  if (!remaining) return null;
+  const grace = new AbortController();
+  const timer = setTimeout(() => grace.abort(), remaining);
+  try {
+    return await pollStatus({ ...input, intervalMs: 500, signal: grace.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function terminalRuntimeIsComplete(payload: unknown): boolean {
@@ -1372,13 +1403,11 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     redactText,
   }).catch(() => undefined);
   void pollStatus({
-    ctx,
-    baseUrl,
-    headers: eventHeaders,
-    state,
-    signal: controller.signal,
-    intervalMs: pollIntervalMs,
-    redactText,
+    ctx, baseUrl, headers: eventHeaders, runId, signal: controller.signal, intervalMs: pollIntervalMs, redactText,
+    onLost: () => state.resolveTerminal("lost"),
+  }).then(payload => {
+    const status = extractStatus(payload);
+    if (status) markTerminal(state, { runId: state.runId, status, payload, output: extractOutput(payload) });
   }).catch(() => undefined);
 
   let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1449,6 +1478,20 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       );
     }
     return cancellationResult;
+  }
+
+  if (outcome === "lost") {
+    const errorMessage = `Hermes could not determine the run outcome within ${UNKNOWN_RUN_WINDOW_MS / 1000} seconds.`;
+    await ctx.onLog("stderr", `[hermes-gateway] ${errorMessage}\n`);
+    return {
+      exitCode: 1,
+      signal: null,
+      timedOut: false,
+      errorCode: "hermes_gateway_run_lost",
+      errorMessage,
+      provider: "hermes_gateway",
+      resultJson: { run_id: runId, last_event: state.lastEventName },
+    };
   }
 
   if (outcome === "timeout") {
