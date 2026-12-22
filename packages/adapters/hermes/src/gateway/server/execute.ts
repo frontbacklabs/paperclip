@@ -671,9 +671,11 @@ async function resolveUnknown(input: StatusRequest, status: Record<string, unkno
 async function pollStatus(input: StatusRequest & {
   intervalMs: number;
   onLost?: () => void;
+  retryRefusedStop?: () => Promise<void>;
 }): Promise<Record<string, unknown> | null> {
   const url = apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.runId)}`);
   let waitMs = input.onLost ? input.intervalMs : 0;
+  let retryRefusedStop = input.retryRefusedStop;
   let nextResolveAt = 0;
   let backoffMs = 500;
   let lostTimer: ReturnType<typeof setTimeout> | undefined;
@@ -701,11 +703,15 @@ async function pollStatus(input: StatusRequest & {
         nextResolveAt = 0;
         backoffMs = 500;
         if (TERMINAL_STATUSES.has(normalized)) return status;
+        if (normalized === "running" && retryRefusedStop && !input.signal.aborted) {
+          await retryRefusedStop();
+          retryRefusedStop = undefined;
+        }
         continue;
       }
       if (input.onLost && !lostTimer) lostTimer = setTimeout(input.onLost, UNKNOWN_RUN_WINDOW_MS);
       if (nextResolveAt > Date.now()) {
-        waitMs = Math.min(nextResolveAt - Date.now(), MAX_RESOLVE_BACKOFF_MS);
+        waitMs = Math.min(nextResolveAt - Date.now(), input.onLost ? MAX_RESOLVE_BACKOFF_MS : input.intervalMs);
         await input.ctx.onLog("stdout", `[hermes-gateway] run still unknown, checking again in ${waitMs}ms\n`);
         continue;
       }
@@ -1016,18 +1022,21 @@ async function stopRun(input: {
   runId: string;
   redactText?: TextRedactor;
   timeoutMs: number;
-}): Promise<Record<string, unknown> | null> {
+}): Promise<"unknown_execution" | null> {
   try {
-    const stopped = await fetchJson(apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.runId)}/stop`), {
+    await fetchJson(apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.runId)}/stop`), {
       method: "POST",
       headers: input.headers,
       signal: AbortSignal.timeout(Math.max(1, input.timeoutMs)),
     });
     await input.ctx.onLog("stdout", `[hermes-gateway] stop requested for run ${input.runId}\n`);
-    return asRecord(stopped);
+    return null;
   } catch (err) {
     await input.ctx.onLog("stderr", `[hermes-gateway] stop request failed: ${redactErrorMessage(err, input.redactText)}\n`);
-    return null;
+    const { status, body } = err as HermesHttpError;
+    const detail = asRecord(body);
+    const code = detail?.code ?? asRecord(detail?.error)?.code ?? detail?.error;
+    return status === 409 && code === "unknown_execution" ? "unknown_execution" : null;
   }
 }
 
@@ -1040,13 +1049,19 @@ async function stopRunAndFetchFinalStatus(input: {
 }): Promise<Record<string, unknown> | null> {
   const deadline = Date.now() + STOP_GRACE_MS;
   const remainingMs = () => Math.max(0, deadline - Date.now());
-  await stopRun({ ...input, timeoutMs: boundedStopCommandTimeoutMs(remainingMs()) });
+  const sendStop = () => stopRun({ ...input, timeoutMs: boundedStopCommandTimeoutMs(remainingMs()) });
+  const refusal = await sendStop();
   const remaining = remainingMs();
   if (!remaining) return null;
   const grace = new AbortController();
   const timer = setTimeout(() => grace.abort(), remaining);
   try {
-    return await pollStatus({ ...input, intervalMs: 500, signal: grace.signal });
+    return await pollStatus({
+      ...input, intervalMs: 500, signal: grace.signal,
+      retryRefusedStop: refusal === "unknown_execution" ? async () => {
+        if (remainingMs() > 0) await sendStop();
+      } : undefined,
+    });
   } finally {
     clearTimeout(timer);
   }

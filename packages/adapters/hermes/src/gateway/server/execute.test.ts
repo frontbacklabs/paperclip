@@ -182,6 +182,30 @@ describe("unknown Hermes runs", () => {
     if (mode === "operator") expect(result.resultJson?.executionCancellation).toMatchObject({ state: "acknowledged" });
   });
 
+  it("retries refused Stop once when an unknown run resumes", async () => {
+    hermesStopGraceMs.value = 10_000;
+    const run = gateway([unknown, { status: "running" }, { status: "running" }, { status: "cancelled" }]);
+    await vi.advanceTimersByTimeAsync(50);
+    run.controller.abort();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(run.stop).toHaveBeenCalledTimes(2);
+    expect((await run.result).resultJson?.executionCancellation).toMatchObject({ state: "acknowledged" });
+  });
+
+  it("keeps reading Stop status during resolver backoff", async () => {
+    hermesStopGraceMs.value = 10_000;
+    const statuses: Record<string, unknown>[] = [unknown];
+    const run = gateway(statuses);
+    run.resolve.mockResolvedValue(Response.json({}, { status: 503, headers: { "Retry-After": "20" } }));
+    await vi.advanceTimersByTimeAsync(50);
+    run.controller.abort();
+    await vi.advanceTimersByTimeAsync(9_000);
+    statuses.push({ status: "cancelled" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(run.resolve).toHaveBeenCalledOnce();
+    expect((await run.result).resultJson?.executionCancellation).toMatchObject({ state: "acknowledged" });
+  });
+
   it("honors Retry-After and refreshes the generation before retrying", async () => {
     const newer = { ...unknown, execution_generation: 8 };
     const run = gateway([unknown, newer, newer, { status: "completed" }]);
