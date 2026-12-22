@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import {
   agents, chatEndpointResources, chatEndpoints, chatExternalPrincipals, chatIdentityLinks,
@@ -157,9 +157,10 @@ describeDatabase("Slack authorization revision", () => {
 
   async function bindNamedGateway(companyId: string, profileId: string) {
     const [gateway] = await db.insert(toolMcpGateways).values({
-      companyId, profileId, name: "Named gateway", slug: randomUUID(),
+      companyId, profileId, name: `Named gateway ${randomUUID()}`, slug: randomUUID(),
     }).returning();
     await db.insert(toolProfileBindings).values({ companyId, profileId, targetType: "gateway", targetId: gateway.id });
+    return gateway.id;
   }
 
   it("ignores a named gateway binding on an existing profile", async () => {
@@ -180,6 +181,26 @@ describeDatabase("Slack authorization revision", () => {
     });
     await bindNamedGateway(f.company.id, profile.id);
     expect(await f.revision()).toBe(before);
+  });
+
+  it("detects revocation during a named gateway upload only for that gateway", async () => {
+    const f = await fixture();
+    await db.delete(toolProfileBindings).where(eq(toolProfileBindings.id, f.binding.id));
+    const gatewayId = await bindNamedGateway(f.company.id, f.profile.id);
+    const otherId = await bindNamedGateway(f.company.id, f.profile.id);
+    const revision = (id: string) => slackAuthorizationRevision(
+      db, f.company.id, f.endpoint.id, f.connection.id, f.agent.id, f.userId, id,
+    );
+    const before = await revision(gatewayId);
+    const otherBefore = await revision(otherId);
+    await db.delete(toolProfileBindings).where(and(
+      eq(toolProfileBindings.companyId, f.company.id), eq(toolProfileBindings.targetId, gatewayId),
+    ));
+    expect(await revision(gatewayId)).not.toBe(before);
+    expect(await revision(otherId)).toBe(otherBefore);
+
+    await db.update(toolProfileEntries).set({ effect: "exclude" }).where(eq(toolProfileEntries.id, f.entry.id));
+    expect(await revision(otherId)).not.toBe(otherBefore);
   });
 
   it("invalidates on company and current agent bindings", async () => {
