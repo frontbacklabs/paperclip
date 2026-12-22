@@ -3881,6 +3881,8 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
         .from(executionWorkspaces)
         .where(scanFilter)
         .orderBy(asc(executionWorkspaces.updatedAt), asc(executionWorkspaces.id));
+      // A hint that arrives during a page read must still invalidate the resulting hold.
+      const pageHintVersion = localHintVersion;
       const candidates = await (targets ? candidateQuery : candidateQuery.limit(limit));
       // Advance the cursor to this page's last row. A short page means the scan
       // reached the end of the bounded candidate set, so reset the cursor and
@@ -3916,7 +3918,9 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
       const pageWorkspaces = candidates.map(candidate => candidate.workspace);
       const [pageIssueTrees, pageActiveRunWorkspaces, pageLinkedIssueIds] = await Promise.all([
         readPageIssueTrees(pageWorkspaces), readPageActiveRunWorkspaces(pageWorkspaces),
-        readPageLinkedIssueIds(pageWorkspaces.filter(workspace => workspace.metadata?.[TERMINAL_WORKSPACE_HOLD_KEY] !== undefined))]);
+        readPageLinkedIssueIds(pageWorkspaces.filter(workspace =>
+          workspace.metadata?.[TERMINAL_WORKSPACE_HOLD_KEY] !== undefined
+          || (localHolds.get(workspace.id)?.version ?? pageHintVersion) < pageHintVersion))]);
       // Clear a persisted hold that a hint or a malformed record has ended, so
       // the reset survives this process and the hint entry can be pruned.
       const releaseEndedTerminalHold = async (target: ExecutionWorkspaceRow) => {
@@ -4283,14 +4287,15 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
             const hold = localHolds.get(workspace.id);
             const unchanged = hold?.revision === revision && hold.version >= localResetVersion
               && (localHintVersions.get(`workspace:${workspace.id}`) ?? 0) <= hold.version
-              && issueTree.every(issue => (localHintVersions.get(`issue:${issue.id}`) ?? 0) <= hold.version);
+              && issueTree.every(issue => (localHintVersions.get(`issue:${issue.id}`) ?? 0) <= hold.version)
+              && (pageLinkedIssueIds.get(workspace.id) ?? []).every(id => (localHintVersions.get(`issue:${id}`) ?? 0) <= hold.version);
             if (unchanged && hold.nextAt > now().getTime()) {
               setTerminalWorkspaceDeadline(workspace.id, hold.nextAt, pendingCompactionAt);
               result.skippedBackoff += 1;
               continue;
             }
             localHolds.delete(workspace.id);
-            localInspection = { revision, version: localHintVersion, checks: unchanged ? hold.checks + 1 : 1 };
+            localInspection = { revision, version: pageHintVersion, checks: unchanged ? hold.checks + 1 : 1 };
           }
           const previous = terminalInspections.get(workspace.id);
           if (previous?.revision === revision && (previous.parked || previous.nextAt > now().getTime())) {
