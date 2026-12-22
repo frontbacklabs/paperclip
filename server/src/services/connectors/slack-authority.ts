@@ -18,6 +18,8 @@ export interface SlackTaskBinding {
   agentId: string;
   runId: string;
   issueId: string;
+  /** Supplied by the authenticated named gateway session, never by tool arguments. */
+  gatewayId?: string | null;
   workMode?: string;
   /** Selects a server-verified connection assigned to this agent. */
   endpointId?: string;

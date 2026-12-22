@@ -19,10 +19,11 @@ export async function slackAuthorizationRevision(
   connectionId: string,
   agentId: string,
   userId: string,
+  gatewayId: string | null = null,
 ) {
-  // Slack task sessions have no gateway ID, so gateway bindings cannot apply.
+  // Slack task sessions have no gateway ID. Named gateway calls must track their own bindings.
   const bindingAppliesToAgent = sql`(
-    ${toolProfileBindings.targetType} <> 'gateway'
+    (${toolProfileBindings.targetType} <> 'gateway' or ${toolProfileBindings.targetId} = ${gatewayId})
     and (${toolProfileBindings.targetType} <> 'agent' or ${toolProfileBindings.targetId} = ${agentId})
   )`;
   const profileBoundToAgent = (profileId: typeof toolProfiles.id | typeof toolProfileEntries.profileId) => sql`exists (
