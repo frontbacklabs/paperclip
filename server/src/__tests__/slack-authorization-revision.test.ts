@@ -5,7 +5,7 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import {
   agents, chatEndpointResources, chatEndpoints, chatExternalPrincipals, chatIdentityLinks,
   companies, connectionGrants, createDb, toolApplications, toolCatalogEntries, toolConnections,
-  toolPolicies, toolProfileBindings, toolProfileEntries, toolProfiles,
+  toolMcpGateways, toolPolicies, toolProfileBindings, toolProfileEntries, toolProfiles,
 } from "@paperclipai/db";
 import { applyConnectorSkills } from "../services/connector-runtime.js";
 import { slackAuthorizationRevision } from "../services/connectors/slack-revision.js";
@@ -31,6 +31,7 @@ describeDatabase("Slack authorization revision", () => {
 
   afterEach(async () => {
     for (const companyId of companyIds.splice(0)) {
+      await db.delete(toolMcpGateways).where(eq(toolMcpGateways.companyId, companyId));
       await db.delete(chatEndpoints).where(eq(chatEndpoints.companyId, companyId));
       await db.delete(agents).where(eq(agents.companyId, companyId));
       await db.delete(companies).where(eq(companies.id, companyId));
@@ -152,6 +153,53 @@ describeDatabase("Slack authorization revision", () => {
     await db.update(toolProfiles).set({ metadata: { syncedAt: "2026-12-16T04:44:29.752Z" } }).where(eq(toolProfiles.id, otherProfile.id));
 
     expect(await own.revision()).toBe(before);
+  });
+
+  async function bindNamedGateway(companyId: string, profileId: string) {
+    const [gateway] = await db.insert(toolMcpGateways).values({
+      companyId, profileId, name: "Named gateway", slug: randomUUID(),
+    }).returning();
+    await db.insert(toolProfileBindings).values({ companyId, profileId, targetType: "gateway", targetId: gateway.id });
+  }
+
+  it("ignores a named gateway binding on an existing profile", async () => {
+    const f = await fixture();
+    const before = await f.revision();
+    await bindNamedGateway(f.company.id, f.profile.id);
+    expect(await f.revision()).toBe(before);
+  });
+
+  it("ignores a new profile and its entries bound only to a named gateway", async () => {
+    const f = await fixture();
+    const before = await f.revision();
+    const [profile] = await db.insert(toolProfiles).values({
+      companyId: f.company.id, profileKey: randomUUID(), name: "Gateway tools",
+    }).returning();
+    await db.insert(toolProfileEntries).values({
+      companyId: f.company.id, profileId: profile.id, selectorType: "connection", connectionId: f.connection.id, effect: "include",
+    });
+    await bindNamedGateway(f.company.id, profile.id);
+    expect(await f.revision()).toBe(before);
+  });
+
+  it("invalidates on company and current agent bindings", async () => {
+    const f = await fixture();
+    await db.delete(toolProfileBindings).where(eq(toolProfileBindings.id, f.binding.id));
+    const before = await f.revision();
+    const profile = { companyId: f.company.id, profileId: f.profile.id };
+    await db.insert(toolProfileBindings).values({ ...profile, targetType: "company", targetId: f.company.id });
+    const companyRevision = await f.revision();
+    expect(companyRevision).not.toBe(before);
+    await db.insert(toolProfileBindings).values({ ...profile, targetType: "agent", targetId: f.agent.id });
+    expect(await f.revision()).not.toBe(companyRevision);
+  });
+
+  it("tracks entry edits on a profile shared by a named gateway and this agent", async () => {
+    const f = await fixture();
+    await bindNamedGateway(f.company.id, f.profile.id);
+    const before = await f.revision();
+    await db.update(toolProfileEntries).set({ effect: "exclude" }).where(eq(toolProfileEntries.id, f.entry.id));
+    expect(await f.revision()).not.toBe(before);
   });
 
   it("invalidates when a company-wide profile or company-wide policy changes", async () => {
