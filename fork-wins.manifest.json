@@ -474,6 +474,8 @@
     },
     "tests": {
       "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
+        "retries refused Stop once when an unknown run resumes",
+        "keeps reading Stop status during resolver backoff",
         "resolves unknown inside the %s stop budget",
         "withholds stop proof when only the resolution receipt claims completion",
         "stops the remote run and returns terminal proof on operator cancellation",
