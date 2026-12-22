@@ -44,6 +44,72 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     return { agent, run };
   }
 
+  it("accepts an operator cancellation after bootstrap settled before dispatch", async () => {
+    const { agent, run } = await fixture();
+    await db.update(heartbeatRuns).set({ resultJson: {
+      ...run.resultJson,
+      startupCancellation: { beforeNativeSelection: false },
+      cancellation: { source: "operator", expected: true, initiator: { type: "user" },
+        reason: "Stop", recordedAt: run.finishedAt!.toISOString() },
+    } }).where(eq(heartbeatRuns.id, run.id));
+    expect(await agentExecutionStopBlocker(db, [agent.id])).toBeNull();
+  });
+
+  function hermes(overrides: Partial<typeof heartbeatRuns.$inferInsert> = {}) {
+    return fixture({
+      errorCode: "cancelled",
+      runnerProfileJson: { adapterDispatch: { adapterType: "hermes_gateway" } },
+      resultJson: { run_id: "remote", status: "cancelled", stopReason: "cancelled",
+        cancellation: { source: "provider", expected: false, initiator: { type: "provider" } } },
+      ...overrides,
+    });
+  }
+
+  it.each(["pause", "terminate"])("finishes %s after confirmed Hermes cancellation", async action => {
+    const { agent } = await hermes();
+    const lifecycle = createAgentLifecycle(db);
+    const host = createLifecycleDriver(db, {} as never);
+    const work = configureAgentLifecycle(db, {
+      requiredPluginIds: async () => [], runPlugin: async () => "complete",
+      runHost: current => current.lifecycleState === "verifying" ? Promise.resolve("complete" as const) : host.runHost(current),
+    });
+    async function state() {
+      await work.process(agent.id);
+      const [current] = await db.select().from(agents).where(eq(agents.id, agent.id));
+      return current.lifecycleState;
+    }
+    try {
+      if (action === "terminate") {
+        await lifecycle.terminateAgent(agent.id);
+        expect(await state()).toBe("terminated");
+      } else {
+        await lifecycle.pauseAgent(agent.id);
+        expect(await state()).toBe("paused");
+        await lifecycle.resumeAgent(agent.id);
+        expect(await state()).toBe("ready");
+      }
+    } finally { await work.stop(); }
+  });
+
+  it.each([
+    ["legacy_disposition_repair_suppressed", { cancellation: { source: "unknown" } }],
+    ["operator_interrupted", { executionCancellation: { state: "requested" } }],
+    ["issue_reassigned", { executionCancellation: { state: "requested" } }],
+    ["continuation_task_ownership_changed", {}],
+  ] as const)("preserves settled Hermes without proof for %s", async (errorCode, resultJson) => {
+    const { agent } = await hermes({ errorCode, resultJson });
+    expect(await agentExecutionStopBlocker(db, [agent.id])).toBeNull();
+  });
+
+  it("keeps controller and environment leases ahead of Hermes proof", async () => {
+    const { agent, run } = await hermes({ controllerLeaseExpiresAt: new Date(Date.now() + 60_000) });
+    expect(await agentExecutionStopBlocker(db, [agent.id])).toBe("run_controller_lease_held");
+    await db.update(heartbeatRuns).set({ controllerLeaseExpiresAt: null }).where(eq(heartbeatRuns.id, run.id));
+    await db.insert(environmentLeases).values({ companyId: run.companyId, heartbeatRunId: run.id,
+      provider: "local", status: "active" });
+    expect(await agentExecutionStopBlocker(db, [agent.id])).toBe("environment_lease_unreleased");
+  });
+
   it("finishes a pause when the owning executor settled the cancelled preparation", async () => {
     const { agent, run } = await fixture();
     expect(await isSettledCancelledLegacyPreparation(db, run, undefined)).toBe(true);
@@ -67,7 +133,7 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     const { agent, run } = await fixture();
     const { executionRecovery: _receipt, ...withoutReceipt } = run.resultJson as Record<string, unknown>;
     await db.update(heartbeatRuns).set({ resultJson: withoutReceipt }).where(eq(heartbeatRuns.id, run.id));
-    expect(await agentExecutionStopBlocker(db, [agent.id])).toBe("legacy_stop_unproven");
+    expect(await agentExecutionStopBlocker(db, [agent.id])).toBe(`legacy_stop_unproven:${run.id}`);
   });
 
   it.each([
@@ -104,7 +170,7 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
       await db.insert(heartbeatRunEvents).values({ companyId: run.companyId, agentId: agent.id, runId: run.id,
         seq: 1, eventType, ...(eventType === "source_event" ? { sourceEventId: "provider-event" } : {}) });
       expect(await isSettledCancelledLegacyPreparation(db, run, undefined)).toBe(false);
-      expect(await agentExecutionStopBlocker(db, [agent.id])).toBe("legacy_stop_unproven");
+      expect(await agentExecutionStopBlocker(db, [agent.id])).toBe(`legacy_stop_unproven:${run.id}`);
     },
   );
 
