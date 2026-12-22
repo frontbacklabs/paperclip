@@ -524,6 +524,8 @@
         "resets the unknown window when running resumes",
         "delivers saved output during resolver backoff before the deadline",
         "accepts %s on the unknown deadline GET",
+        "uses a shortened resolver budget when a retry becomes due just before the deadline",
+        "honors Retry-After across lost-run Stop while continuing status reads",
         "attempts Stop once before reporting a lost run without proof",
         "keeps completed output after Stop when the deadline GET fails",
         "bounds a hung deadline GET before lost-run Stop",
