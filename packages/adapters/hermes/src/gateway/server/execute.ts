@@ -690,7 +690,6 @@ async function pollStatus(input: StatusRequest & {
       } catch (err) {
         if (input.signal.aborted) break;
         await input.ctx.onLog("stderr", `[hermes-gateway] status poll failed: ${redactErrorMessage(err, input.redactText)}\n`);
-        if (!input.onLost) return null;
         continue;
       }
       if (input.signal.aborted) break;

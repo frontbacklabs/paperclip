@@ -192,6 +192,15 @@ describe("unknown Hermes runs", () => {
     expect((await run.result).resultJson?.executionCancellation).toMatchObject({ state: "acknowledged" });
   });
 
+  it("continues Stop verification after a transient GET failure during backoff", async () => {
+    hermesStopGraceMs.value = 10_000;
+    const run = gateway([unknown, unknown, new Error("offline"), { status: "cancelled" }]);
+    await vi.advanceTimersByTimeAsync(50);
+    run.controller.abort();
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect((await run.result).resultJson?.executionCancellation).toMatchObject({ state: "acknowledged" });
+  });
+
   it("keeps reading Stop status during resolver backoff", async () => {
     hermesStopGraceMs.value = 10_000;
     const statuses: Record<string, unknown>[] = [unknown];
