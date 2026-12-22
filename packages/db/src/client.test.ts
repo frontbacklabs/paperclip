@@ -32,6 +32,48 @@ async function migrationHash(migrationFile: string): Promise<string> {
   return createHash("sha256").update(content).digest("hex");
 }
 
+describeEmbeddedPostgres("recovery action index", () => {
+  const recoveryIndexDefinition =
+    "CREATE INDEX fbl_heartbeat_runs_ctx_recovery_action_idx ON public.heartbeat_runs USING btree " +
+    "(company_id, ((context_snapshot ->> 'recoveryActionId'::text)), created_at DESC) " +
+    "WHERE ((context_snapshot ->> 'recoveryActionId'::text) IS NOT NULL)";
+
+  async function recoveryIndexes(sql: postgres.Sql) {
+    return sql`
+      SELECT indexrelid AS oid, indisvalid, pg_get_indexdef(indexrelid) AS definition
+      FROM pg_index
+      WHERE indrelid = 'public.heartbeat_runs'::regclass
+        AND indexrelid = 'public.fbl_heartbeat_runs_ctx_recovery_action_idx'::regclass
+    `;
+  }
+
+  it("creates the production recovery action index on a fresh database", async () => {
+    const sql = postgres(await createTempDatabase(), { max: 1 });
+    cleanups.push(() => sql.end());
+    expect(await recoveryIndexes(sql)).toEqual([
+      { oid: expect.anything(), indisvalid: true, definition: recoveryIndexDefinition },
+    ]);
+  }, 20_000);
+
+  it("records the migration without rebuilding a hand-built recovery action index", async () => {
+    const connectionString = await createTempDatabase();
+    const sql = postgres(connectionString, { max: 1 });
+    cleanups.push(() => sql.end());
+    const hash = await migrationHash("0543_rainy_boomerang.sql");
+    const removed = await sql`DELETE FROM drizzle.__drizzle_migrations WHERE hash = ${hash}`;
+    expect(removed.count).toBe(1);
+    await sql`DROP INDEX public.fbl_heartbeat_runs_ctx_recovery_action_idx`;
+    await sql.unsafe(recoveryIndexDefinition);
+    const before = await recoveryIndexes(sql);
+
+    await applyPendingMigrations(connectionString);
+
+    expect(before).toHaveLength(1);
+    expect(await recoveryIndexes(sql)).toEqual(before);
+    expect(await sql`SELECT id FROM drizzle.__drizzle_migrations WHERE hash = ${hash}`).toHaveLength(1);
+  }, 20_000);
+});
+
 const userVisibleUpdatedAtTables = new Set([
   "companies",
   "heartbeat_runs",

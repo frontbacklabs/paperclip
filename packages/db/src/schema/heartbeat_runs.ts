@@ -321,6 +321,11 @@ export const heartbeatRuns = pgTable(
       .on(table.companyId, table.nativeIssueId, table.createdAt.desc().nullsFirst(), table.id.desc().nullsFirst())
       .where(sql`${table.nativeIssueId} IS NOT NULL`)
       .concurrently(),
+    // Fork-owned: latestRecoveryActionRun looks up finished runs as well as live ones.
+    ctxRecoveryActionIdx: index("fbl_heartbeat_runs_ctx_recovery_action_idx")
+      .on(table.companyId, sql`(${table.contextSnapshot} ->> 'recoveryActionId')`, table.createdAt.desc().nullsFirst())
+      .where(sql`(${table.contextSnapshot} ->> 'recoveryActionId') IS NOT NULL`)
+      .concurrently(),
     companyLiveCtxIssueIdx: index("heartbeat_runs_company_live_ctx_issue_idx")
       .on(table.companyId, sql`(coalesce(${table.contextSnapshot} ->> 'issueId', ${table.contextSnapshot} ->> 'taskId'))`)
       .where(sql`${table.status} IN ('queued', 'running', 'scheduled_retry')`)

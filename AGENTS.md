@@ -586,6 +586,21 @@ Candidate for upstreaming; if upstream ships equivalent persisted
 `errorFamily` quota classification and per-issue exponential backoff, take
 upstream's version and drop this rule.
 
+### `recovery-action-index`: Keep recovery action lookups fast across all run statuses.
+`latestRecoveryActionRun` in `server/src/services/recovery/service.ts` needs
+`fbl_heartbeat_runs_ctx_recovery_action_idx` in `packages/db/src/schema/heartbeat_runs.ts`
+to find the newest run by company and recoveryActionId, including finished runs.
+Upstream 0548 restricts `heartbeat_runs_company_live_recovery_action_idx` to queued
+and running rows, so it cannot serve this unfiltered query. Candidate for upstreaming.
+
+On a number collision, keep upstream's file and number. Move our migration to
+the next free number, update the journal and the `MIGRATIONS_WITH_TOP_LEVEL_STATEMENTS`
+entry in `packages/db/src/client.ts`, and regenerate the snapshot. Preserve the SQL
+bytes exactly. The standard Drizzle journal identifies applied SQL by SHA-256
+across renames. Journals with a name column check filenames first during inspection.
+Remove this rule and its manifest entry when upstream indexes the unfiltered query
+or adds a status filter that lets its own index serve the query.
+
 ### `remote-mcp-recovery`: Isolate remote MCP call errors and recover known tools inline.
 _Formerly rule 17._
 A provider can reject one request body with 403 while accepting other
