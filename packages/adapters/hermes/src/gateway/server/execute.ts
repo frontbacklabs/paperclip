@@ -628,6 +628,7 @@ const RESOLVE_REQUEST_TIMEOUT_MS = 4_000;
 const MAX_RESOLVE_BACKOFF_MS = 5_000;
 
 type StatusRequest = {
+  deadline?: number;
   ctx: AdapterExecutionContext;
   baseUrl: URL;
   headers: Record<string, string>;
@@ -646,7 +647,9 @@ async function resolveUnknown(input: StatusRequest, status: Record<string, unkno
   if (input.signal.aborted) return 0;
   // Reserve time for the status GET even if Hermes saved the result but stalled sending its receipt.
   const request = new AbortController();
-  const timer = setTimeout(() => request.abort(), RESOLVE_REQUEST_TIMEOUT_MS);
+  const timeoutMs = input.deadline === undefined ? RESOLVE_REQUEST_TIMEOUT_MS
+    : commandBudgetMs(input.deadline - Date.now(), RESOLVE_REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => request.abort(), timeoutMs);
   try {
     await fetchJson(apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.runId)}/resolve-unknown`), {
       method: "POST",
@@ -705,6 +708,7 @@ async function pollStatus(input: StatusRequest & {
         if (normalized === "running" && retryRefusedStop && !input.signal.aborted) {
           await retryRefusedStop();
           retryRefusedStop = undefined;
+          waitMs = 0;
         }
         continue;
       }
@@ -1010,8 +1014,8 @@ export function mapFinalResultForTest(input: {
   };
 }
 
-function boundedStopCommandTimeoutMs(remainingMs: number): number {
-  return Math.max(1, Math.min(SESSION_USAGE_FETCH_TIMEOUT_MS, remainingMs));
+function commandBudgetMs(remainingMs: number, limitMs: number): number {
+  return Math.max(1, Math.min(limitMs, Math.floor(remainingMs / 2)));
 }
 
 async function stopRun(input: {
@@ -1048,7 +1052,7 @@ async function stopRunAndFetchFinalStatus(input: {
 }): Promise<Record<string, unknown> | null> {
   const deadline = Date.now() + STOP_GRACE_MS;
   const remainingMs = () => Math.max(0, deadline - Date.now());
-  const sendStop = () => stopRun({ ...input, timeoutMs: boundedStopCommandTimeoutMs(remainingMs()) });
+  const sendStop = () => stopRun({ ...input, timeoutMs: commandBudgetMs(remainingMs(), SESSION_USAGE_FETCH_TIMEOUT_MS) });
   const refusal = await sendStop();
   const remaining = remainingMs();
   if (!remaining) return null;
@@ -1056,7 +1060,7 @@ async function stopRunAndFetchFinalStatus(input: {
   const timer = setTimeout(() => grace.abort(), remaining);
   try {
     return await pollStatus({
-      ...input, intervalMs: 500, signal: grace.signal,
+      ...input, deadline, intervalMs: 500, signal: grace.signal,
       retryRefusedStop: refusal === "unknown_execution" ? async () => {
         if (remainingMs() > 0) await sendStop();
       } : undefined,

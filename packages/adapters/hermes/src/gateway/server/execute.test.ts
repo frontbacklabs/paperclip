@@ -201,6 +201,19 @@ describe("unknown Hermes runs", () => {
     expect((await run.result).resultJson?.executionCancellation).toMatchObject({ state: "acknowledged" });
   });
 
+  it.each(["resolve", "retry"])("reserves a final GET with little grace left after %s", async mode => {
+    const run = gateway([unknown, ...(mode === "retry" ? [{ status: "running" }] : []), { status: "cancelled" }]);
+    if (mode === "resolve") {
+      run.resolve.mockImplementation(init => new Promise((_resolve, reject) => {
+        init.signal!.addEventListener("abort", () => reject(new Error("stalled")));
+      }));
+    }
+    await vi.advanceTimersByTimeAsync(50);
+    run.controller.abort();
+    await vi.advanceTimersByTimeAsync(250);
+    expect((await run.result).resultJson?.executionCancellation).toMatchObject({ state: "acknowledged" });
+  });
+
   it("keeps reading Stop status during resolver backoff", async () => {
     hermesStopGraceMs.value = 10_000;
     const statuses: Record<string, unknown>[] = [unknown];
