@@ -621,6 +621,25 @@
     }
   },
   {
+    "id": "recovery-action-index",
+    "title": "Keep recovery action lookups fast across all run statuses.",
+    "files": {
+      "packages/db/src/schema/heartbeat_runs.ts": [
+        "index(\"fbl_heartbeat_runs_ctx_recovery_action_idx\")"
+      ],
+      "server/src/services/recovery/service.ts": [
+        { "text": "${heartbeatRuns.contextSnapshot} ->> 'recoveryActionId' = ${action.id}", "scope": "latestRecoveryActionRun" },
+        { "text": ".orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id))", "scope": "latestRecoveryActionRun" }
+      ]
+    },
+    "tests": {
+      "packages/db/src/client.test.ts": [
+        "creates the production recovery action index on a fresh database",
+        "records the migration without rebuilding a hand-built recovery action index"
+      ]
+    }
+  },
+  {
     "id": "remote-mcp-recovery",
     "formerlyRule": 17,
     "title": "Isolate remote MCP call errors and recover known tools inline.",
