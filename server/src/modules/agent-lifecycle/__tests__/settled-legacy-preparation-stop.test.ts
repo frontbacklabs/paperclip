@@ -55,6 +55,41 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     expect(await agentExecutionStopBlocker(db, [agent.id])).toBeNull();
   });
 
+  async function suppressedRepair(overrides: Partial<typeof heartbeatRuns.$inferInsert> = {}) {
+    const row = await fixture({
+      errorCode: "legacy_disposition_repair_suppressed",
+      sessionIdBefore: "previous",
+      runnerProfileJson: { adapterDispatch: { adapterType: "claude_local" }, chatControlRecoveryAdmission: {} },
+      resultJson: { cancellation: { source: "unknown", expected: false, initiator: { type: "system" },
+        reason: "Execution stopped without a recorded cancellation request: Disposition repair suppressed: recorded_disposition" } },
+      ...overrides,
+    });
+    await db.insert(heartbeatRunEvents).values(
+      ["legacy.case_handoff_cleanup_intent", "lifecycle", "instruction_save"].map((eventType, seq) => ({
+        companyId: row.run.companyId, agentId: row.agent.id, runId: row.run.id, seq: seq + 1, eventType,
+      })),
+    );
+    return row;
+  }
+
+  it("accepts settled suppressed repair only before provider dispatch", async () => {
+    const { agent, run } = await suppressedRepair();
+    expect(await agentExecutionStopBlocker(db, [agent.id])).toBeNull();
+    await db.insert(heartbeatRunEvents).values({ companyId: run.companyId, agentId: agent.id,
+      runId: run.id, seq: 4, eventType: "adapter.invoke" });
+    expect(await agentExecutionStopBlocker(db, [agent.id])).toBe(`legacy_stop_unproven:${run.id}`);
+  });
+
+  it.each([
+    { errorCode: "cancelled" }, { executionStage: "preparing" }, { lastOutputSeq: 1 },
+    { processStartedAt: new Date() }, { sessionIdAfter: "new" }, { runtimeModeResolvedAt: null },
+    { resultJson: { executionRecovery: { providerWorkStarted: true } } },
+    { runnerProfileJson: { adapterDispatch: { adapterType: "claude_local" }, nativeExecutionInput: {} } },
+  ])("blocks suppressed repair with conflicting evidence %j", async patch => {
+    const { agent, run } = await suppressedRepair(patch);
+    expect(await agentExecutionStopBlocker(db, [agent.id])).toBe(`legacy_stop_unproven:${run.id}`);
+  });
+
   function hermes(overrides: Partial<typeof heartbeatRuns.$inferInsert> = {}) {
     return fixture({
       errorCode: "cancelled",
