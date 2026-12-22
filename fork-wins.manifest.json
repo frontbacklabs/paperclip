@@ -14,6 +14,7 @@
         "receipt.providerWorkStarted === false",
         "receipt.preparationSettledAt",
         "legacy_disposition_repair_suppressed",
+        "isSettledSuppressedRepair(run)",
         "executionStartedEventPredicate()",
         "hasRemoteTerminationReceipt(lease)"
       ],
@@ -28,6 +29,7 @@
         "finishes %s after confirmed Hermes cancellation",
         "preserves settled Hermes without proof for %s",
         "accepts settled suppressed repair only before provider dispatch",
+        "finishes %s after logged repair suppression unless execution started",
         "accepts an operator cancellation after bootstrap settled before dispatch"
       ],
       "server/src/modules/agent-lifecycle/__tests__/diagnostics.test.ts": [
@@ -475,6 +477,7 @@
     "tests": {
       "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
         "retries refused Stop once when an unknown run resumes",
+        "honors operator cancellation during %s",
         "keeps reading Stop status during resolver backoff",
         "resolves unknown inside the %s stop budget",
         "withholds stop proof when only the resolution receipt claims completion",
@@ -499,7 +502,7 @@
     "files": {
       "packages/adapters/hermes/src/gateway/server/execute.ts": [
         {
-          "text": "await resolveUnknown(input, status)",
+          "text": "await resolveUnknown({ ...input, deadline: unknownDeadline ?? input.deadline }, status)",
           "scope": "pollStatus"
         },
         {
@@ -508,6 +511,9 @@
         },
         "/resolve-unknown",
         "UNKNOWN_RUN_WINDOW_MS = 60_000",
+        "FINAL_STATUS_READ_MS = 3_000",
+        "const lostStatus = outcome === \"lost\"",
+        "await stopRunAndFetchFinalStatus(",
         "hermes_gateway_run_lost"
       ]
     },
@@ -516,7 +522,15 @@
         "uses terminal GET %s after resolve HTTP %i",
         "bounds unresolved status without inventing stop proof %j",
         "resets the unknown window when running resumes",
+        "delivers saved output during resolver backoff before the deadline",
+        "accepts %s on the unknown deadline GET",
+        "attempts Stop once before reporting a lost run without proof",
+        "keeps completed output after Stop when the deadline GET fails",
+        "bounds a hung deadline GET before lost-run Stop",
         "aborts a single in-flight resolve when SSE finishes"
+      ],
+      "server/src/services/heartbeat/run-completion.test.ts": [
+        "retries once when lost-run Stop resolves to a Hermes cancellation"
       ]
     }
   },
