@@ -256,6 +256,19 @@ behavior only while upstream lacks an equivalent implementation. When upstream
 ships its own implementation for the same issue, take upstream's version and
 delete the rule instead of carrying a parallel fork divergence.
 
+### `agent-lifecycle-stop-proof`: Release stopped legacy runs and identify pending operations.
+In `server/src/services/agent-execution-stop.ts`, keep lease, controller, process and
+remote receipt checks before the historical Hermes terminal proof. Preserve
+the settled no-proof path via `!await runUsedConversationAdapter(db, run)`.
+In `settled-legacy-preparation-stop-proof.ts`, keep the bootstrap settlement
+receipt from paperclipai/paperclip#22671 and the settled Claude repair suppression
+gate. Both require clean resources and no evidence of execution. The lifecycle
+worker in `server/src/modules/agent-lifecycle/application/worker.ts` reports host
+and plugin blockers on change and sparse passes. Include the blocking run ID.
+Taking upstream would strand pauses and terminations without diagnostics.
+Tightening the existing no-proof path would block historical cancellations.
+Candidate for upstreaming.
+
 ### `chat-presend-retry`: Chat publication pre-send failures retry instead of delivery_unknown.
 _Formerly rule 16._
 Under `server/src/services/chat-channels/`, `processSelectedPublication` in
@@ -399,6 +412,18 @@ can revalidate user authority. See server/src/services/explicit-native-continuat
 ### `hermes-stop-proof`: Hermes gateway adapter honors operator cancellation with provider stop proof.
 _Formerly rule 10._
 `execute` in `packages/adapters/hermes/src/gateway/server/execute.ts` must opt in with `ctx.onCancellationReady` before creating the remote run, return bootstrap cancellation without dispatch when the signal is already aborted, race `ctx.signal` with the terminal and timeout streams after `POST /v1/runs`, call `POST /v1/runs/{run_id}/stop` once when cancellation wins, and then use the existing `STOP_GRACE_MS`-bounded `GET /v1/runs/{run_id}` final-status read. A confirmed terminal gateway status is returned as `resultJson.status` with `run_id`, redacted `final_status`, and `executionCancellation.state:"acknowledged"` carrying `proof:"provider_api_stop_receipt"`; if the gateway never confirms terminal state the adapter must omit `status` and the acknowledgement rather than fabricate stop proof. Upstream ignores `ctx.signal` / `onCancellationReady` and stops only on timeout, so taking its version either leaves the remote Hermes run overlapping the replacement turn or leaves continuation blocked without physical proof. Regression coverage: the operator-cancellation tests in `packages/adapters/hermes/src/gateway/server/execute.test.ts` plus the queued-interrupt Hermes cases in `server/src/services/explicit-native-continuation.test.ts`. Candidate for upstreaming; if upstream ships an equivalent cancellation contract, take upstream's version and drop this rule.
+When Stop or timeout encounters `unknown`, `stopRunAndFetchFinalStatus` uses
+`pollStatus` to resolve it within the remaining grace period. Only a terminal
+GET proves the stop. Taking upstream would leave Stop unconfirmed after a restart.
+
+### `hermes-unknown-recovery`: Resolve unknown gateway runs without replay.
+In `packages/adapters/hermes/src/gateway/server/execute.ts`, `pollStatus`
+serializes `resolveUnknown` with GETs. Send only the current admission and
+generation. Back off until a known status resets the 60-second window.
+An unresolved run fails without stop proof. Preserve completed output and
+route confirmed provider cancellations through the existing bounded retry.
+Taking upstream would let an unknown run block later turns until timeout.
+Candidate for upstreaming.
 
 ### `hermes-usage-deltas`: Hermes gateway session usage fallback uses cumulative-counter deltas.
 _Formerly rule 6._
