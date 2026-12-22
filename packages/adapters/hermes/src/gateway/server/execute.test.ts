@@ -205,6 +205,23 @@ describe("unknown Hermes runs", () => {
     expect(hasHermesGatewayTerminalStopProof(result.resultJson)).toBe(false);
   });
 
+  it.each(["poll", "operator"])("rechecks status after a stalled resolve during %s", async mode => {
+    hermesStopGraceMs.value = 10_000;
+    const run = gateway([unknown, { status: "completed", output: "saved" }]);
+    run.resolve.mockImplementation(init => new Promise((_resolve, reject) => {
+      init.signal!.addEventListener("abort", () => reject(new Error("aborted")));
+    }));
+    await vi.advanceTimersByTimeAsync(50);
+    if (mode === "operator") run.controller.abort();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(run.reads()).toBeGreaterThanOrEqual(2);
+    expect(run.resolve).toHaveBeenCalledOnce();
+    const result = await run.result;
+    expect(result.resultJson?.status).toBe("completed");
+    if (mode === "operator") expect(result.resultJson?.executionCancellation).toMatchObject({ state: "acknowledged" });
+    else expect(result.resultJson?.output).toBe("saved");
+  });
+
   it("aborts a single in-flight resolve when SSE finishes", async () => {
     const run = gateway([unknown]);
     run.resolve.mockImplementation(init => new Promise((_resolve, reject) => {

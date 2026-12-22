@@ -624,6 +624,7 @@ async function delay(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 const UNKNOWN_RUN_WINDOW_MS = 60_000;
+const RESOLVE_REQUEST_TIMEOUT_MS = 4_000;
 const MAX_RESOLVE_BACKOFF_MS = 5_000;
 
 type StatusRequest = {
@@ -643,12 +644,15 @@ async function resolveUnknown(input: StatusRequest, status: Record<string, unkno
   }
   await input.ctx.onLog("stdout", "[hermes-gateway] resolving unknown run\n");
   if (input.signal.aborted) return 0;
+  // Reserve time for the status GET even if Hermes saved the result but stalled sending its receipt.
+  const request = new AbortController();
+  const timer = setTimeout(() => request.abort(), RESOLVE_REQUEST_TIMEOUT_MS);
   try {
     await fetchJson(apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.runId)}/resolve-unknown`), {
       method: "POST",
       headers: { ...input.headers, Accept: "application/json", "Content-Type": "application/json" },
       body: JSON.stringify({ admission_id, execution_generation }),
-      signal: input.signal,
+      signal: AbortSignal.any([input.signal, request.signal]),
     });
     await input.ctx.onLog("stdout", "[hermes-gateway] resolution accepted, checking run status\n");
   } catch (err) {
@@ -656,6 +660,8 @@ async function resolveUnknown(input: StatusRequest, status: Record<string, unkno
     await input.ctx.onLog("stderr", `[hermes-gateway] resolution failed: ${redactErrorMessage(err, input.redactText)}\n`);
     const retry = parseTerminalRetryNotBefore({ retry_after: (err as HermesHttpError).retryNotBefore });
     if (retry) return Date.parse(retry);
+  } finally {
+    clearTimeout(timer);
   }
   return 0;
 }
