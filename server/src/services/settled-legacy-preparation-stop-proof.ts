@@ -3,17 +3,31 @@ import { environmentLeases, heartbeatRunEvents, heartbeatRuns, nativeRunFinaliza
 import { hasWorkspaceRestoreFailure } from "@paperclipai/shared";
 import { executionStartedEventPredicate } from "./pre-dispatch-execution-evidence.js";
 import { hasRemoteTerminationReceipt } from "./remote-execution-termination.js";
+import { claimedAdapterType } from "./conversation-continuation.js";
 import { readRunCancellation } from "./run-cancellation.js";
 import { hasRequiredWorkspaceRecovery } from "./workspace-restore-recovery-state.js";
 
 type Run = Pick<typeof heartbeatRuns.$inferSelect,
   "id" | "companyId" | "status" | "finishedAt" | "runtimeMode" | "resultJson" | "runnerProfileJson" |
   "processPid" | "processGroupId" | "processStartedAt" | "sessionIdAfter" | "nativeIssueId" | "nativeSessionId" |
-  "controllerLeaseExpiresAt">;
+  "controllerLeaseExpiresAt" | "runtimeModeResolvedAt" | "executionStage" | "errorCode" | "lastOutputSeq">;
 type Coordinator = typeof nativeRunFinalizations.$inferSelect;
 
 const NATIVE_PROFILE_KEYS = ["nativeExecutionInput", "nativeWorkspaceSync", "remoteWorkspace",
   "nativeWorkspaceFinalizationOwner", "sessionCheckpoint"] as const;
+
+// The repair gate in heartbeat.ts returns before dispatch. Only the owning
+// legacy executor stamps settled and clears its lease after preparation cleanup.
+function isSettledSuppressedRepair(run: Run): boolean {
+  if (run.errorCode !== "legacy_disposition_repair_suppressed" || run.executionStage !== "settled" ||
+      !run.runtimeModeResolvedAt || run.controllerLeaseExpiresAt || run.lastOutputSeq !== 0 ||
+      claimedAdapterType(run) !== "claude_local" || !run.resultJson || Object.keys(run.resultJson).length !== 1) return false;
+  // Historical cancellation records may omit recordedAt. The suppression
+  // code and executor settlement establish the proof, not the timestamp.
+  const cancellation = run.resultJson.cancellation as Record<string, unknown> | undefined;
+  const initiator = cancellation?.initiator as Record<string, unknown> | undefined;
+  return cancellation?.source === "unknown" && cancellation.expected === false && initiator?.type === "system";
+}
 
 export async function isSettledCancelledLegacyPreparation(db: Db, run: Run, coordinator: Coordinator | undefined): Promise<boolean> {
   if (run.runtimeMode !== "legacy" || run.status !== "cancelled" || !run.finishedAt || coordinator) return false;
@@ -21,9 +35,9 @@ export async function isSettledCancelledLegacyPreparation(db: Db, run: Run, coor
       run.nativeIssueId || run.nativeSessionId) return false;
   if (run.controllerLeaseExpiresAt && run.controllerLeaseExpiresAt > new Date()) return false;
   const receipt = run.resultJson?.executionRecovery as Record<string, unknown> | undefined;
-  if (receipt?.kind !== "bootstrap" || receipt.providerWorkStarted !== false ||
-      typeof receipt.preparationSettledAt !== "string") return false;
-  if (readRunCancellation(run.resultJson)?.expected !== true) return false;
+  const settledBootstrap = receipt?.kind === "bootstrap" && receipt.providerWorkStarted === false &&
+    typeof receipt.preparationSettledAt === "string" && readRunCancellation(run.resultJson)?.expected === true;
+  if (!settledBootstrap && !isSettledSuppressedRepair(run)) return false;
   if (hasWorkspaceRestoreFailure(run.resultJson) || hasRequiredWorkspaceRecovery(run.resultJson)) return false;
   if (NATIVE_PROFILE_KEYS.some(key => run.runnerProfileJson?.[key] != null)) return false;
   const [execution] = await db.select({ id: heartbeatRunEvents.id }).from(heartbeatRunEvents).where(and(
