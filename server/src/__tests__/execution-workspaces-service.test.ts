@@ -1,7 +1,8 @@
 import { resolveExternalTestDatabaseUrl } from "./helpers/external-test-database.js";
 import * as localServiceSupervisor from "../services/local-service-supervisor.js";
 import { EMBEDDED_POSTGRES_TEST_TIMEOUT_MS } from "@paperclipai/db";
-import { execFile } from "node:child_process";
+import { channel as diagnosticsChannel } from "node:diagnostics_channel";
+import { type ChildProcess, execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -613,6 +614,99 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
     }
   });
 
+  async function seedSharedFolder(count: number) {
+    const seed = await seedTerminalWorkspace();
+    const [row] = await db.update(executionWorkspaces).set({
+      mode: "shared_workspace", strategyType: "project_primary", providerType: "local_fs",
+    }).where(eq(executionWorkspaces.id, seed.executionWorkspaceId)).returning();
+    const sources = Array.from({ length: count - 1 }, () => ({
+      id: randomUUID(), companyId: seed.companyId, projectId: seed.projectId, title: "Done", status: "done",
+    }));
+    await db.insert(issues).values(sources);
+    await db.insert(executionWorkspaces).values(sources.map(source => ({
+      ...row!, id: randomUUID(), name: source.id, sourceIssueId: source.id,
+    })));
+    return seed;
+  }
+
+  async function countSweepGit(service: ReturnType<typeof executionWorkspaceService>) {
+    const children: ChildProcess[] = [];
+    const record = (event: unknown) => children.push((event as { process: ChildProcess }).process);
+    const channel = diagnosticsChannel("child_process");
+    channel.subscribe(record);
+    try {
+      const result = await service.sweepTerminalWorkspaces(301);
+      const git = children.filter(child => child.spawnfile === "git");
+      return { result, processes: git.length, heads: git.filter(child => child.spawnargs.slice(-2).join(" ") === "rev-parse HEAD").length };
+    } finally {
+      channel.unsubscribe(record);
+    }
+  }
+
+  it("reads HEAD once per shared folder on a sweep page", async () => {
+    await seedSharedFolder(50);
+    const service = executionWorkspaceService(db, { workspaceReaperCooldownDays: 0 });
+    const page = await countSweepGit(service);
+    expect(page.result).toMatchObject({ skippedUndelivered: 50 });
+    expect(page).toMatchObject({ heads: 1, processes: 4 });
+  });
+
+  it("backs off 300 shared rows and wakes only changed or hinted rows", async () => {
+    const seed = await seedSharedFolder(300);
+    let clock = Date.now() + 1000;
+    const hour = 3_600_000;
+    const service = executionWorkspaceService(db, {
+      workspaceReaperCooldownDays: 0, terminalWorkspaceInspectionBackoffMs: 300_000, now: () => new Date(clock),
+    });
+    expect(await countSweepGit(service)).toMatchObject({ heads: 1, processes: 4, result: { skippedUndelivered: 300 } });
+    const second = await countSweepGit(service);
+    expect(second).toMatchObject({ processes: 0, heads: 0, result: { skippedBackoff: 300 } });
+    expect(await service.nextTerminalWorkspaceSweepAt()).toBe(clock + hour);
+    for (const hint of [`issue:${seed.sourceIssueId}`, `workspace:${seed.executionWorkspaceId}`]) {
+      service.terminalWorkspaceWorkSettled(new Set([hint]));
+      expect(await countSweepGit(service)).toMatchObject({ heads: 1, result: { skippedBackoff: 299 } });
+    }
+    await db.update(executionWorkspaces).set({ metadata: { [EXECUTION_WORKSPACE_LIFECYCLE_GENERATION_METADATA_KEY]: 1 } })
+      .where(eq(executionWorkspaces.id, seed.executionWorkspaceId));
+    expect(await countSweepGit(service)).toMatchObject({ heads: 1, result: { skippedBackoff: 299 } });
+    clock += hour;
+    expect(await countSweepGit(service)).toMatchObject({ heads: 1, result: { skippedUndelivered: 300 } });
+    expect(await service.nextTerminalWorkspaceSweepAt()).toBe(clock + 2 * hour);
+  });
+
+  it("rechecks shared local data with a one-day maximum delay", async () => {
+    const seed = await seedSharedFolder(2);
+    await fs.writeFile(path.join(seed.worktreePath, "local.txt"), "untracked");
+    let clock = Date.now() + 1000;
+    const service = executionWorkspaceService(db, {
+      workspaceReaperCooldownDays: 0, terminalWorkspaceInspectionBackoffMs: 300_000, now: () => new Date(clock),
+    });
+    for (const hours of [1, 2, 4, 8, 16, 24, 24]) {
+      expect(await countSweepGit(service)).toMatchObject({ heads: 1, result: { skippedUndelivered: 2 } });
+      expect(await countSweepGit(service)).toMatchObject({ processes: 0, result: { skippedBackoff: 2 } });
+      expect(await service.nextTerminalWorkspaceSweepAt()).toBe(clock + hours * 3_600_000);
+      clock += hours * 3_600_000;
+    }
+  });
+
+  it.each(["HEAD", "status"])("keeps a shared folder when %s changes during delivery verification", async change => {
+    const seed = await seedTerminalWorkspace({ mergedPr: true });
+    await db.update(executionWorkspaces).set({
+      mode: "shared_workspace", strategyType: "project_primary", providerType: "local_fs",
+    }).where(eq(executionWorkspaces.id, seed.executionWorkspaceId));
+    const service = executionWorkspaceService(db, {
+      workspaceReaperCooldownDays: 0,
+      resolvePullRequestDetails: async () => {
+        if (change === "HEAD") await runGit(seed.worktreePath, ["commit", "--allow-empty", "-m", "New local work"]);
+        else await fs.writeFile(path.join(seed.worktreePath, "new.txt"), "local changes");
+        return { state: "merged", headRef: "PAP-16015-delivery", headSha: seed.headSha };
+      },
+    });
+    expect(await service.sweepTerminalWorkspaces()).toMatchObject({ archived: 0 });
+    const [row] = await db.select().from(executionWorkspaces).where(eq(executionWorkspaces.id, seed.executionWorkspaceId));
+    expect(row!.status).toBe("active");
+  });
+
   it("backs off unchanged terminal candidates while unrelated commits wake the worker", async () => {
     await seedTerminalWorkspace();
     let clock = Date.now();
@@ -1088,7 +1182,8 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
     const statusSpy = vi.spyOn(workspaceGitOperationScheduler, "run")
       .mockImplementation(async (input) => {
         statusScanCount += 1;
-        if (statusScanCount > 1) throw new Error("scan timed out");
+        // Allow page inspection and fresh pre-archive status. Fail at the cleanup fence.
+        if (statusScanCount > 2) throw new Error("scan timed out");
         return originalRun(input);
       });
 
