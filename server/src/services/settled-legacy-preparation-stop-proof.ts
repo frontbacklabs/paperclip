@@ -10,17 +10,17 @@ import { hasRequiredWorkspaceRecovery } from "./workspace-restore-recovery-state
 type Run = Pick<typeof heartbeatRuns.$inferSelect,
   "id" | "companyId" | "status" | "finishedAt" | "runtimeMode" | "resultJson" | "runnerProfileJson" |
   "processPid" | "processGroupId" | "processStartedAt" | "sessionIdAfter" | "nativeIssueId" | "nativeSessionId" |
-  "controllerLeaseExpiresAt" | "runtimeModeResolvedAt" | "executionStage" | "errorCode" | "lastOutputSeq">;
+  "controllerLeaseExpiresAt" | "runtimeModeResolvedAt" | "executionStage" | "errorCode">;
 type Coordinator = typeof nativeRunFinalizations.$inferSelect;
 
 const NATIVE_PROFILE_KEYS = ["nativeExecutionInput", "nativeWorkspaceSync", "remoteWorkspace",
   "nativeWorkspaceFinalizationOwner", "sessionCheckpoint"] as const;
 
-// The repair gate in heartbeat.ts returns before dispatch. Only the owning
+// Host preparation can log skills before the repair gate prevents dispatch. Only the owning
 // legacy executor stamps settled and clears its lease after preparation cleanup.
 function isSettledSuppressedRepair(run: Run): boolean {
   if (run.errorCode !== "legacy_disposition_repair_suppressed" || run.executionStage !== "settled" ||
-      !run.runtimeModeResolvedAt || run.controllerLeaseExpiresAt || run.lastOutputSeq !== 0 ||
+      !run.runtimeModeResolvedAt || run.controllerLeaseExpiresAt ||
       claimedAdapterType(run) !== "claude_local" || !run.resultJson || Object.keys(run.resultJson).length !== 1) return false;
   // Historical cancellation records may omit recordedAt. The suppression
   // code and executor settlement establish the proof, not the timestamp.

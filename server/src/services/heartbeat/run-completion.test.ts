@@ -2211,6 +2211,44 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
     }
   });
 
+  it("retries once when lost-run Stop resolves to a Hermes cancellation", async () => {
+    const { execute } = await import("@paperclipai/hermes-paperclip-adapter/gateway/server");
+    const adapterType = "hermes_gateway";
+    const f = await fixture({ runnerProfileJson: { adapterDispatch: { adapterType } } }, `HG${randomUUID().slice(0, 6)}`);
+    const agent = { ...f.agent, adapterType };
+    const config = { apiBaseUrl: "https://gateway.test", apiKey: "test-key", sessionKeyStrategy: "none", pollIntervalMs: 1000 };
+    let stopped = false;
+    let resolved = false;
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/events")) return new Response(null, { status: 503 });
+      if (url.endsWith("/v1/runs")) return Response.json({ run_id: "remote" });
+      if (url.endsWith("/stop")) stopped = true;
+      if (url.endsWith("/resolve-unknown") && stopped) resolved = true;
+      return Response.json({ status: resolved ? "cancelled" : "unknown", admission_id: "admission", execution_generation: 1 });
+    });
+    let adapterResult;
+    try {
+      const pending = execute({
+        runId: f.run.id, agent, config, context: {}, onLog: async () => {},
+        runtime: { sessionId: null, sessionParams: null, sessionDisplayId: null, taskKey: null },
+      });
+      await vi.advanceTimersByTimeAsync(72_000);
+      adapterResult = await pending;
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+    expect(adapterResult.errorCode).toBe("hermes_gateway_cancelled");
+    expect(adapterResult.resultJson).not.toHaveProperty("executionCancellation");
+    await f.completion.completeRun({ ...f.input, agent, adapterResult });
+    expect(await read(f.run.id)).toMatchObject({ status: "cancelled", resultJson: {
+      cancellation: { source: "provider", expected: false }, conversationContinuation: "continue_conversation_v1",
+    } });
+    expect(f.deps.scheduleBoundedRetryForRun).toHaveBeenCalledOnce();
+  });
+
   it("honors the initial board Stop fence before structured cancellation exists", async () => {
     const { cancellationResultJson } = await import("../run-cancellation.js");
     const { terminalizeLegacyExecution, legacyExecutionNeedsReconciliation } = await import("../legacy-execution-recovery.js");

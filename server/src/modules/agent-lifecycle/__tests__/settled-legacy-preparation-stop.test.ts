@@ -81,7 +81,7 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
   });
 
   it.each([
-    { errorCode: "cancelled" }, { executionStage: "preparing" }, { lastOutputSeq: 1 },
+    { errorCode: "cancelled" }, { executionStage: "preparing" },
     { processStartedAt: new Date() }, { sessionIdAfter: "new" }, { runtimeModeResolvedAt: null },
     { resultJson: { executionRecovery: { providerWorkStarted: true } } },
     { runnerProfileJson: { adapterDispatch: { adapterType: "claude_local" }, nativeExecutionInput: {} } },
@@ -102,6 +102,18 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
 
   it.each(["pause", "terminate"])("finishes %s after confirmed Hermes cancellation", async action => {
     const { agent } = await hermes();
+    await finishLifecycle(agent, action);
+  });
+
+  it.each(["pause", "terminate"])("finishes %s after logged repair suppression unless execution started", async action => {
+    const { agent, run } = await suppressedRepair({ lastOutputSeq: 1 });
+    await finishLifecycle(agent, action);
+    await db.insert(heartbeatRunEvents).values({ companyId: run.companyId, agentId: agent.id,
+      runId: run.id, seq: 4, eventType: "adapter.invoke" });
+    expect(await agentExecutionStopBlocker(db, [agent.id])).toBe(`legacy_stop_unproven:${run.id}`);
+  });
+
+  async function finishLifecycle(agent: typeof agents.$inferSelect, action: string) {
     const lifecycle = createAgentLifecycle(db);
     const host = createLifecycleDriver(db, {} as never);
     const work = configureAgentLifecycle(db, {
@@ -124,7 +136,7 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
         expect(await state()).toBe("ready");
       }
     } finally { await work.stop(); }
-  });
+  }
 
   it.each([
     ["legacy_disposition_repair_suppressed", { cancellation: { source: "unknown" } }],
