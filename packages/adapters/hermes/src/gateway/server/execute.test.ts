@@ -85,7 +85,9 @@ describe("unknown Hermes runs", () => {
   const identity = { admission_id: "private-admission", execution_generation: 7 };
   const unknown = { status: "unknown", ...identity };
 
-  function gateway(statuses: (Record<string, unknown> | Error)[], responseCode = 200, timeoutSec = 90) {
+  type Read = Record<string, unknown> | Error | ((signal: AbortSignal) => Promise<Response>);
+
+  function gateway(statuses: Read[], responseCode = 200, timeoutSec = 90) {
     vi.useFakeTimers();
     const controller = new AbortController();
     const ctx = makeCtx({ apiBaseUrl: "https://gateway.test", apiKey: "private-key",
@@ -105,6 +107,7 @@ describe("unknown Hermes runs", () => {
       if (url.endsWith("/resolve-unknown")) return resolve(init);
       if (!url.endsWith("/v1/runs/remote")) throw new Error("unexpected request");
       const status = statuses[Math.min(reads++, statuses.length - 1)];
+      if (typeof status === "function") return status(init.signal!);
       if (status instanceof Error) throw status;
       return Response.json({ run_id: "remote", ...status });
     });
@@ -144,11 +147,111 @@ describe("unknown Hermes runs", () => {
       expect(result).toMatchObject({ errorCode: "hermes_gateway_run_lost", timedOut: false });
       expect(result.resultJson).not.toHaveProperty("status");
       expect(hasHermesGatewayTerminalStopProof(result.resultJson)).toBe(false);
-      expect(run.reads()).toBeLessThan(50);
+      // 240 regular polls plus immediate verification reads, including missing IDs.
+      expect(run.reads()).toBeLessThan(270);
       if (status === unknown) expect(run.resolve.mock.calls.length).toBeGreaterThan(1);
       else expect(run.resolve).not.toHaveBeenCalled();
     },
   );
+
+  function backedOffGateway() {
+    hermesStopGraceMs.value = 10_000;
+    const statuses: Read[] = [unknown];
+    const run = gateway(statuses);
+    run.finishEvents(new Response(null, { status: 503 }));
+    run.resolve.mockImplementation(async () => Response.json({}, { status: 503, headers: { "Retry-After": "60" } }));
+    return { ...run, statuses };
+  }
+
+  // The first unknown GET is at 250ms, so the deadline is 60,250ms.
+  it("delivers saved output during resolver backoff before the deadline", async () => {
+    const run = backedOffGateway();
+    await vi.advanceTimersByTimeAsync(57_000);
+    run.statuses.push({ status: "completed", output: "saved late" });
+    const done = vi.fn();
+    void run.result.then(done);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(done).toHaveBeenCalledWith(expect.objectContaining({ exitCode: 0, summary: "saved late" }));
+    expect(run.resolve).toHaveBeenCalledOnce();
+    expect(run.stop).not.toHaveBeenCalled();
+  });
+
+  it.each(["running", "completed"])("accepts %s on the unknown deadline GET", async status => {
+    const run = backedOffGateway();
+    await vi.advanceTimersByTimeAsync(60_249);
+    run.statuses.push({ status, output: "saved" });
+    await vi.advanceTimersByTimeAsync(1);
+    if (status === "running") run.statuses.push({ status: "completed", output: "saved" });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(await run.result).toMatchObject({ exitCode: 0, resultJson: { output: "saved" } });
+    expect(run.stop).not.toHaveBeenCalled();
+    expect(run.resolve).toHaveBeenCalledOnce();
+  });
+
+  it("attempts Stop once before reporting a lost run without proof", async () => {
+    const run = backedOffGateway();
+    await vi.advanceTimersByTimeAsync(70_250);
+    expect(run.stop).toHaveBeenCalledOnce();
+    const result = await run.result;
+    expect(result.errorCode).toBe("hermes_gateway_run_lost");
+    expect(result.resultJson).not.toHaveProperty("status");
+    expect(result.resultJson).not.toHaveProperty("executionCancellation");
+    expect(hasHermesGatewayTerminalStopProof(result.resultJson)).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps completed output after Stop when the deadline GET fails", async () => {
+    const run = backedOffGateway();
+    await vi.advanceTimersByTimeAsync(60_249);
+    run.statuses.push(new Error("offline"));
+    run.stop.mockImplementation(() => {
+      run.statuses.push({ status: "completed", output: "saved after Stop" });
+      return Response.json({});
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(run.stop).toHaveBeenCalledOnce();
+    const result = await run.result;
+    expect(result).toMatchObject({ exitCode: 0, resultJson: { status: "completed", output: "saved after Stop" } });
+    expect(result.resultJson).not.toHaveProperty("executionCancellation");
+  });
+
+  function stalledGet(signal: AbortSignal) {
+    return new Promise<Response>((_, reject) => {
+      signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    });
+  }
+
+  it.each(["deadline GET", "lost Stop grace"])("honors operator cancellation during %s", async phase => {
+    const run = backedOffGateway();
+    await vi.advanceTimersByTimeAsync(60_249);
+    if (phase === "deadline GET") run.statuses.push(stalledGet);
+    await vi.advanceTimersByTimeAsync(2);
+    run.statuses.push({ status: "cancelled" });
+    run.controller.abort();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await run.result).toMatchObject({ errorCode: "cancelled", resultJson: {
+      status: "cancelled", executionCancellation: { state: "acknowledged", proof: "provider_api_stop_receipt" },
+    } });
+    expect(run.stop).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("bounds a hung deadline GET before lost-run Stop", async () => {
+    const run = backedOffGateway();
+    await vi.advanceTimersByTimeAsync(60_249);
+    const hung = vi.fn(stalledGet);
+    run.statuses.push(hung);
+    await vi.advanceTimersByTimeAsync(1);
+    run.statuses.push(unknown);
+    const done = vi.fn();
+    void run.result.then(done);
+    await vi.advanceTimersByTimeAsync(13_000);
+    expect(hung).toHaveBeenCalledOnce();
+    expect(hung.mock.calls[0]![0].aborted).toBe(true);
+    expect(run.stop).toHaveBeenCalledOnce();
+    expect(done).toHaveBeenCalledWith(expect.objectContaining({ errorCode: "hermes_gateway_run_lost" }));
+    expect(vi.getTimerCount()).toBe(0);
+  });
 
   it("resets the unknown window when running resumes", async () => {
     const statuses = [unknown, { status: "running" }];
@@ -230,10 +333,13 @@ describe("unknown Hermes runs", () => {
 
   it("honors Retry-After and refreshes the generation before retrying", async () => {
     const newer = { ...unknown, execution_generation: 8 };
-    const run = gateway([unknown, newer, newer, { status: "completed" }]);
+    const statuses: Read[] = [unknown, newer];
+    const run = gateway(statuses);
     run.resolve.mockResolvedValueOnce(Response.json({}, { status: 503, headers: { "Retry-After": "3" } }));
     await vi.advanceTimersByTimeAsync(3_000);
     expect(run.resolve).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(250);
+    statuses.push({ status: "completed" });
     await vi.advanceTimersByTimeAsync(500);
     expect(run.resolve).toHaveBeenCalledTimes(2);
     expect(JSON.parse(String(run.resolve.mock.calls[1]![0].body))).toEqual({ ...identity, execution_generation: 8 });
