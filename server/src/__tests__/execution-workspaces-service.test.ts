@@ -662,7 +662,12 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
     const second = await countSweepGit(service);
     expect(second).toMatchObject({ processes: 0, heads: 0, result: { skippedBackoff: 300 } });
     expect(await service.nextTerminalWorkspaceSweepAt()).toBe(clock + hour);
-    for (const hint of [`issue:${seed.sourceIssueId}`, `workspace:${seed.executionWorkspaceId}`]) {
+    const linkedId = randomUUID();
+    await db.insert(issues).values({
+      id: linkedId, companyId: seed.companyId, projectId: seed.projectId, executionWorkspaceId: seed.executionWorkspaceId,
+      title: "Linked outside the source tree", status: "done",
+    });
+    for (const hint of [`issue:${seed.sourceIssueId}`, `workspace:${seed.executionWorkspaceId}`, `issue:${linkedId}`]) {
       service.terminalWorkspaceWorkSettled(new Set([hint]));
       expect(await countSweepGit(service)).toMatchObject({ heads: 1, result: { skippedBackoff: 299 } });
     }
