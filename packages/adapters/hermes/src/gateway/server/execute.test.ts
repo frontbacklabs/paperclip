@@ -188,6 +188,35 @@ describe("unknown Hermes runs", () => {
     expect(run.resolve).toHaveBeenCalledOnce();
   });
 
+  it("uses a shortened resolver budget when a retry becomes due just before the deadline", async () => {
+    const run = backedOffGateway();
+    run.resolve.mockResolvedValueOnce(Response.json({}, { status: 503, headers: { "Retry-After": "58" } }));
+    run.resolve.mockImplementationOnce(async init => {
+      run.statuses.push({ status: "completed", output: "recovered" });
+      return stalledGet(init.signal!);
+    });
+    await vi.advanceTimersByTimeAsync(58_249);
+    expect(run.resolve).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect(run.resolve).toHaveBeenCalledTimes(2);
+    expect(run.resolve.mock.calls[1]![0].signal?.aborted).toBe(true);
+    expect(await run.result).toMatchObject({ exitCode: 0, summary: "recovered" });
+    expect(run.stop).not.toHaveBeenCalled();
+  });
+
+  it("honors Retry-After across lost-run Stop while continuing status reads", async () => {
+    const run = backedOffGateway();
+    run.resolve.mockResolvedValueOnce(Response.json({}, { status: 503, headers: { "Retry-After": "65" } }));
+    await vi.advanceTimersByTimeAsync(65_249);
+    expect(run.stop).toHaveBeenCalledOnce();
+    expect(run.resolve).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(run.resolve).toHaveBeenCalledTimes(2);
+    run.statuses.push({ status: "completed", output: "after Stop" });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await run.result).toMatchObject({ exitCode: 0, summary: "after Stop" });
+  });
+
   it("attempts Stop once before reporting a lost run without proof", async () => {
     const run = backedOffGateway();
     await vi.advanceTimersByTimeAsync(70_250);

@@ -427,7 +427,8 @@ in `packages/adapters/hermes/src/gateway/server/execute.test.ts`.
 ### `hermes-unknown-recovery`: Resolve unknown gateway runs without replay.
 In `packages/adapters/hermes/src/gateway/server/execute.ts`, `pollStatus`
 serializes `resolveUnknown` with GETs. Send only the current admission and
-generation. Back off POSTs only. Keep polling at the normal interval and
+generation. Back off POSTs only. Honor `Retry-After` across Stop and cap
+late POSTs at half the remaining time. Keep polling at the normal interval and
 reserve a final GET bounded to three seconds at the 60-second deadline.
 A known status resets the window. If the final read fails or remains unknown,
 attempt Stop within `STOP_GRACE_MS` before reporting loss without terminal
@@ -436,6 +437,8 @@ and the bounded retry for unexpected provider cancellation.
 Regressions in `packages/adapters/hermes/src/gateway/server/execute.test.ts`
 "delivers saved output during resolver backoff before the deadline",
 "accepts %s on the unknown deadline GET",
+"uses a shortened resolver budget when a retry becomes due just before the deadline",
+"honors Retry-After across lost-run Stop while continuing status reads",
 "attempts Stop once before reporting a lost run without proof",
 "keeps completed output after Stop when the deadline GET fails" and
 "bounds a hung deadline GET before lost-run Stop". In
