@@ -24,6 +24,7 @@ import {
   heartbeatRuns,
   instanceSettings,
   issues,
+  issueThreadInteractions,
   principalPermissionGrants,
   projectWorkspaces,
   projects,
@@ -42,6 +43,10 @@ import {
 } from "./helpers/embedded-postgres.js";
 import { accessService } from "../services/access.js";
 import { createLocalAgentJwt } from "../agent-auth-jwt.js";
+
+let failNextInteractionWake = false;
+let skipNextInteractionWake = false;
+let interruptAfterEnqueue = false;
 
 function registerRoutineServiceMock() {
   vi.doMock("../services/routines.js", async () => {
@@ -66,6 +71,24 @@ function registerRoutineServiceMock() {
                 .then((rows: Array<{ companyId: string }>) => rows[0] ?? null);
               if (!issue) return null;
 
+              if (wakeupOpts?.payload?.interactionId) {
+                if (failNextInteractionWake) {
+                  failNextInteractionWake = false;
+                  throw new Error("simulated wake failure");
+                }
+                await db.insert(agentWakeupRequests).values({
+                  companyId: issue.companyId, agentId, source: wakeupOpts.source,
+                  status: skipNextInteractionWake ? "skipped" : "queued",
+                  payload: wakeupOpts.payload,
+                  idempotencyKey: wakeupOpts.idempotencyKey,
+                  requestedByActorType: wakeupOpts.requestedByActorType,
+                  requestedByActorId: wakeupOpts.requestedByActorId,
+                });
+                if (skipNextInteractionWake) {
+                  skipNextInteractionWake = false;
+                  return null;
+                }
+              }
               const queuedRunId = randomUUID();
               await db.insert(heartbeatRuns).values({
                 id: queuedRunId,
@@ -83,6 +106,10 @@ function registerRoutineServiceMock() {
                   executionLockedAt: new Date(),
                 })
                 .where(eq(issues.id, issueId));
+              if (interruptAfterEnqueue && wakeupOpts?.payload?.interactionId) {
+                interruptAfterEnqueue = false;
+                throw new Error("lost connection after queue commit");
+              }
               return { id: queuedRunId };
             },
           },
@@ -109,6 +136,9 @@ describeEmbeddedPostgres("routine routes end-to-end", () => {
   }, 20_000);
 
   afterEach(async () => {
+    failNextInteractionWake = false;
+    skipNextInteractionWake = false;
+    interruptAfterEnqueue = false;
     vi.unstubAllEnvs();
     await db.delete(activityLog);
     await db.delete(secretAccessEvents);
@@ -126,6 +156,7 @@ describeEmbeddedPostgres("routine routes end-to-end", () => {
     await db.delete(heartbeatRunEvents);
     await db.delete(heartbeatRuns);
     await db.delete(agentWakeupRequests);
+    await db.delete(issueThreadInteractions);
     await db.delete(issues);
     await db.delete(executionWorkspaces);
     await db.delete(projectWorkspaces);
@@ -377,6 +408,406 @@ describeEmbeddedPostgres("routine routes end-to-end", () => {
     expect(changedTrigger.status, JSON.stringify(changedTrigger.body)).toBe(200);
     expect(changedTrigger.body.enabled).toBe(false);
   }, 20_000);
+
+  const mergeSetting = "PAPERCLIP_MERGE_CARD_SETTLE_TRIGGER_ID";
+  const singleKey = "github-merge:Acme:API#411";
+  const stackKey = singleKey + "+infra#205";
+  const mergeEvent = {
+    event: "pr_merged", repo: "acme/api", number: 411, title: "Untrusted title",
+    url: "https://github.com/acme/api/pull/411", base: "main", head: "topic",
+    merged_by: "octocat", merge_sha: "abcdef1234".repeat(4),
+  };
+  const infraMerge = { repo: "acme/infra", number: 205, url: "https://github.com/acme/infra/pull/205" };
+
+  async function mergeFixture(signingMode = "github_hmac", withVariables = false) {
+    vi.stubEnv("PAPERCLIP_API_URL", "http://localhost:3100");
+    vi.stubEnv("PAPERCLIP_IN_WORKTREE", "false");
+    const { companyId, agentId, projectId, userId } = await seedFixture();
+    const app = await createApp({ type: "board", source: "local_implicit", userId, isInstanceAdmin: true });
+    const created = await request(app).post(`/api/companies/${companyId}/routines`).send({
+      projectId, assigneeAgentId: agentId, title: "Follow up", concurrencyPolicy: "coalesce_if_active",
+      ...(withVariables ? {
+        description: "Handle {{event}} for {{team}}",
+        variables: [
+          { name: "event", type: "text", required: true },
+          { name: "team", type: "text", required: true, defaultValue: "engineering" },
+        ],
+      } : {}),
+    }).expect(201);
+    const configured = await request(app).post(`/api/routines/${created.body.id}/triggers`)
+      .send({ kind: "webhook", signingMode }).expect(201);
+    const { trigger, secretMaterial } = configured.body;
+    vi.stubEnv(mergeSetting, trigger.id);
+
+    function deliver(fields: Record<string, unknown> = {}, key = `gh:${randomUUID()}`, valid = true) {
+      const raw = JSON.stringify({ ...mergeEvent, ...fields });
+      const signature = createHmac("sha256", valid ? secretMaterial.webhookSecret ?? "" : randomUUID())
+        .update(raw).digest("hex");
+      return request(app).post(new URL(secretMaterial.webhookUrl).pathname)
+        .set("Content-Type", "application/json").set("Idempotency-Key", key)
+        .set("X-Hub-Signature-256", `sha256=${signature}`).send(raw);
+    }
+
+    async function card(key: string | null = singleKey, label = " Merged ", status = "in_progress") {
+      const [issue] = await db.insert(issues).values({
+        companyId, title: "Owner task", assigneeAgentId: agentId, createdByAgentId: agentId, status,
+      }).returning();
+      const [interaction] = await db.insert(issueThreadInteractions).values({
+        companyId, issueId: issue.id, kind: "request_confirmation", createdByAgentId: agentId,
+        payload: {
+          version: 1, prompt: "Merge acme/api#411", acceptLabel: label,
+          ...(key === null ? {} : { target: { type: "custom" as const, key } }),
+        },
+      }).returning();
+      const read = async () => (await db.select().from(issueThreadInteractions)
+        .where(eq(issueThreadInteractions.id, interaction.id)))[0]!;
+      const wakes = async () => (await db.select().from(heartbeatRuns))
+        .filter((run) => run.contextSnapshot?.interactionId === interaction.id);
+      return { issue, id: interaction.id, read, wakes };
+    }
+    return { card, deliver, trigger, userId, agentId };
+  }
+
+  it("withdraws a signed merge card as the system and queues its owner alongside routine dispatch", async () => {
+    const f = await mergeFixture();
+    const card = await f.card();
+    const response = await f.deliver().expect(202);
+    expect(response.body.linkedIssueId).toBeTruthy();
+    expect(await card.read()).toMatchObject({
+      status: "cancelled", resolvedByUserId: null, resolvedByAgentId: null, resolvedByRunId: null,
+      result: { outcome: "withdrawn", reason: "Merged on GitHub: acme/api#411 (abcdef1) by octocat" },
+    });
+    expect(await db.select().from(activityLog).where(eq(activityLog.action, "issue.thread_interaction_withdrawn")))
+      .toMatchObject([{ actorType: "system", actorId: "system:github-merge-event", entityId: card.issue.id }]);
+    expect(await card.wakes()).toMatchObject([{ status: "queued", agentId: f.agentId }]);
+    expect(await db.select().from(heartbeatRuns)).toHaveLength(2);
+  });
+
+  it("ignores disabled, malformed and unrelated trigger settings and rejects bad signatures", async () => {
+    const f = await mergeFixture();
+    const card = await f.card();
+    await f.deliver({}, undefined, false).expect(401);
+    for (const setting of [undefined, "  ", "invalid", randomUUID()]) {
+      vi.stubEnv(mergeSetting, setting);
+      await f.deliver().expect(202);
+    }
+    expect((await card.read()).status).toBe("pending");
+    expect(await card.wakes()).toHaveLength(0);
+  });
+
+  it("requires github_hmac even on the configured trigger", async () => {
+    const f = await mergeFixture("none");
+    const card = await f.card();
+    await f.deliver().expect(202);
+    expect((await card.read()).status).toBe("pending");
+  });
+
+  it("isolates companies and requires exact merge-only targets and labels", async () => {
+    const other = await mergeFixture();
+    const f = await mergeFixture();
+    const untouched = [
+      await other.card(), await f.card(null), await f.card(singleKey, "Merged and applied"),
+      await f.card("github-merge:acme:infra#411"), await f.card("github-merge:other:api#411"),
+      await f.card(singleKey + "+broken"), await f.card(singleKey + "+"), await f.card(singleKey + "0"),
+      await f.card("github-merge:acme:api#0411"), await f.card("github-merge:acme:api#411+infra#0"),
+    ];
+    await f.deliver().expect(202);
+    for (const card of untouched) expect((await card.read()).status).toBe("pending");
+  });
+
+  it("ignores unmerged closures, readiness events, malformed fields and reused delivery keys", async () => {
+    const f = await mergeFixture();
+    const card = await f.card();
+    const key = `gh:${randomUUID()}`;
+    await f.deliver({ event: "pull_request_target", action: "closed", merged: false }, key).expect(202);
+    await f.deliver({}, key).expect(202);
+    for (const event of ["status", "workflow_run", "pull_request_review", "pr_closed"]) {
+      await f.deliver({ event }).expect(202);
+    }
+    for (const invalid of [
+      { merged_by: "attacker\nmessage" }, { number: 411.5 }, { merge_sha: "short" },
+      { repo: "acme/other" }, { url: "https://example.org" }, { head: null }, { merged: false },
+    ]) await f.deliver(invalid).expect(202);
+    expect((await card.read()).status).toBe("pending");
+  });
+
+  it("ignores sibling events with another trigger, a non-relay key or malformed payload", async () => {
+    const f = await mergeFixture();
+    const card = await f.card(stackKey);
+    await f.deliver({}, "other-key").expect(202);
+    await f.deliver({ merged_by: "bad login" }).expect(202);
+    const other = await mergeFixture();
+    await other.deliver().expect(202);
+    vi.stubEnv(mergeSetting, f.trigger.id);
+    await f.deliver(infraMerge).expect(202);
+    expect((await card.read()).status).toBe("pending");
+    await f.deliver().expect(202);
+    expect((await card.read()).status).toBe("cancelled");
+  });
+
+  it("rejects signed variables in stack history while allowing routine variable interpolation", async () => {
+    const f = await mergeFixture("github_hmac", true);
+    const card = await f.card(stackKey);
+    await f.deliver({ variables: { event: "pr_merged" } }).expect(202);
+    const sibling = await f.deliver(infraMerge).expect(202);
+    expect((await card.read()).status).toBe("pending");
+    const [issue] = await db.select().from(issues).where(eq(issues.id, sibling.body.linkedIssueId));
+    expect(issue.description).toContain("Handle pr_merged for engineering");
+    const [history] = await db.select().from(routineRuns).where(eq(routineRuns.id, sibling.body.id));
+    expect(history.triggerPayload).toEqual({
+      ...mergeEvent, ...infraMerge, variables: { event: "pr_merged", team: "engineering" },
+    });
+    await f.deliver().expect(202);
+    expect((await card.read()).status).toBe("cancelled");
+    expect(await card.wakes()).toHaveLength(1);
+  });
+
+  it("requires server-issued receipts and leaves published dispatch details intact", async () => {
+    const f = await mergeFixture("github_hmac", true);
+    const card = await f.card(stackKey);
+    const key = `gh:${randomUUID()}`;
+    vi.stubEnv(mergeSetting, undefined);
+    const first = await f.deliver({}, key).expect(202);
+    const [dispatch] = await db.select().from(activityLog).where(eq(activityLog.entityId, first.body.id));
+    expect(dispatch.action).toBe("routine.run_triggered");
+    // Board activity can have identical labels, but its ID is server-assigned.
+    await db.insert(activityLog).values({
+      companyId: card.issue.companyId, actorType: "system", actorId: "routine-webhook",
+      entityType: "routine_run", entityId: first.body.id, action: "routine.run_triggered",
+      details: { mergeVariablesGenerated: true },
+    });
+    vi.stubEnv(mergeSetting, f.trigger.id);
+    await f.deliver(infraMerge).expect(202);
+    expect((await card.read()).status).toBe("pending");
+    await Promise.all([f.deliver({}, key).expect(202), f.deliver({}, key).expect(202)]);
+    expect((await card.read()).status).toBe("cancelled");
+    expect(await card.wakes()).toHaveLength(1);
+    expect(await db.select().from(activityLog).where(eq(activityLog.id, dispatch.id))).toEqual([dispatch]);
+    expect(await db.select().from(activityLog).where(eq(activityLog.id, first.body.id)))
+      .toMatchObject([{ action: "routine.merge_payload_verified" }]);
+    const { wasMergeWithdrawal } = await import("../services/issue-interaction-continuation.js");
+    const other = await f.card();
+    await db.insert(activityLog).values({
+      companyId: other.issue.companyId, actorType: "system", actorId: "system:github-merge-event",
+      entityType: "issue", entityId: other.issue.id, action: "issue.thread_interaction_withdrawn",
+      details: { interactionId: other.id },
+    });
+    expect(await wasMergeWithdrawal(db, other.issue, other.id)).toBe(false);
+  });
+
+  it("requires a signed redelivery to disambiguate variables from before enablement", async () => {
+    const f = await mergeFixture("github_hmac", true);
+    const stack = await f.card(stackKey);
+    const single = await f.card();
+    const key = `gh:${randomUUID()}`;
+    vi.stubEnv(mergeSetting, undefined);
+    // Even exact equality with defaults cannot prove who supplied the field.
+    await f.deliver({ variables: { team: "engineering" } }).expect(202);
+    const first = await f.deliver({}, key).expect(202);
+    vi.stubEnv(mergeSetting, f.trigger.id);
+    await f.deliver(infraMerge).expect(202);
+    expect((await stack.read()).status).toBe("pending");
+    expect((await single.read()).status).toBe("pending");
+    const retry = await f.deliver({}, key).expect(202);
+    expect(retry.body.id).toBe(first.body.id);
+    expect((await single.read()).status).toBe("cancelled");
+    expect(await single.wakes()).toHaveLength(1);
+    expect(await stack.wakes()).toHaveLength(1);
+
+    // A later sibling can use the confirmed run without a second dispatch.
+    const later = await f.card(singleKey + "+web#10");
+    await f.deliver({ repo: "acme/web", number: 10, url: "https://github.com/acme/web/pull/10" }).expect(202);
+    expect((await later.read()).status).toBe("cancelled");
+  });
+
+  it("waits for all stack members and counts skipped and coalesced merge payloads", async () => {
+    const f = await mergeFixture();
+    const card = await f.card(stackKey + "+web#10");
+    vi.stubEnv("PAPERCLIP_IN_WORKTREE", "yes");
+    const first = await f.deliver().expect(202);
+    expect(first.body.status).toBe("skipped");
+    vi.stubEnv("PAPERCLIP_IN_WORKTREE", "false");
+    // Seed a live dispatch with the same fingerprint but no relay delivery key.
+    await f.deliver(infraMerge, "non-relay").expect(202);
+    const second = await f.deliver(infraMerge).expect(202);
+    expect(second.body.status).toBe("coalesced");
+    expect((await card.read()).status).toBe("pending");
+    await f.deliver({ repo: "acme/web", number: 10, url: "https://github.com/acme/web/pull/10" }).expect(202);
+    expect((await card.read()).status).toBe("cancelled");
+    expect(await card.wakes()).toHaveLength(1);
+  });
+
+  it("settles concurrent stack deliveries exactly once after both commits", async () => {
+    const f = await mergeFixture();
+    const card = await f.card(stackKey);
+    await Promise.all([f.deliver().expect(202), f.deliver(infraMerge).expect(202)]);
+    expect(await db.select().from(routineRuns)).toHaveLength(2);
+    expect((await card.read()).status).toBe("cancelled");
+    expect(await card.wakes()).toHaveLength(1);
+    expect(await db.select().from(activityLog).where(eq(activityLog.action, "issue.thread_interaction_withdrawn")))
+      .toHaveLength(1);
+  });
+
+  it("restricts review verdict withdrawal to the internal merge actor and excludes the wording sweep", async () => {
+    const f = await mergeFixture();
+    const card = await f.card(singleKey, "Merged", "in_review");
+    const { issueThreadInteractionService, getMergeConfirmationPullRequestReferences } =
+      await import("../services/issue-thread-interactions.js");
+    expect(getMergeConfirmationPullRequestReferences(await card.read())).toEqual([]);
+    const svc = issueThreadInteractionService(db);
+    for (const systemId of ["system:other", "system:github-merge-event"]) {
+      await expect(svc.withdrawInteraction(card.issue, card.id, {}, { systemId })).rejects.toMatchObject({ status: 403 });
+    }
+    await f.deliver().expect(202);
+    expect((await card.read()).status).toBe("cancelled");
+    expect(await card.wakes()).toHaveLength(1);
+  });
+
+  it("leaves hidden cards pending even when hidden between matching and withdrawal", async () => {
+    const f = await mergeFixture();
+    const hidden = await f.card();
+    const racing = await f.card();
+    await db.update(issues).set({ hiddenAt: new Date() }).where(eq(issues.id, hidden.issue.id));
+    const continuation = await import("../services/issue-interaction-continuation.js");
+    const original = continuation.withdrawIssueThreadInteractionAndNotify;
+    const spy = vi.spyOn(continuation, "withdrawIssueThreadInteractionAndNotify").mockImplementationOnce(async input => {
+      await db.update(issues).set({ hiddenAt: new Date() }).where(eq(issues.id, racing.issue.id));
+      return original(input);
+    });
+    try {
+      await f.deliver().expect(202);
+      expect(spy).toHaveBeenCalledTimes(1);
+      for (const card of [hidden, racing]) {
+        expect((await card.read()).status).toBe("pending");
+        expect(await card.wakes()).toHaveLength(0);
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("respects closed tasks and accept-only continuation policies", async () => {
+    const f = await mergeFixture();
+    const closed = await f.card(singleKey, "Merged", "done");
+    const quiet = await f.card();
+    await db.update(issueThreadInteractions).set({ continuationPolicy: "wake_assignee_on_accept" })
+      .where(eq(issueThreadInteractions.id, quiet.id));
+    await f.deliver().expect(202);
+    expect((await closed.read()).status).toBe("pending");
+    expect((await quiet.read()).status).toBe("cancelled");
+    expect(await closed.wakes()).toHaveLength(0);
+    expect(await quiet.wakes()).toHaveLength(0);
+  });
+
+  it("isolates a failed card and retries the recorded delivery without a second dispatch or wake", async () => {
+    const f = await mergeFixture();
+    const broken = await f.card();
+    const healthy = await f.card();
+    const key = `gh:${randomUUID()}`;
+    const continuation = await import("../services/issue-interaction-continuation.js");
+    const original = continuation.withdrawIssueThreadInteractionAndNotify;
+    const spy = vi.spyOn(continuation, "withdrawIssueThreadInteractionAndNotify").mockImplementation(async input => {
+      if (input.interactionId === broken.id) throw new Error("simulated withdrawal failure");
+      return original(input);
+    });
+    try {
+      const response = await f.deliver({}, key).expect(202);
+      expect(response.body.linkedIssueId).toBeTruthy();
+      expect((await broken.read()).status).toBe("pending");
+      expect((await healthy.read()).status).toBe("cancelled");
+    } finally {
+      spy.mockRestore();
+    }
+    await f.deliver({}, key).expect(202);
+    await f.deliver({}, key).expect(202);
+    expect(await db.select().from(routineRuns)).toHaveLength(1);
+    expect(await broken.wakes()).toHaveLength(1);
+    expect(await healthy.wakes()).toHaveLength(1);
+    expect(await db.select().from(heartbeatRuns)).toHaveLength(3);
+  });
+
+  it("retries a failed owner wake after the withdrawal committed", async () => {
+    const f = await mergeFixture();
+    const card = await f.card();
+    const key = `gh:${randomUUID()}`;
+    failNextInteractionWake = true;
+    await f.deliver({}, key).expect(202);
+    expect((await card.read()).status).toBe("cancelled");
+    expect(await card.wakes()).toHaveLength(0);
+    await Promise.all([f.deliver({}, key).expect(202), f.deliver({}, key).expect(202)]);
+    await f.deliver({}, key).expect(202);
+    expect(await card.wakes()).toHaveLength(1);
+  });
+
+  it("keeps the wake pending through enqueue and recovers a committed receipt after interruption", async () => {
+    const f = await mergeFixture();
+    const card = await f.card();
+    const key = `gh:${randomUUID()}`;
+    interruptAfterEnqueue = true;
+    await f.deliver({}, key).expect(202);
+    const [withdrawal] = await db.select().from(activityLog)
+      .where(eq(activityLog.action, "issue.thread_interaction_withdrawn"));
+    expect(withdrawal.details).toMatchObject({ mergeWakePending: true });
+    await f.deliver({}, key).expect(202);
+    expect(await card.wakes()).toHaveLength(1);
+    const [completed] = await db.select().from(activityLog).where(eq(activityLog.id, withdrawal.id));
+    expect(completed.details).not.toHaveProperty("mergeWakePending");
+  });
+
+  it("retries a skipped wake once when the owner resumes", async () => {
+    const f = await mergeFixture();
+    const card = await f.card();
+    const key = `gh:${randomUUID()}`;
+    skipNextInteractionWake = true;
+    await f.deliver({}, key).expect(202);
+    expect(await card.wakes()).toHaveLength(0);
+    await f.deliver({}, key).expect(202);
+    await f.deliver({}, key).expect(202);
+    expect(await card.wakes()).toHaveLength(1);
+  });
+
+  it("leaves a concurrent human acceptance intact when the person wins", async () => {
+    const f = await mergeFixture();
+    const card = await f.card();
+    const continuation = await import("../services/issue-interaction-continuation.js");
+    const { issueThreadInteractionService } = await import("../services/issue-thread-interactions.js");
+    const original = continuation.withdrawIssueThreadInteractionAndNotify;
+    const spy = vi.spyOn(continuation, "withdrawIssueThreadInteractionAndNotify").mockImplementationOnce(async input => {
+      await issueThreadInteractionService(db).acceptInteraction(card.issue, card.id, {}, { userId: f.userId });
+      return original(input);
+    });
+    try {
+      await f.deliver().expect(202);
+      expect(await card.read()).toMatchObject({ status: "accepted", resolvedByUserId: f.userId });
+      expect(await card.wakes()).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("keeps the merge withdrawal when a racing human accept reaches the lock second", async () => {
+    const f = await mergeFixture();
+    const card = await f.card();
+    const { issueThreadInteractionService } = await import("../services/issue-thread-interactions.js");
+    const { alreadyResolved, wasMergeWithdrawal } = await import("../services/issue-interaction-continuation.js");
+    // Pause acceptance before the notification helper takes the issue lock.
+    const notifications = await import("../services/chat-confirmation-notifications.js");
+    const original = notifications.notifyChatConfirmationResolution;
+    const spy = vi.spyOn(notifications, "notifyChatConfirmationResolution").mockImplementationOnce(async (tx, row) => {
+      await f.deliver().expect(202);
+      await original(tx, row);
+    });
+    try {
+      const conflict = await issueThreadInteractionService(db)
+        .acceptInteraction(card.issue, card.id, {}, { userId: f.userId }).catch(error => error);
+      expect(alreadyResolved(conflict)).toBe(true);
+      expect(await wasMergeWithdrawal(db, card.issue, card.id)).toBe(true);
+      expect((await card.read()).status).toBe("cancelled");
+      expect(await card.wakes()).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 
   it.each(["bearer", "hmac_sha256", "github_hmac", "none"] as const)(
     "authenticates %s HTTP deliveries, persists payloads, and enforces trigger lifecycle",
