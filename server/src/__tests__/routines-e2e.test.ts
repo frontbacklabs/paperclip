@@ -45,6 +45,7 @@ import { accessService } from "../services/access.js";
 import { createLocalAgentJwt } from "../agent-auth-jwt.js";
 
 let failNextInteractionWake = false;
+let interruptAfterEnqueue = false;
 
 function registerRoutineServiceMock() {
   vi.doMock("../services/routines.js", async () => {
@@ -76,6 +77,7 @@ function registerRoutineServiceMock() {
                 }
                 await db.insert(agentWakeupRequests).values({
                   companyId: issue.companyId, agentId, source: wakeupOpts.source,
+                  payload: wakeupOpts.payload,
                   idempotencyKey: wakeupOpts.idempotencyKey,
                   requestedByActorType: wakeupOpts.requestedByActorType,
                   requestedByActorId: wakeupOpts.requestedByActorId,
@@ -98,6 +100,10 @@ function registerRoutineServiceMock() {
                   executionLockedAt: new Date(),
                 })
                 .where(eq(issues.id, issueId));
+              if (interruptAfterEnqueue && wakeupOpts?.payload?.interactionId) {
+                interruptAfterEnqueue = false;
+                throw new Error("lost connection after queue commit");
+              }
               return { id: queuedRunId };
             },
           },
@@ -125,6 +131,7 @@ describeEmbeddedPostgres("routine routes end-to-end", () => {
 
   afterEach(async () => {
     failNextInteractionWake = false;
+    interruptAfterEnqueue = false;
     vi.unstubAllEnvs();
     await db.delete(activityLog);
     await db.delete(secretAccessEvents);
@@ -618,6 +625,21 @@ describeEmbeddedPostgres("routine routes end-to-end", () => {
     await Promise.all([f.deliver({}, key).expect(202), f.deliver({}, key).expect(202)]);
     await f.deliver({}, key).expect(202);
     expect(await card.wakes()).toHaveLength(1);
+  });
+
+  it("keeps the wake pending through enqueue and recovers a committed receipt after interruption", async () => {
+    const f = await mergeFixture();
+    const card = await f.card();
+    const key = `gh:${randomUUID()}`;
+    interruptAfterEnqueue = true;
+    await f.deliver({}, key).expect(202);
+    const [withdrawal] = await db.select().from(activityLog)
+      .where(eq(activityLog.action, "issue.thread_interaction_withdrawn"));
+    expect(withdrawal.details).toMatchObject({ mergeWakePending: true });
+    await f.deliver({}, key).expect(202);
+    expect(await card.wakes()).toHaveLength(1);
+    const [completed] = await db.select().from(activityLog).where(eq(activityLog.id, withdrawal.id));
+    expect(completed.details).not.toHaveProperty("mergeWakePending");
   });
 
   it("leaves a concurrent human acceptance intact when the person wins", async () => {
