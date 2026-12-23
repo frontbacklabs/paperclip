@@ -3,7 +3,7 @@ import { activityLog, agentWakeupRequests, chatPublications, issues, withDedicat
 import type { IssueThreadInteraction, WithdrawIssueThreadInteraction } from "@paperclipai/shared";
 import { HttpError } from "../errors.js";
 import { logger } from "../middleware/logger.js";
-import { logActivity, publishActivity, type ActivityPublication } from "./activity-log.js";
+import { logActivity, persistActivity, publishActivity, type ActivityPublication } from "./activity-log.js";
 import { attentionHandledDetails, attentionHandledFor, type AttentionHandledFor } from "./attention-receipts.js";
 import type { heartbeatService } from "./heartbeat.js";
 import type { IssueAssignmentWakeupDeps } from "./issue-assignment-wakeup.js";
@@ -32,6 +32,7 @@ export function alreadyResolved(error: unknown) {
 function mergeWithdrawalFilter(issue: { companyId: string; id: string }, interactionId: string) {
   return and(
     eq(activityLog.companyId, issue.companyId),
+    eq(activityLog.id, interactionId),
     eq(activityLog.entityType, "issue"),
     eq(activityLog.entityId, issue.id),
     eq(activityLog.action, "issue.thread_interaction_withdrawn"),
@@ -302,7 +303,7 @@ export async function withdrawIssueThreadInteractionAndNotify(input: {
       actor.actorType === "user" ? actor.actorId : null,
     );
   const publications: ActivityPublication[] = [];
-  function recordWithdrawal(executor: Db, interaction: IssueThreadInteraction) {
+  async function recordWithdrawal(executor: Db, interaction: IssueThreadInteraction) {
     const entry = {
       companyId: issue.companyId,
       actorType: actor.actorType,
@@ -327,7 +328,10 @@ export async function withdrawIssueThreadInteractionAndNotify(input: {
         }),
       },
     };
-    return actor.actorType === "system" ? logActivity(executor, entry, publications) : logActivity(executor, entry);
+    if (actor.actorType !== "system") return logActivity(executor, entry);
+    const saved = await persistActivity(executor, entry, { id: interaction.id });
+    publications.push(saved.publication);
+    return saved.activity;
   }
 
   let nativeRunId: string | null = null;
