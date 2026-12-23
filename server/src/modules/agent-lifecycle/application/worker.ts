@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import type { LifecycleDriver, LifecycleStore, LifecycleFailure } from "./ports.js";
+import type { LifecycleDriver, LifecycleStore, LifecycleFailure, LifecyclePending } from "./ports.js";
 import { isLifecycleWorkPending } from "../domain/policy.js";
 import { lifecycleFailureCode, lifecycleFailureMessage, lifecycleVerificationNeedsRetry } from "./failure.js";
 
 /** Database leases protect each attempt across server processes. */
-export function createLifecycleWorker(store: LifecycleStore, driver: LifecycleDriver, reportFailure: (context: LifecycleFailure, error: unknown) => void, canRun = () => true) {
+export function createLifecycleWorker(store: LifecycleStore, driver: LifecycleDriver, reportFailure: (context: LifecycleFailure, error: unknown) => void, canRun = () => true,
+  reportPending?: (context: LifecyclePending) => void) {
   let stopped = false;
   const active = new Map<string, Promise<void>>();
   let running: Promise<void> | undefined;
@@ -52,6 +53,16 @@ export function createLifecycleWorker(store: LifecycleStore, driver: LifecycleDr
           }
           return;
         }
+        const deferPending = async (pendingReason: string, problem: string | null = null) => {
+          if (!await runStep("defer", () => store.defer(agent, owner, problem, new Date(), { pendingReason }))) return false;
+          const previous = operation as { pendingPasses?: unknown; pendingReason?: unknown };
+          const pendingPasses = typeof previous.pendingPasses === "number" ? previous.pendingPasses + 1 : 1;
+          if (pendingPasses === 1 || previous.pendingReason !== pendingReason || pendingPasses % 16 === 0) {
+            reportPending?.({ agentId: agent.id, companyId: agent.companyId, phase: agent.lifecycleState,
+              operationId: operation.id, pendingReason, pendingPasses });
+          }
+          return true;
+        };
         const saved = agent.lifecycleRequiredPluginIds;
         const selecting = saved === null || (["preparing", "resuming"].includes(agent.lifecycleState)
           && !operation.hostComplete && operation.completedPluginIds.length === 0);
@@ -74,7 +85,7 @@ export function createLifecycleWorker(store: LifecycleStore, driver: LifecycleDr
             const pendingReason = typeof host === "object" ? host.pending : "host_step_pending";
             const problem = typeof host === "object" && host.problem
               ? lifecycleFailureMessage({ ...context, stage: "host" }, { code: host.problem }) : null;
-            if (!await runStep("defer", () => store.defer(agent, owner, problem, new Date(), { pendingReason }))) continue;
+            if (!await deferPending(pendingReason, problem)) continue;
             return;
           }
           if (!await runStep("complete_host", () => store.completeHost(agent, owner))) continue;
@@ -87,7 +98,7 @@ export function createLifecycleWorker(store: LifecycleStore, driver: LifecycleDr
           }
           if (!await runStep("renew", () => store.renew(agent, owner, new Date()))) continue phase;
           if (await runStep("plugin", () => driver.runPlugin(agent, pluginId), pluginId) === "pending") {
-            if (!await runStep("defer", () => store.defer(agent, owner, null, new Date(), { pendingReason: "plugin_step_pending" }))) continue phase;
+            if (!await deferPending("plugin_step_pending")) continue phase;
             return;
           }
           if (!await runStep("complete_plugin", () => store.completePlugin(agent, owner, pluginId), pluginId)) continue phase;

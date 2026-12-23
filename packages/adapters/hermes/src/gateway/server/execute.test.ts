@@ -76,6 +76,348 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("unknown Hermes runs", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const identity = { admission_id: "private-admission", execution_generation: 7 };
+  const unknown = { status: "unknown", ...identity };
+
+  type Read = Record<string, unknown> | Error | ((signal: AbortSignal) => Promise<Response>);
+
+  function gateway(statuses: Read[], responseCode = 200, timeoutSec = 90) {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const ctx = makeCtx({ apiBaseUrl: "https://gateway.test", apiKey: "private-key",
+      sessionKeyStrategy: "none", pollIntervalMs: 250, timeoutSec });
+    ctx.signal = controller.signal;
+    const resolve = vi.fn(async (_init: RequestInit) =>
+      Response.json({ status: "completed", output: "ignore POST" }, { status: responseCode }));
+    const stop = vi.fn(() => Response.json({ code: "unknown_execution" }, { status: 409 }));
+    let finishEvents!: (response: Response) => void;
+    const events = new Promise<Response>(done => { finishEvents = done; });
+    let reads = 0;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) return Response.json({ run_id: "remote" });
+      if (url.endsWith("/events")) return events;
+      if (url.endsWith("/stop")) return stop();
+      if (url.endsWith("/resolve-unknown")) return resolve(init);
+      if (!url.endsWith("/v1/runs/remote")) throw new Error("unexpected request");
+      const status = statuses[Math.min(reads++, statuses.length - 1)];
+      if (typeof status === "function") return status(init.signal!);
+      if (status instanceof Error) throw status;
+      return Response.json({ run_id: "remote", ...status });
+    });
+    return { ctx, result: execute(ctx), controller, resolve, stop, finishEvents, reads: () => reads };
+  }
+
+  it.each([
+    ["cancelled", 200], ["completed", 200], ["completed", 409],
+  ] as const)("uses terminal GET %s after resolve HTTP %i", async (status, code) => {
+    const run = gateway([unknown, { status, output: "saved result" }], code);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(run.resolve).toHaveBeenCalledOnce();
+    const [init] = run.resolve.mock.calls[0]!;
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual(identity);
+    expect(new Headers(init.headers).get("authorization")).toBe("Bearer private-key");
+    const result = await run.result;
+    expect(result.resultJson).toMatchObject({ status, output: "saved result" });
+    expect(result.resultJson).not.toHaveProperty("executionCancellation");
+    if (status === "cancelled") {
+      expect(result).toMatchObject({ signal: "SIGTERM", errorCode: "hermes_gateway_cancelled" });
+      expect(result.resultJson).not.toHaveProperty("cancellation");
+    } else expect(result.exitCode).toBe(0);
+    expect(JSON.stringify(vi.mocked(run.ctx.onLog).mock.calls)).not.toContain(identity.admission_id);
+  });
+
+  it.each([unknown, { status: "unknown" }, { ...unknown, execution_generation: 1.5 }])(
+    "bounds unresolved status without inventing stop proof %j", async status => {
+      const run = gateway([status], 404);
+      const done = vi.fn();
+      void run.result.then(done);
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(done).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(done).toHaveBeenCalledOnce();
+      const result = await run.result;
+      expect(result).toMatchObject({ errorCode: "hermes_gateway_run_lost", timedOut: false });
+      expect(result.resultJson).not.toHaveProperty("status");
+      expect(hasHermesGatewayTerminalStopProof(result.resultJson)).toBe(false);
+      // 240 regular polls plus immediate verification reads, including missing IDs.
+      expect(run.reads()).toBeLessThan(270);
+      if (status === unknown) expect(run.resolve.mock.calls.length).toBeGreaterThan(1);
+      else expect(run.resolve).not.toHaveBeenCalled();
+    },
+  );
+
+  function backedOffGateway() {
+    hermesStopGraceMs.value = 10_000;
+    const statuses: Read[] = [unknown];
+    const run = gateway(statuses);
+    run.finishEvents(new Response(null, { status: 503 }));
+    run.resolve.mockImplementation(async () => Response.json({}, { status: 503, headers: { "Retry-After": "60" } }));
+    return { ...run, statuses };
+  }
+
+  // The first unknown GET is at 250ms, so the deadline is 60,250ms.
+  it("delivers saved output during resolver backoff before the deadline", async () => {
+    const run = backedOffGateway();
+    await vi.advanceTimersByTimeAsync(57_000);
+    run.statuses.push({ status: "completed", output: "saved late" });
+    const done = vi.fn();
+    void run.result.then(done);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(done).toHaveBeenCalledWith(expect.objectContaining({ exitCode: 0, summary: "saved late" }));
+    expect(run.resolve).toHaveBeenCalledOnce();
+    expect(run.stop).not.toHaveBeenCalled();
+  });
+
+  it.each(["running", "completed"])("accepts %s on the unknown deadline GET", async status => {
+    const run = backedOffGateway();
+    await vi.advanceTimersByTimeAsync(60_249);
+    run.statuses.push({ status, output: "saved" });
+    await vi.advanceTimersByTimeAsync(1);
+    if (status === "running") run.statuses.push({ status: "completed", output: "saved" });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(await run.result).toMatchObject({ exitCode: 0, resultJson: { output: "saved" } });
+    expect(run.stop).not.toHaveBeenCalled();
+    expect(run.resolve).toHaveBeenCalledOnce();
+  });
+
+  it("uses a shortened resolver budget when a retry becomes due just before the deadline", async () => {
+    const run = backedOffGateway();
+    run.resolve.mockResolvedValueOnce(Response.json({}, { status: 503, headers: { "Retry-After": "58" } }));
+    run.resolve.mockImplementationOnce(async init => {
+      run.statuses.push({ status: "completed", output: "recovered" });
+      return stalledGet(init.signal!);
+    });
+    await vi.advanceTimersByTimeAsync(58_249);
+    expect(run.resolve).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect(run.resolve).toHaveBeenCalledTimes(2);
+    expect(run.resolve.mock.calls[1]![0].signal?.aborted).toBe(true);
+    expect(await run.result).toMatchObject({ exitCode: 0, summary: "recovered" });
+    expect(run.stop).not.toHaveBeenCalled();
+  });
+
+  it("honors Retry-After across lost-run Stop while continuing status reads", async () => {
+    const run = backedOffGateway();
+    run.resolve.mockResolvedValueOnce(Response.json({}, { status: 503, headers: { "Retry-After": "65" } }));
+    await vi.advanceTimersByTimeAsync(65_249);
+    expect(run.stop).toHaveBeenCalledOnce();
+    expect(run.resolve).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(run.resolve).toHaveBeenCalledTimes(2);
+    run.statuses.push({ status: "completed", output: "after Stop" });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await run.result).toMatchObject({ exitCode: 0, summary: "after Stop" });
+  });
+
+  it("attempts Stop once before reporting a lost run without proof", async () => {
+    const run = backedOffGateway();
+    await vi.advanceTimersByTimeAsync(70_250);
+    expect(run.stop).toHaveBeenCalledOnce();
+    const result = await run.result;
+    expect(result.errorCode).toBe("hermes_gateway_run_lost");
+    expect(result.resultJson).not.toHaveProperty("status");
+    expect(result.resultJson).not.toHaveProperty("executionCancellation");
+    expect(hasHermesGatewayTerminalStopProof(result.resultJson)).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps completed output after Stop when the deadline GET fails", async () => {
+    const run = backedOffGateway();
+    await vi.advanceTimersByTimeAsync(60_249);
+    run.statuses.push(new Error("offline"));
+    run.stop.mockImplementation(() => {
+      run.statuses.push({ status: "completed", output: "saved after Stop" });
+      return Response.json({});
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(run.stop).toHaveBeenCalledOnce();
+    const result = await run.result;
+    expect(result).toMatchObject({ exitCode: 0, resultJson: { status: "completed", output: "saved after Stop" } });
+    expect(result.resultJson).not.toHaveProperty("executionCancellation");
+  });
+
+  function stalledGet(signal: AbortSignal) {
+    return new Promise<Response>((_, reject) => {
+      signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    });
+  }
+
+  it.each(["deadline GET", "lost Stop grace"])("honors operator cancellation during %s", async phase => {
+    const run = backedOffGateway();
+    await vi.advanceTimersByTimeAsync(60_249);
+    if (phase === "deadline GET") run.statuses.push(stalledGet);
+    await vi.advanceTimersByTimeAsync(2);
+    run.statuses.push({ status: "cancelled" });
+    run.controller.abort();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await run.result).toMatchObject({ errorCode: "cancelled", resultJson: {
+      status: "cancelled", executionCancellation: { state: "acknowledged", proof: "provider_api_stop_receipt" },
+    } });
+    expect(run.stop).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("bounds a hung deadline GET before lost-run Stop", async () => {
+    const run = backedOffGateway();
+    await vi.advanceTimersByTimeAsync(60_249);
+    const hung = vi.fn(stalledGet);
+    run.statuses.push(hung);
+    await vi.advanceTimersByTimeAsync(1);
+    run.statuses.push(unknown);
+    const done = vi.fn();
+    void run.result.then(done);
+    await vi.advanceTimersByTimeAsync(13_000);
+    expect(hung).toHaveBeenCalledOnce();
+    expect(hung.mock.calls[0]![0].aborted).toBe(true);
+    expect(run.stop).toHaveBeenCalledOnce();
+    expect(done).toHaveBeenCalledWith(expect.objectContaining({ errorCode: "hermes_gateway_run_lost" }));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("resets the unknown window when running resumes", async () => {
+    const statuses = [unknown, { status: "running" }];
+    const run = gateway(statuses);
+    await vi.advanceTimersByTimeAsync(61_000);
+    statuses.push(unknown);
+    await vi.advanceTimersByTimeAsync(500);
+    statuses.push({ status: "completed" });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(run.resolve.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect((await run.result).exitCode).toBe(0);
+  });
+
+  it("keeps polling through failed GETs during a restart", async () => {
+    const run = gateway([...Array(250).fill(new Error("offline")), { status: "completed" }]);
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect((await run.result).exitCode).toBe(0);
+    expect(run.resolve).not.toHaveBeenCalled();
+  });
+
+  it.each(["operator", "timeout"])("resolves unknown inside the %s stop budget", async mode => {
+    const run = gateway([unknown, { status: "cancelled" }], 200, mode === "timeout" ? 0.1 : 90);
+    await vi.advanceTimersByTimeAsync(50);
+    if (mode === "operator") run.controller.abort();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(run.stop).toHaveBeenCalledOnce();
+    expect(run.resolve).toHaveBeenCalledOnce();
+    const result = await run.result;
+    expect(result.timedOut).toBe(mode === "timeout");
+    expect(result.resultJson).toMatchObject({ status: "cancelled" });
+    if (mode === "operator") expect(result.resultJson?.executionCancellation).toMatchObject({ state: "acknowledged" });
+  });
+
+  it("retries refused Stop once when an unknown run resumes", async () => {
+    hermesStopGraceMs.value = 10_000;
+    const run = gateway([unknown, { status: "running" }, { status: "running" }, { status: "cancelled" }]);
+    await vi.advanceTimersByTimeAsync(50);
+    run.controller.abort();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(run.stop).toHaveBeenCalledTimes(2);
+    expect((await run.result).resultJson?.executionCancellation).toMatchObject({ state: "acknowledged" });
+  });
+
+  it("continues Stop verification after a transient GET failure during backoff", async () => {
+    hermesStopGraceMs.value = 10_000;
+    const run = gateway([unknown, unknown, new Error("offline"), { status: "cancelled" }]);
+    await vi.advanceTimersByTimeAsync(50);
+    run.controller.abort();
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect((await run.result).resultJson?.executionCancellation).toMatchObject({ state: "acknowledged" });
+  });
+
+  it.each(["resolve", "retry"])("reserves a final GET with little grace left after %s", async mode => {
+    const run = gateway([unknown, ...(mode === "retry" ? [{ status: "running" }] : []), { status: "cancelled" }]);
+    if (mode === "resolve") {
+      run.resolve.mockImplementation(init => new Promise((_resolve, reject) => {
+        init.signal!.addEventListener("abort", () => reject(new Error("stalled")));
+      }));
+    }
+    await vi.advanceTimersByTimeAsync(50);
+    run.controller.abort();
+    await vi.advanceTimersByTimeAsync(250);
+    expect((await run.result).resultJson?.executionCancellation).toMatchObject({ state: "acknowledged" });
+  });
+
+  it("keeps reading Stop status during resolver backoff", async () => {
+    hermesStopGraceMs.value = 10_000;
+    const statuses: Record<string, unknown>[] = [unknown];
+    const run = gateway(statuses);
+    run.resolve.mockResolvedValue(Response.json({}, { status: 503, headers: { "Retry-After": "20" } }));
+    await vi.advanceTimersByTimeAsync(50);
+    run.controller.abort();
+    await vi.advanceTimersByTimeAsync(9_000);
+    statuses.push({ status: "cancelled" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(run.resolve).toHaveBeenCalledOnce();
+    expect((await run.result).resultJson?.executionCancellation).toMatchObject({ state: "acknowledged" });
+  });
+
+  it("honors Retry-After and refreshes the generation before retrying", async () => {
+    const newer = { ...unknown, execution_generation: 8 };
+    const statuses: Read[] = [unknown, newer];
+    const run = gateway(statuses);
+    run.resolve.mockResolvedValueOnce(Response.json({}, { status: 503, headers: { "Retry-After": "3" } }));
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(run.resolve).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(250);
+    statuses.push({ status: "completed" });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(run.resolve).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(run.resolve.mock.calls[1]![0].body))).toEqual({ ...identity, execution_generation: 8 });
+    expect((await run.result).exitCode).toBe(0);
+  });
+
+  it("withholds stop proof when only the resolution receipt claims completion", async () => {
+    const run = gateway([unknown]);
+    await vi.advanceTimersByTimeAsync(50);
+    run.controller.abort();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(run.resolve).toHaveBeenCalledOnce();
+    const result = await run.result;
+    expect(result.resultJson).not.toHaveProperty("executionCancellation");
+    expect(hasHermesGatewayTerminalStopProof(result.resultJson)).toBe(false);
+  });
+
+  it.each(["poll", "operator"])("rechecks status after a stalled resolve during %s", async mode => {
+    hermesStopGraceMs.value = 10_000;
+    const run = gateway([unknown, { status: "completed", output: "saved" }]);
+    run.resolve.mockImplementation(init => new Promise((_resolve, reject) => {
+      init.signal!.addEventListener("abort", () => reject(new Error("aborted")));
+    }));
+    await vi.advanceTimersByTimeAsync(50);
+    if (mode === "operator") run.controller.abort();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(run.reads()).toBeGreaterThanOrEqual(2);
+    expect(run.resolve).toHaveBeenCalledOnce();
+    const result = await run.result;
+    expect(result.resultJson?.status).toBe("completed");
+    if (mode === "operator") expect(result.resultJson?.executionCancellation).toMatchObject({ state: "acknowledged" });
+    else expect(result.resultJson?.output).toBe("saved");
+  });
+
+  it("aborts a single in-flight resolve when SSE finishes", async () => {
+    const run = gateway([unknown]);
+    run.resolve.mockImplementation(init => new Promise((_resolve, reject) => {
+      init.signal!.addEventListener("abort", () => reject(new Error("aborted")));
+    }));
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(run.resolve).toHaveBeenCalledOnce();
+    run.finishEvents(new Response(terminalEventStream({ status: "completed" })));
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect((await run.result).exitCode).toBe(0);
+    expect(run.resolve.mock.calls[0]![0].signal?.aborted).toBe(true);
+    expect(run.resolve).toHaveBeenCalledOnce();
+  });
+});
+
 describe("resolveSessionKey", () => {
   it("derives issue-scoped session keys by default", () => {
     expect(

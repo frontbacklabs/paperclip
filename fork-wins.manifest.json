@@ -1,5 +1,43 @@
 [
   {
+    "id": "agent-lifecycle-stop-proof",
+    "title": "Release stopped legacy runs and identify pending operations.",
+    "files": {
+      "server/src/services/agent-execution-stop.ts": [
+        "hasHermesGatewayTerminalStopProof(run.resultJson)",
+        "await historicalAdapterType(db, run) === \"hermes_gateway\"",
+        "!await runUsedConversationAdapter(db, run)",
+        "legacy_stop_unproven:${run.id}",
+        "isSettledCancelledLegacyPreparation(db, run"
+      ],
+      "server/src/services/settled-legacy-preparation-stop-proof.ts": [
+        "receipt.providerWorkStarted === false",
+        "receipt.preparationSettledAt",
+        "legacy_disposition_repair_suppressed",
+        "isSettledSuppressedRepair(run)",
+        "executionStartedEventPredicate()",
+        "hasRemoteTerminationReceipt(lease)"
+      ],
+      "server/src/modules/agent-lifecycle/application/worker.ts": [
+        "previous.pendingReason !== pendingReason",
+        "deferPending(\"plugin_step_pending\")",
+        "reportPending?.("
+      ]
+    },
+    "tests": {
+      "server/src/modules/agent-lifecycle/__tests__/settled-legacy-preparation-stop.test.ts": [
+        "finishes %s after confirmed Hermes cancellation",
+        "preserves settled Hermes without proof for %s",
+        "accepts settled suppressed repair only before provider dispatch",
+        "finishes %s after logged repair suppression unless execution started",
+        "accepts an operator cancellation after bootstrap settled before dispatch"
+      ],
+      "server/src/modules/agent-lifecycle/__tests__/diagnostics.test.ts": [
+        "logs pending host and plugin reasons on change and sparse passes"
+      ]
+    }
+  },
+  {
     "id": "chat-presend-retry",
     "formerlyRule": 16,
     "title": "Chat publication pre-send failures retry instead of delivery_unknown.",
@@ -341,12 +379,21 @@
         "await ctx.onCancellationReady?.();",
         "/v1/runs/${encodeURIComponent(input.runId)}/stop",
         "proof: \"provider_api_stop_receipt\"",
+        {
+          "text": "return await pollStatus(",
+          "scope": "stopRunAndFetchFinalStatus"
+        },
         "STOP_GRACE_MS",
         "const outcome = await Promise.race([\n    state.terminalPromise,\n    timeoutPromise,\n    ...(cancellationPromise ? [cancellationPromise] : []),"
       ]
     },
     "tests": {
       "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
+        "retries refused Stop once when an unknown run resumes",
+        "honors operator cancellation during %s",
+        "keeps reading Stop status during resolver backoff",
+        "resolves unknown inside the %s stop budget",
+        "withholds stop proof when only the resolution receipt claims completion",
         "stops the remote run and returns terminal proof on operator cancellation",
         "returns no terminal status proof when the gateway never confirms cancellation",
         "aborts a stalled operator stop request inside the cancellation grace budget",
@@ -356,6 +403,46 @@
       "server/src/services/explicit-native-continuation.test.ts": [
         "admits a queued-comment Interrupt with no live target behind a resolved Hermes no-replay hold",
         "keeps a queued legacy Hermes Interrupt deferred until the newer run has verified stop proof"
+      ]
+    }
+  },
+  {
+    "id": "hermes-unknown-recovery",
+    "title": "Resolve unknown gateway runs without replay.",
+    "files": {
+      "packages/adapters/hermes/src/gateway/server/execute.ts": [
+        {
+          "text": "await resolveUnknown({ ...input, deadline: unknownDeadline ?? input.deadline }, status)",
+          "scope": "pollStatus"
+        },
+        {
+          "text": "JSON.stringify({ admission_id, execution_generation })",
+          "scope": "resolveUnknown"
+        },
+        "/resolve-unknown",
+        "UNKNOWN_RUN_WINDOW_MS = 60_000",
+        "FINAL_STATUS_READ_MS = 3_000",
+        "const lostStatus = outcome === \"lost\"",
+        "await stopRunAndFetchFinalStatus(",
+        "hermes_gateway_run_lost"
+      ]
+    },
+    "tests": {
+      "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
+        "uses terminal GET %s after resolve HTTP %i",
+        "bounds unresolved status without inventing stop proof %j",
+        "resets the unknown window when running resumes",
+        "delivers saved output during resolver backoff before the deadline",
+        "accepts %s on the unknown deadline GET",
+        "uses a shortened resolver budget when a retry becomes due just before the deadline",
+        "honors Retry-After across lost-run Stop while continuing status reads",
+        "attempts Stop once before reporting a lost run without proof",
+        "keeps completed output after Stop when the deadline GET fails",
+        "bounds a hung deadline GET before lost-run Stop",
+        "aborts a single in-flight resolve when SSE finishes"
+      ],
+      "server/src/services/heartbeat/run-completion.test.ts": [
+        "retries once when lost-run Stop resolves to a Hermes cancellation"
       ]
     }
   },
