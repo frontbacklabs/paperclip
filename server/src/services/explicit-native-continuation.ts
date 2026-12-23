@@ -304,6 +304,11 @@ export async function admitExplicitNativeContinuation(input: {
     ? z.string().guid().safeParse(interruptIntent?.targetRunId)
     : null;
   const currentInterruptRunId = currentInterruptTarget?.success ? currentInterruptTarget.data : null;
+  const matchesInterruptReceipt = (run: Run) => queuedInterrupt &&
+    currentInterruptRunId === run.id && run.resultJson?.operatorInterrupted === true &&
+    run.resultJson?.interruptionSource === "issue_comment_interrupt" && run.resultJson?.interruptedIssueId === issueId &&
+    run.resultJson?.interruptedByActorType === "user" && run.resultJson?.interruptedByActorId === actorId &&
+    run.resultJson?.queuedCommentInterruptQueueId === input.queuedCommentInterruptId;
   const systemInitiatedRetry = Boolean(taskRetry?.initiatedBy);
   const isResolvedPersonHold = (action: (typeof actions)[number]) => {
     // Resolution outcome is deliberate bookkeeping, not the fence: the blocker
@@ -505,11 +510,7 @@ export async function admitExplicitNativeContinuation(input: {
       }
       if (!historicalAdapter && agent.adapterType === "paperclip_runner") return refused("previous_execution_unverified", PREVIOUS_EXECUTION_UNVERIFIED);
     }
-    const interruptedByThisClick = queuedInterrupt &&
-      interruptIntent?.targetRunId === run.id && run.resultJson?.operatorInterrupted === true &&
-      run.resultJson?.interruptionSource === "issue_comment_interrupt" && run.resultJson?.interruptedIssueId === issueId &&
-      run.resultJson?.interruptedByActorType === "user" && run.resultJson?.interruptedByActorId === actorId &&
-      run.resultJson?.queuedCommentInterruptQueueId === input.queuedCommentInterruptId;
+    const interruptedByThisClick = matchesInterruptReceipt(run);
     if (nativeQueuedSend && authorizedAt <= run.finishedAt! && !interruptedByThisClick)
       return blocked("send_predates_stop", "Send the saved message again now that the previous run has stopped.");
     if (coordinator && coordinator.phase !== "committed" && coordinator.resultId &&
@@ -753,13 +754,16 @@ export async function admitExplicitNativeContinuation(input: {
   if (active) return blocked("execution_active", "Waiting for the current run. Your message is saved.");
   const previous = taskRetry ? sources.find(run => run.id === taskRetry.sourceRunId)!
     : executedSources.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0]!;
-  // A targetless Send still needs the fallback source's physical stop checks
+  // Send and Interrupt still need the fallback source's physical stop checks
   // above. With no hold to settle, leave session selection to the normal wake.
   // An explicit recovery receipt would discard the saved conversation.
-  if (queuedInterrupt && !currentInterruptRunId && !sourceCheckActions.length &&
+  const stopSource = recordedUserStop(previous)?.source;
+  const settledUserTurn = currentInterruptRunId
+    ? stopSource === "queued_message" && matchesInterruptReceipt(previous)
+    : stopSource === "operator";
+  if (queuedInterrupt && settledUserTurn && !sourceCheckActions.length &&
       !nativeQueuedSend && !response?.source.requiresFreshSession && !readiness &&
       previous.runtimeMode === "legacy" && previous.status === "cancelled" && previous.sessionIdAfter &&
-      recordedUserStop(previous)?.source === "operator" &&
       readObject(previous.resultJson?.executionCancellation)?.state === "acknowledged") return null;
   // Prove required task history is available before retiring any hold.
   await buildExecutionContinuation({ db, companyId, issueId, agentId,

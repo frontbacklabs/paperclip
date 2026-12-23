@@ -886,8 +886,9 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     await db.delete(environmentLeases).where(eq(environmentLeases.id, lease.id));
   });
 
-  it("keeps ordinary session selection for saved Send after an acknowledged legacy Stop", async () => {
+  it.each(["operator", "queued_message"])("keeps ordinary session selection after an acknowledged legacy Stop (%s)", async source => {
     const f = await seed(), queueId = randomUUID();
+    const targetRunId = source === "queued_message" ? f.sourceRunId : null;
     await db.update(agents).set({ adapterType: "claude_local" }).where(eq(agents.id, f.agentId));
     await db.delete(nativeRunFinalizations).where(eq(nativeRunFinalizations.runId, f.sourceRunId));
     await db.delete(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
@@ -895,15 +896,18 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
       runtimeMode: "legacy", nativeIssueId: null, status: "cancelled", sessionIdAfter: randomUUID(),
       runnerProfileJson: { adapterDispatch: { adapterType: "claude_local" } },
       resultJson: {
-        cancellation: { source: "operator", expected: true, initiator: { type: "user", id: f.actorId },
+        cancellation: { source, expected: true, initiator: { type: "user", id: f.actorId },
           reason: "Stop", recordedAt: "2026-09-11T09:30:00Z" },
+        ...(targetRunId ? { queuedCommentInterruptQueueId: queueId, operatorInterrupted: true,
+          interruptionSource: "issue_comment_interrupt", interruptedIssueId: f.issueId,
+          interruptedByActorType: "user", interruptedByActorId: f.actorId } : {}),
         executionCancellation: { state: "acknowledged", forced: false },
       },
     }).where(eq(heartbeatRuns.id, f.sourceRunId));
     await db.insert(agentWakeupRequests).values({ id: queueId, companyId: f.companyId, agentId: f.agentId,
       source: "automation", reason: "issue_commented", status: "deferred_issue_execution",
       payload: { issueId: f.issueId, commentId: f.commentId, _paperclipWakeContext: { wakeCommentIds: [f.commentId] },
-        queuedCommentInterrupt: { actorId: f.actorId, requestedAt: new Date().toISOString(), targetRunId: null } },
+        queuedCommentInterrupt: { actorId: f.actorId, requestedAt: new Date().toISOString(), targetRunId } },
     });
     const blocked: string[] = [];
     const admit = () => db.transaction(tx => admitExplicitNativeContinuation({ ...f, db: tx as unknown as Db,

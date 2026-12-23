@@ -540,6 +540,13 @@ export async function listExecutionBlockersForIssues(
 
   const loadCandidateRecoveryActions = (restoreOnly: boolean) => {
     if (options?.userInitiated || excludeOperatorStops) {
+      // Native restore receipts can carry lease IDs without a legacy schema.
+      // Keep those holds even when a verified message can skip replay history.
+      const hasRestoreEvidence = or(
+        restoreHoldPredicate(),
+        sql`coalesce(${issueRecoveryActions.evidence}->>'workspaceRestoreFailure', '') <> ''`,
+        sql`${issueRecoveryActions.evidence}->'workspaceRestoreRecovery' is not null`,
+      );
       return db
         .select()
         .from(issueRecoveryActions)
@@ -549,7 +556,7 @@ export async function listExecutionBlockersForIssues(
             ? eq(issueRecoveryActions.sourceIssueId, uniqueIds[0]!)
             : inArray(issueRecoveryActions.sourceIssueId, uniqueIds),
           ...(restoreOnly ? [restoreHoldCandidateSql()] : []),
-          or(and(restoreHoldPredicate(), restoreHoldBlockerPredicate()), fallbackBlockerPredicate()),
+          or(and(hasRestoreEvidence, restoreHoldBlockerPredicate()), fallbackBlockerPredicate()),
         ))
         .orderBy(issueRecoveryActions.sourceIssueId, desc(issueRecoveryActions.updatedAt), desc(issueRecoveryActions.id));
     }
