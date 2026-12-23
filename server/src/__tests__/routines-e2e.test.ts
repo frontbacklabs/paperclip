@@ -419,13 +419,16 @@ describeEmbeddedPostgres("routine routes end-to-end", () => {
   };
   const infraMerge = { repo: "acme/infra", number: 205, url: "https://github.com/acme/infra/pull/205" };
 
-  async function mergeFixture(signingMode = "github_hmac") {
+  async function mergeFixture(signingMode = "github_hmac", withVariables = false) {
     vi.stubEnv("PAPERCLIP_API_URL", "http://localhost:3100");
     vi.stubEnv("PAPERCLIP_IN_WORKTREE", "false");
     const { companyId, agentId, projectId, userId } = await seedFixture();
     const app = await createApp({ type: "board", source: "local_implicit", userId, isInstanceAdmin: true });
     const created = await request(app).post(`/api/companies/${companyId}/routines`).send({
       projectId, assigneeAgentId: agentId, title: "Follow up", concurrencyPolicy: "coalesce_if_active",
+      ...(withVariables ? {
+        description: "Handle {{event}}", variables: [{ name: "event", type: "text", required: true }],
+      } : {}),
     }).expect(201);
     const configured = await request(app).post(`/api/routines/${created.body.id}/triggers`)
       .send({ kind: "webhook", signingMode }).expect(201);
@@ -536,6 +539,19 @@ describeEmbeddedPostgres("routine routes end-to-end", () => {
     expect((await card.read()).status).toBe("pending");
     await f.deliver().expect(202);
     expect((await card.read()).status).toBe("cancelled");
+  });
+
+  it("rejects signed variables in stack history while allowing routine variable interpolation", async () => {
+    const f = await mergeFixture("github_hmac", true);
+    const card = await f.card(stackKey);
+    await f.deliver({ variables: { event: "pr_merged" } }).expect(202);
+    const sibling = await f.deliver(infraMerge).expect(202);
+    expect((await card.read()).status).toBe("pending");
+    const [issue] = await db.select().from(issues).where(eq(issues.id, sibling.body.linkedIssueId));
+    expect(issue.description).toContain("Handle pr_merged");
+    await f.deliver().expect(202);
+    expect((await card.read()).status).toBe("cancelled");
+    expect(await card.wakes()).toHaveLength(1);
   });
 
   it("waits for all stack members and counts skipped and coalesced merge payloads", async () => {

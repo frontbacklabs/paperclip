@@ -1771,6 +1771,7 @@ export function routineService(
     trigger: typeof routineTriggers.$inferSelect | null;
     source: "schedule" | "manual" | "api" | "webhook";
     payload?: Record<string, unknown> | null;
+    preserveSignedPayload?: boolean;
     variables?: Record<string, unknown> | null;
     projectId?: string | null;
     projectWorkspaceId?: string | null;
@@ -1883,7 +1884,9 @@ export function routineService(
           createdByRunId: input.createdByRunId ?? null,
           triggeredAt: dispatch.triggeredAt,
           idempotencyKey: input.idempotencyKey ?? null,
-          triggerPayload,
+          // Keep signed stack evidence exact. Interpolation and fingerprinting
+          // above still use the resolved routine variables.
+          triggerPayload: input.preserveSignedPayload ? input.payload : triggerPayload,
           dispatchFingerprint,
           routineRevisionId: input.routine.latestRevisionId,
           responsibleUserId: dispatch.responsibleUserId,
@@ -3409,6 +3412,7 @@ export function routineService(
             trigger,
             source: "webhook",
             payload,
+            preserveSignedPayload: settle,
             createdByRunId,
             routineIdempotency: input.idempotencyScope === "routine",
             descriptionAppendix: "meetingMetadata" in accepted && accepted.meetingMetadata

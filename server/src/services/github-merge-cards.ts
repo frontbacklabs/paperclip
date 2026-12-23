@@ -62,13 +62,6 @@ function parseTarget(key: string) {
   return refs;
 }
 
-function recordedMerge(payload: Record<string, unknown> | null) {
-  if (!payload) return null;
-  // Dispatch adds resolved routine variables to the stored webhook.
-  const { variables: _variables, ...fields } = payload;
-  return mergeEvent.safeParse(fields).data;
-}
-
 type Run = typeof routineRuns.$inferSelect;
 
 // Read only the missing siblings, across all run statuses. Bound each page
@@ -101,7 +94,7 @@ async function findStackMerges(db: Db, run: Run, missing: Set<string>, merged: S
         ))
         .orderBy(desc(routineRuns.createdAt), desc(routineRuns.id)).limit(pageSize).offset(offset);
       for (const row of rows) {
-        const event = recordedMerge(row.payload);
+        const event = mergeEvent.safeParse(row.payload).data;
         if (event) merged.add(reference(event));
       }
       if (rows.length < pageSize || [...missing].every(ref => merged.has(ref))) break;
@@ -128,7 +121,7 @@ export async function settleMergeCards(
   let failed = false;
   try {
     const event = mergeEvent.safeParse(payload).data;
-    const stored = recordedMerge(run.triggerPayload);
+    const stored = mergeEvent.safeParse(run.triggerPayload).data;
     if (!event || !stored || reference(event) !== reference(stored) ||
         event.merge_sha !== stored.merge_sha || event.merged_by !== stored.merged_by) return;
     pr = reference(event);
