@@ -180,6 +180,21 @@ describe("Hermes provider_quota recovery classification and backoff", () => {
     });
   });
 
+  it("counts scheduled retries of the same explicit continuation until the original user wake", () => {
+    const failure = {
+      status: "failed",
+      resultJson: { errorFamily: "provider_quota" },
+      contextSnapshot: { explicitUserContinuation: { commentId: "same-comment" } },
+    };
+    const retry = {
+      ...failure,
+      scheduledRetryReason: "transient_failure",
+      contextSnapshot: { ...failure.contextSnapshot, wakeReason: "transient_failure_retry" },
+    };
+    const beforeUserInput = { status: "failed", errorCode: "provider_quota" };
+    expect(countConsecutiveProviderQuotaRuns([retry, retry, failure, beforeUserInput])).toBe(3);
+  });
+
   it("resets consecutive provider_quota count after issue_assigned reassignment wake", () => {
     const count = countConsecutiveProviderQuotaRuns([
       {

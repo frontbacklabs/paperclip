@@ -72,6 +72,7 @@ export function countConsecutiveProviderQuotaRuns(
   runs: ReadonlyArray<{
     status: string;
     startedAt?: Date | null;
+    scheduledRetryReason?: string | null;
     errorCode?: string | null;
     resultJson?: unknown;
     contextSnapshot?: unknown;
@@ -83,6 +84,8 @@ export function countConsecutiveProviderQuotaRuns(
     if (run.status === "cancelled" && !run.startedAt) continue;
     if (readHeartbeatRunErrorFamily(run) !== "provider_quota") break;
     count += 1;
+    // A scheduled successor can inherit the original user authorization and wake reason.
+    if (run.scheduledRetryReason) continue;
     const context = asRecord(run.contextSnapshot);
     const wakeReason = readNonEmptyString(context.wakeReason);
     if (context.explicitUserContinuation || (wakeReason && HUMAN_OR_AGENT_CHANGE_WAKE_REASONS.has(wakeReason))) {

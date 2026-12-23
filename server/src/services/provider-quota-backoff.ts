@@ -15,6 +15,7 @@ export async function countConsecutiveProviderQuotaFailures(
       id: heartbeatRuns.id,
       status: heartbeatRuns.status,
       startedAt: heartbeatRuns.startedAt,
+      scheduledRetryReason: heartbeatRuns.scheduledRetryReason,
       errorCode: heartbeatRuns.errorCode,
       resultJson: sql<Record<string, unknown> | null>`jsonb_build_object('errorFamily', ${heartbeatRuns.resultJson}->'errorFamily')`,
       contextSnapshot: sql<Record<string, unknown> | null>`jsonb_build_object(

@@ -482,6 +482,10 @@ stated reset time from quota wording (e.g. `resets Dec 12, 4am (UTC)`) into
 exponential backoff (`15m, 30m, 1h, 2h`, capped at `2h`) bounded by
 `min(statedReset, now + backoff)` so work never parks past the stated reset
 and resets on a successful run or human/agent task change.
+Scheduled retries can carry the original user authorization. Check
+`scheduledRetryReason` before treating that authorization as new input.
+Keep "counts scheduled retries of the same explicit continuation until the original user wake"
+in `server/src/services/provider-quota-reset.test.ts`.
 `classifyAdapterFailureForRecovery`, `classifyContinuationFailure`, and
 `readProviderQuotaRetryAt` in `server/src/services/recovery/service.ts`,
 `scheduleBoundedRetryForRun` and `readTransientRecoveryContractFromRun` in
