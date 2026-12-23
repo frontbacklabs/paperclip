@@ -5,6 +5,7 @@ import {
   activityLog, issues, issueThreadInteractions as cards,
   routineRevisions, routineRuns, type Db,
 } from "@paperclipai/db";
+import { persistActivity, publishActivity } from "./activity-log.js";
 import { logger } from "../middleware/logger.js";
 import type { IssueAssignmentWakeupDeps } from "./issue-assignment-wakeup.js";
 import {
@@ -65,14 +66,25 @@ function parseTarget(key: string) {
 
 type Run = typeof routineRuns.$inferSelect;
 
-function dispatchActivity(companyId: string) {
-  return and(
-    eq(activityLog.companyId, companyId),
-    eq(activityLog.actorType, "system"),
-    eq(activityLog.actorId, "routine-webhook"),
-    eq(activityLog.action, "routine.run_triggered"),
-    eq(activityLog.entityType, "routine_run"),
-  );
+// Activity labels and details alone are writable by the board. Use the
+// server-only receipt ID parameter to bind verification to the exact run.
+// Serialize duplicate deliveries without rewriting the original audit entry.
+async function confirmGeneratedVariables(db: Db, run: Run) {
+  const publication = await db.transaction(async tx => {
+    const [current] = await tx.select({ id: routineRuns.id }).from(routineRuns)
+      .where(and(eq(routineRuns.companyId, run.companyId), eq(routineRuns.id, run.id))).for("update");
+    if (!current) return;
+    const [receipt] = await tx.select({ id: activityLog.id }).from(activityLog)
+      .where(and(eq(activityLog.companyId, run.companyId), eq(activityLog.id, run.id)));
+    if (receipt) return;
+    const saved = await persistActivity(tx as unknown as Db, {
+      companyId: run.companyId, actorType: "system", actorId: githubMergeWithdrawalActor.systemId,
+      action: "routine.merge_payload_verified", entityType: "routine_run", entityId: run.id,
+      details: { triggerId: run.triggerId },
+    }, { id: run.id });
+    return saved.publication;
+  });
+  if (publication) publishActivity(publication);
 }
 
 // Read only the missing siblings, across all run statuses. Bound each page
@@ -101,13 +113,17 @@ async function findStackMerges(db: Db, run: Run, missing: Set<string>, merged: S
           sql`${routineRuns.idempotencyKey} ~ '^gh:[a-zA-Z0-9-]{1,128}$'`,
           sql`${payload}->>'event' = 'pr_merged'`,
           // Only strip routine variables when the original signed event was
-          // verified without them. The sender cannot set activity details.
+          // verified without them and has a server-issued receipt.
           or(
             sql`not (${payload} ? 'variables')`,
             exists(tx.select({ id: activityLog.id }).from(activityLog).where(and(
-              dispatchActivity(run.companyId),
+              eq(activityLog.companyId, run.companyId),
+              eq(activityLog.id, routineRuns.id),
+              eq(activityLog.actorType, "system"),
+              eq(activityLog.actorId, githubMergeWithdrawalActor.systemId),
+              eq(activityLog.action, "routine.merge_payload_verified"),
+              eq(activityLog.entityType, "routine_run"),
               eq(activityLog.entityId, sql`${routineRuns.id}::text`),
-              sql`${activityLog.details}->>'mergeVariablesGenerated' = 'true'`,
             ))),
           ),
           inArray(sql<string>`lower(${payload}->>'repo') || '#' || (${payload}->>'number')`, [...missing]),
@@ -148,18 +164,7 @@ export async function settleMergeCards(
     const { variables: resolvedVariables, ...stored } = run.triggerPayload;
     if (!isDeepStrictEqual(event, stored)) return;
     pr = reference(event);
-    // History combines signed fields and resolved defaults. Their values alone
-    // cannot establish provenance. Confirm the existing dispatch activity only
-    // after validating the signed body, including on a legacy redelivery.
-    if (resolvedVariables !== undefined) {
-      await db.update(activityLog)
-        .set({ details: sql`${activityLog.details} || '{"mergeVariablesGenerated":true}'::jsonb` })
-        .where(and(
-          dispatchActivity(run.companyId),
-          eq(activityLog.entityId, run.id),
-          sql`${activityLog.details}->>'mergeVariablesGenerated' is distinct from 'true'`,
-        ));
-    }
+    if (resolvedVariables !== undefined) await confirmGeneratedVariables(db, run);
     // All interpolated fields use bounded ASCII allowlists. Even the longest
     // valid reason is below the 4,000-character withdrawal limit.
     const reason = `Merged on GitHub: ${event.repo}#${event.number} (${event.merge_sha.slice(0, 7)}) by ${event.merged_by}`;
