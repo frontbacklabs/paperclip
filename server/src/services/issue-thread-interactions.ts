@@ -7148,10 +7148,10 @@ export function issueThreadInteractionService(
       const updated = await db.transaction(async (tx) => {
         await assertInteractionRunWriteAllowed(tx as unknown as Db, issue, actor, [JSON.stringify(input)]);
         const [lockedIssue] = await tx.select({
-          id: issues.id, companyId: issues.companyId, status: issues.status,
+          id: issues.id, companyId: issues.companyId, status: issues.status, hiddenAt: issues.hiddenAt,
           reviewPolicy: issues.reviewPolicy, createdByAgentId: issues.createdByAgentId, createdByUserId: issues.createdByUserId,
         }).from(issues).where(and(eq(issues.id, issue.id), eq(issues.companyId, issue.companyId))).for("update");
-        if (!lockedIssue) throw notFound("Issue not found");
+        if (!lockedIssue || (mergeWithdrawal && lockedIssue.hiddenAt)) throw notFound("Issue not found");
         if (!(mutationOptions.allowClosedIssueForHuman && humanActor)) assertIssueOpenForInteractionResolution(lockedIssue);
         if (!mergeWithdrawal && lockedIssue.status === "in_review" && isRequestConfirmationLikeKind(current.kind)
           && await isIssueReviewVerdictInteraction(tx as unknown as Db, { issue: lockedIssue, interaction: current })) {
