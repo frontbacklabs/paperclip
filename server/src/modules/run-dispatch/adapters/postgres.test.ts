@@ -1960,6 +1960,39 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
     expect(retained.evidence.automaticRecovery).toMatchObject({ replay: "blocked", actionOutcome: "unknown" });
   });
 
+  it.each(["failure", "recovery", "both", "neither"])("checks native restore evidence without a legacy schema for a verified person message (%s)", async kind => {
+    const { companyId, agentId } = await seedCompanyAndAgent();
+    const issueId = randomUUID(), sourceRunId = randomUUID(), runId = randomUUID();
+    const wakeId = randomUUID(), commentId = randomUUID();
+    await seedIssue({ companyId, issueId, status: "in_progress", assigneeAgentId: agentId });
+    const restore = {
+      ...(kind === "failure" || kind === "both" ? { workspaceRestoreFailure: "restore_failed" } : {}),
+      ...(kind === "recovery" || kind === "both" ? { workspaceRestoreRecovery: { leaseIds: [randomUUID()] } } : {}),
+    };
+    await db.insert(heartbeatRuns).values({
+      id: sourceRunId, companyId, agentId, status: "cancelled", runtimeMode: "native", nativeIssueId: issueId,
+      finishedAt: new Date(Date.now() - 60_000), contextSnapshot: { issueId }, resultJson: restore,
+    });
+    await db.insert(issueRecoveryActions).values({
+      companyId, sourceIssueId: issueId, kind: "active_run_watchdog", ownerType: "system",
+      cause: "native_continuation_requires_reconciliation", status: "resolved", outcome: "blocked",
+      evidence: { runId: sourceRunId, automaticRecovery: { replay: "blocked" }, ...restore },
+      fingerprint: sourceRunId, nextAction: "Inspect the source run.",
+    });
+    await db.insert(issueComments).values({ id: commentId, companyId, issueId,
+      authorType: "user", authorUserId: "board-user", body: "Please continue." });
+    await db.insert(agentWakeupRequests).values({ id: wakeId, companyId, agentId,
+      source: "issue_comment", reason: "issue_commented", status: "queued", runId,
+      requestedByActorType: "user", requestedByActorId: "board-user", payload: { issueId, commentId } });
+    await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId, status: "queued",
+      wakeupRequestId: wakeId, contextSnapshot: { issueId, wakeReason: "issue_commented", wakeCommentId: commentId } });
+    const adapter = createPostgresRunDispatchAdapter(db);
+    const result = await adapter.cancelStaleQueuedRun({ companyId, runId, expectedStatus: "queued", now: new Date() });
+    expect(result).toMatchObject(kind === "neither"
+      ? { outcome: "not_stale" }
+      : { outcome: "cancelled", errorCode: "execution_reconciliation_required" });
+  });
+
   it("verifies a resumed person Retry through its receipt wake behind a resolved no-replay hold", async () => {
     const { companyId, agentId } = await seedCompanyAndAgent();
     const issueId = randomUUID(), sourceRunId = randomUUID(), runId = randomUUID();

@@ -1078,6 +1078,7 @@
     "files": {
       "server/src/services/execution-blocker.ts": [
         "includeResolvedReplayHolds: !options?.userInitiated",
+        "and(hasRestoreEvidence, restoreHoldBlockerPredicate())",
         "opts.excludeOperatorStops",
         "options?.excludeOperatorStops ?? options?.userInitiated"
       ],
@@ -1134,6 +1135,7 @@
         "blocks a verified person comment behind a resolved no-replay hold during company Emergency STOP"
       ],
       "server/src/modules/run-dispatch/adapters/postgres.test.ts": [
+        "checks native restore evidence without a legacy schema for a verified person message (%s)",
         "verifies a resumed person Retry through its receipt wake behind a resolved no-replay hold",
         "accepts the exact queued-message Interrupt receipt as person authority for another author's saved comments"
       ],
