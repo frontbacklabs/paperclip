@@ -44,7 +44,12 @@ async function gateway(options: { redirectTo?: string; cutBody?: boolean; finish
       res.writeHead(200, { "content-type": "application/json", "content-length": "100" });
       return void res.write("{", () => res.destroy());
     }
-    const run = { run_id: "run-1", status: "completed", output: "hello" };
+    // Complete terminal metadata keeps session enrichment out of the poll counts.
+    const run = {
+      run_id: "run-1", status: "completed", output: "hello",
+      runtime: { provider: "test", model: "test" },
+      usage: { input_tokens: 3, output_tokens: 2, cache_read_tokens: 0, cache_write_tokens: 0 },
+    };
     if (req.url?.endsWith("/events")) {
       res.writeHead(200, { "content-type": "text/event-stream" });
       if (options.finishAfterPolls) return void res.write(": open\n\n");
@@ -76,8 +81,9 @@ async function gateway(options: { redirectTo?: string; cutBody?: boolean; finish
 }
 
 function config(type: Adapter, host: string, extra: Record<string, unknown> = {}) {
+  // Use a per-run session so the first address check belongs to run creation.
   return type === "hermes_gateway"
-    ? { apiBaseUrl: `http://${host}`, apiKey: "key", timeoutSec: 5, dangerouslyAllowInsecureRemoteHttp: true, ...extra }
+    ? { apiBaseUrl: `http://${host}`, apiKey: "key", sessionKeyStrategy: "run", timeoutSec: 5, dangerouslyAllowInsecureRemoteHttp: true, ...extra }
     : { url: `ws://${host}`, authToken: "token", timeoutSec: 5, ...extra };
 }
 
