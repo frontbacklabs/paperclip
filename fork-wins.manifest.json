@@ -440,6 +440,9 @@
         "aborts a stalled final-status read inside the cancellation grace budget",
         "keeps reading final status past two seconds when grace remains"
       ],
+      "server/src/services/heartbeat/queue.test.ts": [
+        "aborts the active Hermes gateway adapter on company Emergency STOP"
+      ],
       "server/src/services/explicit-native-continuation.test.ts": [
         "delivers a queued interrupt after a confirmed Hermes operator stop",
         "holds a queued interrupt after an unconfirmed Hermes operator stop"
@@ -1003,7 +1006,8 @@
         "a recorded operator stop does not bypass workspace repair evidence"
       ],
       "server/src/services/heartbeat/queue.test.ts": [
-        "admits a verified person comment behind a resolved no-replay hold and claims it at dispatch"
+        "admits a verified person comment behind a resolved no-replay hold and claims it at dispatch",
+        "blocks a verified person comment behind a resolved no-replay hold during company Emergency STOP"
       ],
       "server/src/modules/run-dispatch/adapters/postgres.test.ts": [
         "verifies a resumed person Retry through its receipt wake behind a resolved no-replay hold",
