@@ -57,6 +57,7 @@ import { hasAcknowledgedNativeReassignmentStopIntent } from "../acknowledged-nat
 import { questionResponseDeliveryService } from "../question-response-delivery.js";
 import { issueThreadInteractionService } from "../issue-thread-interactions.js";
 import { heartbeatService } from "../heartbeat.js";
+import { emergencyStopCompany } from "../company-emergency-stop.js";
 import { reportRunFailure } from "../run-failure-report.js";
 import { RepositoryCatalogUnavailableError } from "../repository-catalog-unavailable-error.js";
 
@@ -2544,10 +2545,13 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
     }
   });
 
-  it("retries once when lost-run Stop resolves to a Hermes cancellation", async () => {
+  async function completeLostHermesRun() {
     const { execute } = await import("@paperclipai/hermes-paperclip-adapter/gateway/server");
     const adapterType = "hermes_gateway";
-    const f = await fixture({ runnerProfileJson: { adapterDispatch: { adapterType } } }, `HG${randomUUID().slice(0, 6)}`);
+    const f = await fixture({
+      responsibleUserId: "local-board",
+      runnerProfileJson: { adapterDispatch: { adapterType } },
+    }, `HG${randomUUID().slice(0, 6)}`);
     const agent = { ...f.agent, adapterType };
     const config = { apiBaseUrl: "https://gateway.test", apiKey: "test-key", sessionKeyStrategy: "none", pollIntervalMs: 1000 };
     let stopped = false;
@@ -2580,6 +2584,30 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
       cancellation: { source: "provider", expected: false }, conversationContinuation: "continue_conversation_v1",
     } });
     expect(f.deps.scheduleBoundedRetryForRun).toHaveBeenCalledOnce();
+    await db.update(agents).set({ adapterType }).where(eq(agents.id, agent.id));
+    return f.run;
+  }
+
+  it("retries once when lost-run Stop resolves to a Hermes cancellation", async () => {
+    const run = await completeLostHermesRun();
+    const heartbeat = heartbeatService(db);
+    expect(await heartbeat.scheduleBoundedRetry(run.id)).toMatchObject({ outcome: "scheduled" });
+    expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, run.id)))
+      .toMatchObject([{ status: "scheduled_retry", scheduledRetryAttempt: 1 }]);
+    await emergencyStopCompany(db, run.companyId, { actor: { actorType: "user", actorId: "board" } });
+    expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, run.id)))
+      .toMatchObject([{ status: "cancelled", startedAt: null }]);
+  });
+
+  it("blocks a lost Hermes run retry when Emergency STOP precedes scheduling", async () => {
+    const run = await completeLostHermesRun();
+    await emergencyStopCompany(db, run.companyId, { actor: { actorType: "user", actorId: "board" } });
+    const heartbeat = heartbeatService(db);
+    expect(await heartbeat.scheduleBoundedRetry(run.id)).toMatchObject({
+      outcome: "not_scheduled", errorCode: "budget_blocked",
+      reason: "Company is paused and cannot start new work.",
+    });
+    expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, run.id))).toHaveLength(0);
   });
 
   it("honors the initial board Stop fence before structured cancellation exists", async () => {

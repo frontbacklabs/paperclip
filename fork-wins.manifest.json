@@ -532,7 +532,8 @@
         "aborts a single in-flight resolve when SSE finishes"
       ],
       "server/src/services/heartbeat/run-completion.test.ts": [
-        "retries once when lost-run Stop resolves to a Hermes cancellation"
+        "retries once when lost-run Stop resolves to a Hermes cancellation",
+        "blocks a lost Hermes run retry when Emergency STOP precedes scheduling"
       ]
     }
   },

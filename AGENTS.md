@@ -405,6 +405,9 @@ A known status resets the window. If the final read fails or remains unknown,
 attempt Stop within `STOP_GRACE_MS` before reporting loss without terminal
 status or acknowledgement. Map terminal reads normally to preserve output
 and the bounded retry for unexpected provider cancellation.
+The company pause gate must also cover this retry. Keep
+"blocks a lost Hermes run retry when Emergency STOP precedes scheduling"
+in `server/src/services/heartbeat/run-completion.test.ts`.
 Regressions in `packages/adapters/hermes/src/gateway/server/execute.test.ts`
 "delivers saved output during resolver backoff before the deadline",
 "accepts %s on the unknown deadline GET",
