@@ -414,6 +414,7 @@ Regressions in `packages/adapters/hermes/src/gateway/server/execute.test.ts`
 "uses a shortened resolver budget when a retry becomes due just before the deadline",
 "honors Retry-After across lost-run Stop while continuing status reads",
 "attempts Stop once before reporting a lost run without proof",
+"keeps the terminal event during lost-run Stop grace when status stays unknown",
 "keeps completed output after Stop when the deadline GET fails" and
 "bounds a hung deadline GET before lost-run Stop". In
 `server/src/services/heartbeat/run-completion.test.ts` keep

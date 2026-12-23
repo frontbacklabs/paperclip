@@ -1475,12 +1475,12 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   ]);
   if (timeoutTimer) clearTimeout(timeoutTimer);
   if (cancellationListener.current) ctx.signal?.removeEventListener("abort", cancellationListener.current);
-  controller.abort();
-
   // An operator Stop arriving during lost-run cleanup shares its receipt and budget.
+  // Keep SSE open through that grace period in case only the stream delivers the reply.
   const lostStatus = outcome === "lost"
-    ? await stopRunAndFetchFinalStatus(statusRequest)
+    ? await stopRunAndFetchFinalStatus(statusRequest).finally(() => controller.abort())
     : null;
+  if (outcome !== "lost") controller.abort();
   if (outcome === "cancelled" || ctx.signal?.aborted) {
     await ctx.onLog("stdout", `[hermes-gateway] operator cancellation requested for run ${runId}\n`);
     const finalStatus = outcome === "lost" ? lostStatus
@@ -1525,7 +1525,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     return cancellationResult;
   }
 
-  const terminal = outcome === "lost" ? terminalFromStatus(runId, lostStatus) : outcome;
+  const terminal = outcome === "lost" ? terminalFromStatus(runId, lostStatus) ?? state.terminal : outcome;
   if (!terminal) {
     const errorMessage = `Hermes could not determine the run outcome within ${UNKNOWN_RUN_WINDOW_MS / 1000} seconds.`;
     await ctx.onLog("stderr", `[hermes-gateway] ${errorMessage}\n`);

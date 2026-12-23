@@ -229,6 +229,19 @@ describe("unknown Hermes runs", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("keeps the terminal event during lost-run Stop grace when status stays unknown", async () => {
+    hermesStopGraceMs.value = 10_000;
+    const run = gateway([unknown]);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(run.stop).toHaveBeenCalledOnce();
+    run.finishEvents(new Response(terminalEventStream({ status: "completed", output: "late reply" })));
+    await vi.advanceTimersByTimeAsync(10_000);
+    const result = await run.result;
+    expect(result).toMatchObject({ exitCode: 0, resultJson: { status: "completed", output: "late reply" } });
+    expect(result.resultJson).not.toHaveProperty("executionCancellation");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("keeps completed output after Stop when the deadline GET fails", async () => {
     const run = backedOffGateway();
     await vi.advanceTimersByTimeAsync(60_249);
