@@ -31,7 +31,10 @@ import { issueService } from "../services/issues.js";
 import { resumeExternalConversation } from "../services/slack-conversation-state.js";
 import { idleWorkSnapshot, readTaskDrain, startTaskDrain, stopTaskDrain } from "../services/task-admission.js";
 
-vi.mock("../services/live-events.js", () => ({ publishLiveEvent: vi.fn() }));
+vi.mock(import("../services/live-events.js"), async (importOriginal) => ({
+  ...await importOriginal(),
+  publishLiveEvent: vi.fn(),
+}));
 const external = resolveExternalTestDatabaseUrl("PAPERCLIP_AGENT_TIMER_TEST_DATABASE_URL");
 const support = external ? { supported: true } : await getEmbeddedPostgresTestSupport();
 const now = new Date("2026-10-27T12:00:00Z");
