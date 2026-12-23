@@ -24,6 +24,7 @@ import {
   heartbeatRuns,
   instanceSettings,
   issues,
+  issueThreadInteractions,
   principalPermissionGrants,
   projectWorkspaces,
   projects,
@@ -377,6 +378,73 @@ describeEmbeddedPostgres("routine routes end-to-end", () => {
     expect(changedTrigger.status, JSON.stringify(changedTrigger.body)).toBe(200);
     expect(changedTrigger.body.enabled).toBe(false);
   }, 20_000);
+
+  const mergeSetting = "PAPERCLIP_MERGE_CARD_SETTLE_TRIGGER_ID";
+  const singleKey = "github-merge:Acme:API#411";
+  const stackKey = singleKey + "+infra#205";
+  const mergeEvent = {
+    event: "pr_merged", repo: "acme/api", number: 411, title: "Untrusted title",
+    url: "https://github.com/acme/api/pull/411", base: "main", head: "topic",
+    merged_by: "octocat", merge_sha: "abcdef1234".repeat(4),
+  };
+  const infraMerge = { repo: "acme/infra", number: 205, url: "https://github.com/acme/infra/pull/205" };
+
+  async function mergeFixture(signingMode = "github_hmac") {
+    vi.stubEnv("PAPERCLIP_API_URL", "http://localhost:3100");
+    vi.stubEnv("PAPERCLIP_IN_WORKTREE", "false");
+    const { companyId, agentId, projectId, userId } = await seedFixture();
+    const app = await createApp({ type: "board", source: "local_implicit", userId, isInstanceAdmin: true });
+    const created = await request(app).post(`/api/companies/${companyId}/routines`).send({
+      projectId, assigneeAgentId: agentId, title: "Follow up", concurrencyPolicy: "always_enqueue",
+    }).expect(201);
+    const configured = await request(app).post(`/api/routines/${created.body.id}/triggers`)
+      .send({ kind: "webhook", signingMode }).expect(201);
+    const { trigger, secretMaterial } = configured.body;
+    vi.stubEnv(mergeSetting, trigger.id);
+
+    function deliver(fields: Record<string, unknown> = {}, key = `gh:${randomUUID()}`, valid = true) {
+      const raw = JSON.stringify({ ...mergeEvent, ...fields });
+      const signature = createHmac("sha256", valid ? secretMaterial.webhookSecret ?? "" : randomUUID())
+        .update(raw).digest("hex");
+      return request(app).post(new URL(secretMaterial.webhookUrl).pathname)
+        .set("Content-Type", "application/json").set("Idempotency-Key", key)
+        .set("X-Hub-Signature-256", `sha256=${signature}`).send(raw);
+    }
+
+    async function card(key: string | null = singleKey, label = " Merged ", status = "in_progress") {
+      const [issue] = await db.insert(issues).values({
+        companyId, title: "Owner task", assigneeAgentId: agentId, createdByAgentId: agentId, status,
+      }).returning();
+      const [interaction] = await db.insert(issueThreadInteractions).values({
+        companyId, issueId: issue.id, kind: "request_confirmation", createdByAgentId: agentId,
+        payload: {
+          version: 1, prompt: "Merge acme/api#411", acceptLabel: label,
+          ...(key === null ? {} : { target: { type: "custom" as const, key } }),
+        },
+      }).returning();
+      const read = async () => (await db.select().from(issueThreadInteractions)
+        .where(eq(issueThreadInteractions.id, interaction.id)))[0]!;
+      const wakes = async () => (await db.select().from(heartbeatRuns))
+        .filter((run) => run.contextSnapshot?.interactionId === interaction.id);
+      return { issue, id: interaction.id, read, wakes };
+    }
+    return { card, deliver, trigger, userId, agentId };
+  }
+
+  it("withdraws a signed merge card as the system and queues its owner alongside routine dispatch", async () => {
+    const f = await mergeFixture();
+    const card = await f.card();
+    const response = await f.deliver().expect(202);
+    expect(response.body.linkedIssueId).toBeTruthy();
+    expect(await card.read()).toMatchObject({
+      status: "cancelled", resolvedByUserId: null, resolvedByAgentId: null, resolvedByRunId: null,
+      result: { outcome: "withdrawn", reason: "Merged on GitHub: acme/api#411 (abcdef1) by octocat" },
+    });
+    expect(await db.select().from(activityLog).where(eq(activityLog.action, "issue.thread_interaction_withdrawn")))
+      .toMatchObject([{ actorType: "system", actorId: "system:github-merge-event", entityId: card.issue.id }]);
+    expect(await card.wakes()).toMatchObject([{ status: "queued", agentId: f.agentId }]);
+    expect(await db.select().from(heartbeatRuns)).toHaveLength(2);
+  });
 
   it.each(["bearer", "hmac_sha256", "github_hmac", "none"] as const)(
     "authenticates %s HTTP deliveries, persists payloads, and enforces trigger lifecycle",
