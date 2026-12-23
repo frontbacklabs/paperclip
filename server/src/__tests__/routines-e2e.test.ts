@@ -427,7 +427,11 @@ describeEmbeddedPostgres("routine routes end-to-end", () => {
     const created = await request(app).post(`/api/companies/${companyId}/routines`).send({
       projectId, assigneeAgentId: agentId, title: "Follow up", concurrencyPolicy: "coalesce_if_active",
       ...(withVariables ? {
-        description: "Handle {{event}}", variables: [{ name: "event", type: "text", required: true }],
+        description: "Handle {{event}} for {{team}}",
+        variables: [
+          { name: "event", type: "text", required: true },
+          { name: "team", type: "text", required: true, defaultValue: "engineering" },
+        ],
       } : {}),
     }).expect(201);
     const configured = await request(app).post(`/api/routines/${created.body.id}/triggers`)
@@ -548,10 +552,38 @@ describeEmbeddedPostgres("routine routes end-to-end", () => {
     const sibling = await f.deliver(infraMerge).expect(202);
     expect((await card.read()).status).toBe("pending");
     const [issue] = await db.select().from(issues).where(eq(issues.id, sibling.body.linkedIssueId));
-    expect(issue.description).toContain("Handle pr_merged");
+    expect(issue.description).toContain("Handle pr_merged for engineering");
+    const [history] = await db.select().from(routineRuns).where(eq(routineRuns.id, sibling.body.id));
+    expect(history.triggerPayload).toEqual({
+      ...mergeEvent, ...infraMerge, variables: { event: "pr_merged", team: "engineering" },
+    });
     await f.deliver().expect(202);
     expect((await card.read()).status).toBe("cancelled");
     expect(await card.wakes()).toHaveLength(1);
+  });
+
+  it("recognizes generated variables from before enablement in stack history and on redelivery", async () => {
+    const f = await mergeFixture("github_hmac", true);
+    const stack = await f.card(stackKey);
+    const single = await f.card();
+    const key = `gh:${randomUUID()}`;
+    vi.stubEnv(mergeSetting, undefined);
+    await f.deliver({ variables: { team: "other" } }).expect(202);
+    vi.stubEnv(mergeSetting, f.trigger.id);
+    await f.deliver(infraMerge).expect(202);
+    expect((await stack.read()).status).toBe("pending");
+
+    vi.stubEnv(mergeSetting, undefined);
+    const first = await f.deliver({}, key).expect(202);
+    vi.stubEnv(mergeSetting, f.trigger.id);
+    await f.deliver(infraMerge).expect(202);
+    expect((await stack.read()).status).toBe("cancelled");
+    expect((await single.read()).status).toBe("pending");
+    const retry = await f.deliver({}, key).expect(202);
+    expect(retry.body.id).toBe(first.body.id);
+    expect((await single.read()).status).toBe("cancelled");
+    expect(await single.wakes()).toHaveLength(1);
+    expect(await stack.wakes()).toHaveLength(1);
   });
 
   it("waits for all stack members and counts skipped and coalesced merge payloads", async () => {
