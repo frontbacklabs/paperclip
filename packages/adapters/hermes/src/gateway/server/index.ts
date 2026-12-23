@@ -1,6 +1,7 @@
 import type { AdapterSessionCodec } from "@paperclipai/adapter-utils";
 import { normalizeHermesSessionUsageSnapshot } from "./session-usage.js";
 
+export type { HermesGatewayNetwork } from "./network.js";
 export { execute, resolveSessionKey, parseSseFramesForTest, mapFinalResultForTest } from "./execute.js";
 export { hasHermesGatewayTerminalStopProof } from "./terminal-failure.js";
 export { testEnvironment } from "./test.js";

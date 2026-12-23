@@ -29,6 +29,7 @@ import {
   isRemotePlainHttp,
   remotePlainHttpDeniedMessage,
 } from "./transport-security.js";
+import { GatewayAddressRefusedError, gatewayFetch, type GatewayFetch, type HermesGatewayNetwork } from "./network.js";
 import { classifyTerminalFailure } from "./terminal-failure.js";
 import {
   cacheDeltaForSession,
@@ -456,11 +457,21 @@ function fetchFailureMessage(err: unknown): string {
   return causeCode ? `${message} (${causeCode}: ${causeMessage})` : `${message} (${causeMessage})`;
 }
 
-async function fetchJson(input: RequestInfo | URL, init: RequestInit): Promise<unknown> {
+async function fetchJson(
+  request: GatewayFetch,
+  url: string,
+  init: RequestInit,
+  options?: Parameters<GatewayFetch>[2],
+): Promise<unknown> {
   let response: Response;
   try {
-    response = await fetch(input, init);
+    response = await request(url, init, options);
   } catch (err) {
+    if (err instanceof GatewayAddressRefusedError) {
+      const refusal = new Error(`Hermes gateway request refused: ${err.message}`) as HermesHttpError;
+      refusal.code = "hermes_gateway_api_base_url_invalid";
+      throw refusal;
+    }
     const fetchErr = new Error(`Hermes gateway request failed: ${fetchFailureMessage(err)}`) as HermesHttpError;
     fetchErr.code = "hermes_gateway_connect_failed";
     fetchErr.transportCause = err instanceof Error ? err.cause : undefined;
@@ -627,6 +638,7 @@ async function delay(ms: number, signal: AbortSignal): Promise<void> {
 
 async function pollStatus(input: {
   ctx: AdapterExecutionContext;
+  request: GatewayFetch;
   baseUrl: URL;
   headers: Record<string, string>;
   state: ExecutionState;
@@ -638,11 +650,11 @@ async function pollStatus(input: {
     await delay(input.intervalMs, input.signal);
     if (input.signal.aborted || input.state.terminal) break;
     try {
-      const status = await fetchJson(apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.state.runId)}`), {
+      const status = await fetchJson(input.request, apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.state.runId)}`), {
         method: "GET",
         headers: input.headers,
         signal: input.signal,
-      });
+      }, { reuseConnection: true });
       const normalized = extractStatus(status);
       if (normalized && TERMINAL_STATUSES.has(normalized)) {
         markTerminal(input.state, {
@@ -661,6 +673,7 @@ async function pollStatus(input: {
 
 async function consumeEvents(input: {
   ctx: AdapterExecutionContext;
+  request: GatewayFetch;
   baseUrl: URL;
   headers: Record<string, string>;
   state: ExecutionState;
@@ -670,7 +683,7 @@ async function consumeEvents(input: {
 }): Promise<void> {
   while (!input.signal.aborted && !input.state.terminal) {
     try {
-      const response = await fetch(apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.state.runId)}/events`), {
+      const response = await input.request(apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.state.runId)}/events`), {
         method: "GET",
         headers: input.headers,
         signal: input.signal,
@@ -950,6 +963,7 @@ function boundedStopCommandTimeoutMs(remainingMs: number): number {
 
 async function stopRun(input: {
   ctx: AdapterExecutionContext;
+  request: GatewayFetch;
   baseUrl: URL;
   headers: Record<string, string>;
   runId: string;
@@ -957,7 +971,7 @@ async function stopRun(input: {
   timeoutMs: number;
 }): Promise<Record<string, unknown> | null> {
   try {
-    const stopped = await fetchJson(apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.runId)}/stop`), {
+    const stopped = await fetchJson(input.request, apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.runId)}/stop`), {
       method: "POST",
       headers: input.headers,
       signal: AbortSignal.timeout(Math.max(1, input.timeoutMs)),
@@ -971,6 +985,7 @@ async function stopRun(input: {
 }
 
 async function fetchFinalStatus(input: {
+  request: GatewayFetch;
   baseUrl: URL;
   headers: Record<string, string>;
   runId: string;
@@ -979,7 +994,7 @@ async function fetchFinalStatus(input: {
   const deadline = Date.now() + input.deadlineMs;
   while (Date.now() < deadline) {
     try {
-      const status = await fetchJson(apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.runId)}`), {
+      const status = await fetchJson(input.request, apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.runId)}`), {
         method: "GET",
         headers: input.headers,
         // The final-status read is the proof. Let it use the whole remaining
@@ -998,6 +1013,7 @@ async function fetchFinalStatus(input: {
 }
 
 async function stopRunAndFetchFinalStatus(input: {
+  request: GatewayFetch;
   ctx: AdapterExecutionContext;
   baseUrl: URL;
   headers: Record<string, string>;
@@ -1008,6 +1024,7 @@ async function stopRunAndFetchFinalStatus(input: {
   const remainingMs = () => Math.max(0, deadline - Date.now());
   await stopRun({ ...input, timeoutMs: boundedStopCommandTimeoutMs(remainingMs()) });
   return fetchFinalStatus({
+    request: input.request,
     baseUrl: input.baseUrl,
     headers: input.headers,
     runId: input.runId,
@@ -1050,6 +1067,7 @@ function sessionUsageUrl(baseUrl: URL, sessionId: string): string {
 }
 
 async function probeHermesConversation(input: {
+  request: GatewayFetch;
   baseUrl: URL;
   headers: Record<string, string>;
   sessionKey: string;
@@ -1057,7 +1075,7 @@ async function probeHermesConversation(input: {
   timeoutMs: number;
 }): Promise<ConversationProbeResult> {
   try {
-    const response = await fetch(sessionUsageUrl(input.baseUrl, input.sessionKey), {
+    const response = await input.request(sessionUsageUrl(input.baseUrl, input.sessionKey), {
       method: "GET",
       headers: input.headers,
       signal: AbortSignal.timeout(Math.min(input.timeoutMs, CONVERSATION_PROBE_TIMEOUT_MS)),
@@ -1079,13 +1097,14 @@ type TerminalSessionIdResolution =
   | { sessionId: null; failure: string };
 
 async function resolveTerminalSessionId(input: {
+  request: GatewayFetch;
   baseUrl: URL;
   headers: Record<string, string>;
   runId: string;
   redactText: TextRedactor;
 }): Promise<TerminalSessionIdResolution> {
   try {
-    const status = await fetchJson(apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.runId)}`), {
+    const status = await fetchJson(input.request, apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.runId)}`), {
       method: "GET",
       headers: input.headers,
       signal: AbortSignal.timeout(SESSION_USAGE_FETCH_TIMEOUT_MS),
@@ -1108,6 +1127,7 @@ async function resolveTerminalSessionId(input: {
 }
 
 async function fetchSessionUsage(input: {
+  request: GatewayFetch;
   ctx: AdapterExecutionContext;
   baseUrl: URL;
   headers: Record<string, string>;
@@ -1118,7 +1138,7 @@ async function fetchSessionUsage(input: {
   redactText: TextRedactor;
 }): Promise<SessionUsageEnrichment | null> {
   try {
-    const body = await fetchJson(sessionUsageUrl(input.baseUrl, input.sessionId), {
+    const body = await fetchJson(input.request, sessionUsageUrl(input.baseUrl, input.sessionId), {
       method: "GET",
       headers: input.headers,
       signal: AbortSignal.timeout(SESSION_USAGE_FETCH_TIMEOUT_MS),
@@ -1173,7 +1193,9 @@ function errorResult(err: unknown, baseUrl: URL, redactText: TextRedactor = sani
   const code = hermesError.code ?? "hermes_gateway_protocol_error";
   const classified = hermesError.status ? classifyHttpError(hermesError.status) : null;
   const loopbackRefused = isConfiguredLoopbackRefusal(hermesError, baseUrl);
-  const connectionFailure = err instanceof Error ? requestConnectionFailures.get(err) : undefined;
+  const connectionFailure = code === "hermes_gateway_api_base_url_invalid"
+    ? gatewayConfigurationFailure("endpoint_invalid")
+    : err instanceof Error ? requestConnectionFailures.get(err) : undefined;
   const errorMessage = code === "hermes_gateway_auth_failed"
     ? `${redactErrorMessage(err, redactText)}. Check adapterConfig.apiKey matches the Hermes API_SERVER_KEY for the running gateway.`
     : loopbackRefused
@@ -1201,7 +1223,8 @@ function errorResult(err: unknown, baseUrl: URL, redactText: TextRedactor = sani
   };
 }
 
-export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExecutionResult> {
+export async function execute(ctx: AdapterExecutionContext, network?: HermesGatewayNetwork): Promise<AdapterExecutionResult> {
+  const request = gatewayFetch(network);
   const apiBaseUrlValue = asString(ctx.config.apiBaseUrl ?? ctx.config.url, "").trim();
   if (!apiBaseUrlValue) {
     return {
@@ -1286,6 +1309,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   const hasRuntimeSession = Boolean(nonEmpty(ctx.runtime?.sessionId));
   const probe = strategy === "issue" && sessionKey && !hasRuntimeSession
     ? await probeHermesConversation({
+      request,
       baseUrl,
       headers: runHeaders,
       sessionKey,
@@ -1338,7 +1362,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     // remote create request is its dispatch boundary. Report it before the
     // request can block so continuation gates may release their issue lock.
     ctx.onDispatch?.();
-    const created = await fetchJson(createRunUrl, {
+    const created = await fetchJson(request, createRunUrl, {
       method: "POST",
       headers: runHeaders,
       body: JSON.stringify(body),
@@ -1364,6 +1388,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   const controller = new AbortController();
   void consumeEvents({
     ctx,
+    request,
     baseUrl,
     headers: eventHeaders,
     state,
@@ -1373,6 +1398,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   }).catch(() => undefined);
   void pollStatus({
     ctx,
+    request,
     baseUrl,
     headers: eventHeaders,
     state,
@@ -1410,7 +1436,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
 
   if (outcome === "cancelled" || ctx.signal?.aborted) {
     await ctx.onLog("stdout", `[hermes-gateway] operator cancellation requested for run ${runId}\n`);
-    const finalStatus = await stopRunAndFetchFinalStatus({ ctx, baseUrl, headers: eventHeaders, runId, redactText });
+    const finalStatus = await stopRunAndFetchFinalStatus({ ctx, request, baseUrl, headers: eventHeaders, runId, redactText });
     const terminalStatus = extractStatus(finalStatus);
     const output = redactText(state.outputChunks.join("").trim());
     const cancellationResult = {
@@ -1452,7 +1478,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   }
 
   if (outcome === "timeout") {
-    const finalStatus = await stopRunAndFetchFinalStatus({ ctx, baseUrl, headers: eventHeaders, runId, redactText });
+    const finalStatus = await stopRunAndFetchFinalStatus({ ctx, request, baseUrl, headers: eventHeaders, runId, redactText });
     return {
       exitCode: 1,
       signal: null,
@@ -1480,6 +1506,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   let sessionUsageSessionId = extractSessionId(terminalPayload);
   if (sessionUsageWanted && !sessionUsageSessionId) {
     const resolved = await resolveTerminalSessionId({
+      request,
       baseUrl,
       headers: runHeaders,
       runId,
@@ -1497,6 +1524,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   }
   if (sessionUsageSessionId && sessionUsageWanted) {
     sessionUsage = await fetchSessionUsage({
+      request,
       ctx,
       baseUrl,
       headers: runHeaders,

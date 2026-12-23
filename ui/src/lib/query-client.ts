@@ -25,6 +25,7 @@ import {
   type Mutation,
   type MutationOptions,
   type QueryClientConfig,
+  type DefaultedQueryObserverOptions,
   type QueryObserverOptions,
   type QueryKey,
   type RefetchOptions,
@@ -32,6 +33,7 @@ import {
 } from "@tanstack/react-query";
 import { classifyError, describeError, errorRetryAfterMs, isExpectedRemoteMcpAppError, isTransientError } from "@/api/errors";
 import { MAX_PROBE_DELAY_MS, PROBE_BACKOFF_MS, type ConnectivityStore } from "./connectivity";
+import { isLiveReconciledQuery } from "./live-reconcile";
 
 export interface AppMutationMeta extends Record<string, unknown> {
   /**
@@ -176,9 +178,10 @@ class AppQueryClient extends QueryClient {
 
   override defaultQueryOptions<TFn = unknown, TError = DefaultError, TData = TFn,
     TQuery = TFn, TKey extends QueryKey = QueryKey, TPage = never>(
-    options: QueryObserverOptions<TFn, TError, TData, TQuery, TKey, TPage>,
+    options: QueryObserverOptions<TFn, TError, TData, TQuery, TKey, TPage>
+      | DefaultedQueryObserverOptions<TFn, TError, TData, TQuery, TKey>,
   ) {
-    const defaults = super.defaultQueryOptions(options);
+    const defaults = super.defaultQueryOptions<TFn, TError, TData, TQuery, TKey, TPage>(options);
     if (!options._defaulted) manageBoardInterval(defaults, pollRetry);
     return defaults;
   }
@@ -287,7 +290,7 @@ export function bindConnectivity(queryClient: QueryClient, store: ConnectivitySt
     return store.subscribe(() => setOnline(isOnline()));
   });
   const stopRecover = store.onRecover(() => {
-    void queryClient.invalidateQueries({ type: "active" }, { cancelRefetch: false });
+    void queryClient.invalidateQueries({ type: "active", predicate: isLiveReconciledQuery }, { cancelRefetch: false });
   });
   const mutationCache = queryClient.getMutationCache();
   const reportPausedMutations = () => {
