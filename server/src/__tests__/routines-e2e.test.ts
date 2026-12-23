@@ -45,6 +45,7 @@ import { accessService } from "../services/access.js";
 import { createLocalAgentJwt } from "../agent-auth-jwt.js";
 
 let failNextInteractionWake = false;
+let skipNextInteractionWake = false;
 let interruptAfterEnqueue = false;
 
 function registerRoutineServiceMock() {
@@ -77,11 +78,16 @@ function registerRoutineServiceMock() {
                 }
                 await db.insert(agentWakeupRequests).values({
                   companyId: issue.companyId, agentId, source: wakeupOpts.source,
+                  status: skipNextInteractionWake ? "skipped" : "queued",
                   payload: wakeupOpts.payload,
                   idempotencyKey: wakeupOpts.idempotencyKey,
                   requestedByActorType: wakeupOpts.requestedByActorType,
                   requestedByActorId: wakeupOpts.requestedByActorId,
                 });
+                if (skipNextInteractionWake) {
+                  skipNextInteractionWake = false;
+                  return null;
+                }
               }
               const queuedRunId = randomUUID();
               await db.insert(heartbeatRuns).values({
@@ -131,6 +137,7 @@ describeEmbeddedPostgres("routine routes end-to-end", () => {
 
   afterEach(async () => {
     failNextInteractionWake = false;
+    skipNextInteractionWake = false;
     interruptAfterEnqueue = false;
     vi.unstubAllEnvs();
     await db.delete(activityLog);
@@ -640,6 +647,18 @@ describeEmbeddedPostgres("routine routes end-to-end", () => {
     expect(await card.wakes()).toHaveLength(1);
     const [completed] = await db.select().from(activityLog).where(eq(activityLog.id, withdrawal.id));
     expect(completed.details).not.toHaveProperty("mergeWakePending");
+  });
+
+  it("retries a skipped wake once when the owner resumes", async () => {
+    const f = await mergeFixture();
+    const card = await f.card();
+    const key = `gh:${randomUUID()}`;
+    skipNextInteractionWake = true;
+    await f.deliver({}, key).expect(202);
+    expect(await card.wakes()).toHaveLength(0);
+    await f.deliver({}, key).expect(202);
+    await f.deliver({}, key).expect(202);
+    expect(await card.wakes()).toHaveLength(1);
   });
 
   it("leaves a concurrent human acceptance intact when the person wins", async () => {
