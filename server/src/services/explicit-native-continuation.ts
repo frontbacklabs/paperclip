@@ -753,6 +753,14 @@ export async function admitExplicitNativeContinuation(input: {
   if (active) return blocked("execution_active", "Waiting for the current run. Your message is saved.");
   const previous = taskRetry ? sources.find(run => run.id === taskRetry.sourceRunId)!
     : executedSources.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0]!;
+  // A targetless Send still needs the fallback source's physical stop checks
+  // above. With no hold to settle, leave session selection to the normal wake.
+  // An explicit recovery receipt would discard the saved conversation.
+  if (queuedInterrupt && !currentInterruptRunId && !sourceCheckActions.length &&
+      !nativeQueuedSend && !response?.source.requiresFreshSession && !readiness &&
+      previous.runtimeMode === "legacy" && previous.status === "cancelled" && previous.sessionIdAfter &&
+      recordedUserStop(previous)?.source === "operator" &&
+      readObject(previous.resultJson?.executionCancellation)?.state === "acknowledged") return null;
   // Prove required task history is available before retiring any hold.
   await buildExecutionContinuation({ db, companyId, issueId, agentId,
     context: { previousRunId: previous.id, wakeCommentId: commentId },
