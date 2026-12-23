@@ -1,5 +1,5 @@
 import { and, eq, sql } from "drizzle-orm";
-import { activityLog, agentWakeupRequests, chatPublications, issues, type Db } from "@paperclipai/db";
+import { activityLog, agentWakeupRequests, chatPublications, issues, withDedicatedDbConnection, type Db } from "@paperclipai/db";
 import type { IssueThreadInteraction, WithdrawIssueThreadInteraction } from "@paperclipai/shared";
 import { HttpError } from "../errors.js";
 import { logger } from "../middleware/logger.js";
@@ -446,36 +446,35 @@ export async function queueResolvedInteractionContinuationWakeup(input: Continua
   const { actor, db, interaction, issue } = input;
   if (actor.actorType !== "system") return queueContinuation(input);
 
-  // Claim the continuation atomically. A redelivery can race the first
-  // request between withdrawal commit and heartbeat enqueue. Do not hold a
-  // transaction open across heartbeat, which uses its own pool connection.
-  const [claim] = await db.update(activityLog)
-    .set({ details: sql`${activityLog.details} - 'mergeWakePending'` })
-    .where(and(
-      mergeWithdrawalFilter(issue, interaction.id),
-      eq(sql<string>`${activityLog.details}->>'routineRunId'`, actor.routineRunId),
-      sql`${activityLog.details}->>'mergeWakePending' = 'true'`,
-    )).returning({ id: activityLog.id });
-  if (!claim) return;
-  try {
-    const [current] = await db.select({
-      id: issues.id, companyId: issues.companyId, status: issues.status, assigneeAgentId: issues.assigneeAgentId,
-    }).from(issues).where(and(eq(issues.companyId, issue.companyId), eq(issues.id, issue.id)));
-    if (!current) return;
-    await queueContinuation({ ...input, issue: current });
-  } catch (error) {
-    // A failed enqueue can still have committed a durable wake request.
-    const [wake] = await db.select({ id: agentWakeupRequests.id }).from(agentWakeupRequests).where(and(
+  // Keep the claim pending until enqueue completes. A dedicated connection
+  // holds only the audit row lock, leaving the normal pool free for heartbeat.
+  // A disconnect releases the lock. If heartbeat already committed, its
+  // receipt prevents a second wake even when our transaction rolled back.
+  await withDedicatedDbConnection(db, dedicated => dedicated.transaction(async tx => {
+    const [claim] = await tx.select({ id: activityLog.id }).from(activityLog)
+      .where(and(
+        mergeWithdrawalFilter(issue, interaction.id),
+        eq(sql<string>`${activityLog.details}->>'routineRunId'`, actor.routineRunId),
+        sql`${activityLog.details}->>'mergeWakePending' = 'true'`,
+      )).limit(1).for("update", { skipLocked: true });
+    if (!claim) return;
+
+    const [wake] = await tx.select({ id: agentWakeupRequests.id }).from(agentWakeupRequests).where(and(
       eq(agentWakeupRequests.companyId, issue.companyId),
+      eq(sql<string>`${agentWakeupRequests.payload}->>'issueId'`, issue.id),
       eq(agentWakeupRequests.idempotencyKey, `interaction:${interaction.id}:cancelled`),
     )).limit(1);
     if (!wake) {
-      await db.update(activityLog)
-        .set({ details: sql`${activityLog.details} || '{"mergeWakePending":true}'::jsonb` })
-        .where(and(eq(activityLog.companyId, issue.companyId), eq(activityLog.id, claim.id)));
+      const [current] = await tx.select({
+        id: issues.id, companyId: issues.companyId, status: issues.status, assigneeAgentId: issues.assigneeAgentId,
+      }).from(issues).where(and(eq(issues.companyId, issue.companyId), eq(issues.id, issue.id)));
+      if (!current) return;
+      await queueContinuation({ ...input, issue: current });
     }
-    throw error;
-  }
+    await tx.update(activityLog)
+      .set({ details: sql`${activityLog.details} - 'mergeWakePending'` })
+      .where(and(eq(activityLog.companyId, issue.companyId), eq(activityLog.id, claim.id)));
+  }));
 }
 
 async function queueContinuation(input: ContinuationInput) {
