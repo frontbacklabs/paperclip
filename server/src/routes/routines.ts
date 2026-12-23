@@ -814,6 +814,7 @@ export function routineRoutes(
   });
 
   router.post("/routine-triggers/public/:publicId/fire", async (req, res) => {
+    const receivedAt = Date.now();
     if (!req.is("application/json")) {
       throw unsupportedMediaType("Send the webhook payload with Content-Type: application/json");
     }
@@ -825,6 +826,7 @@ export function routineRoutes(
       throw badRequest("X-Paperclip-Idempotency-Scope must be trigger or routine");
     }
     const result = await svc.firePublicTrigger(req.params.publicId as string, {
+      receivedAt,
       sourceRunToken: req.header("x-paperclip-source-run-token"),
       idempotencyScope: idempotencyScope as "trigger" | "routine" | undefined,
       authorizationHeader: req.header("authorization"),

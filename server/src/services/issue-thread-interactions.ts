@@ -210,6 +210,9 @@ import {
 export { extractGitHubPullRequestReferences } from "./github-pull-request-merge.js";
 export type { GitHubPullRequestReference } from "./github-pull-request-merge.js";
 
+// Identity, not a caller-supplied id, grants the internal review withdrawal.
+export const githubMergeWithdrawalActor = Object.freeze({ systemId: "system:github-merge-event" } as const);
+
 type InteractionActor = {
   identityContextId?: string | null;
   agentId?: string | null;
@@ -7043,6 +7046,7 @@ export function issueThreadInteractionService(
          * plan §2, Rule 10). This is cleanup only: a closed task is never woken.
          */
         allowClosedIssueForHuman?: boolean;
+        mergeTargetKey?: string;
       } = {},
     ) => {
       const humanActor = Boolean(actor.userId) && !actor.agentId && !actor.runId && !actor.systemId;
@@ -7064,6 +7068,14 @@ export function issueThreadInteractionService(
       }
       if (current.status !== "pending") throw interactionTerminalError(current);
 
+      const mergeWithdrawal = actor === githubMergeWithdrawalActor;
+      if (mergeWithdrawal) {
+        const payload = current.payload as RequestConfirmationInteraction["payload"];
+        if (current.kind !== "request_confirmation" || payload.target?.type !== "custom" ||
+            !mutationOptions.mergeTargetKey || payload.target.key !== mutationOptions.mergeTargetKey ||
+            payload.acceptLabel?.trim() !== "Merged") throw conflict("Merge confirmation changed");
+      }
+
       const reason = data.reason?.trim() || null;
       const now = new Date();
       // One transaction, linked tool action first: revoking pending/approved
@@ -7082,7 +7094,7 @@ export function issueThreadInteractionService(
         }).from(issues).where(and(eq(issues.id, issue.id), eq(issues.companyId, issue.companyId))).for("update");
         if (!lockedIssue) throw notFound("Issue not found");
         if (!(mutationOptions.allowClosedIssueForHuman && humanActor)) assertIssueOpenForInteractionResolution(lockedIssue);
-        if (lockedIssue.status === "in_review" && isRequestConfirmationLikeKind(current.kind)
+        if (!mergeWithdrawal && lockedIssue.status === "in_review" && isRequestConfirmationLikeKind(current.kind)
           && await isIssueReviewVerdictInteraction(tx as unknown as Db, { issue: lockedIssue, interaction: current })) {
           const verdictActor = actor.agentId ? { type: "agent" as const, id: actor.agentId }
             : actor.userId ? { type: "user" as const, id: actor.userId } : null;
@@ -7140,6 +7152,7 @@ export function issueThreadInteractionService(
             and(
               eq(issueThreadInteractions.id, interactionId),
               eq(issueThreadInteractions.status, "pending"),
+              mergeWithdrawal ? eq(issueThreadInteractions.payload, current.payload) : undefined,
             ),
           )
           .returning();
