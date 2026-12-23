@@ -498,6 +498,38 @@
     }
   },
   {
+    "id": "merge-event-settlement",
+    "title": "Signed GitHub merge deliveries withdraw targeted cards after dispatch.",
+    "files": {
+      "server/src/services/routines.ts": [
+        "trigger.signingMode === \"github_hmac\"",
+        "await settleMergeCards("
+      ],
+      "server/src/services/github-merge-cards.ts": [
+        "PAPERCLIP_MERGE_CARD_SETTLE_TRIGGER_ID",
+        "\"pr_merged\"",
+        "\"github-merge\"",
+        "await findStackMerges(",
+        "await withdrawIssueThreadInteractionAndNotify("
+      ],
+      "server/src/services/issue-thread-interactions.ts": [
+        "system:github-merge-event",
+        "actor === githubMergeWithdrawalActor"
+      ],
+      "server/src/services/issue-interaction-continuation.ts": [
+        "await queueResolvedInteractionContinuationWakeup("
+      ]
+    },
+    "tests": {
+      "server/src/__tests__/routines-e2e.test.ts": [
+        "withdraws a signed merge card as the system and queues its owner alongside routine dispatch",
+        "settles concurrent stack deliveries exactly once after both commits",
+        "restricts review verdict withdrawal to the internal merge actor and excludes the wording sweep",
+        "isolates a failed card and retries the recorded delivery without a second dispatch or wake"
+      ]
+    }
+  },
+  {
     "id": "oauth-reconsent-refresh",
     "formerlyRule": 5,
     "title": "OAuth reconsent resets the default organization grant's refresh lifecycle.",

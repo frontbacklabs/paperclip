@@ -185,6 +185,19 @@ vi.mock("../services/trust-preset-resolver.js", async (importOriginal) => {
 });
 
 function registerModuleMocks() {
+  // The shared continuation service imports its dependencies directly.
+  vi.doMock("../services/issue-thread-interactions.js", async (load) => ({
+    ...await load<typeof import("../services/issue-thread-interactions.js")>(),
+    issueThreadInteractionService: () => mockInteractionService,
+  }));
+  vi.doMock("../services/issues.js", async (load) => ({
+    ...await load<typeof import("../services/issues.js")>(),
+    issueService: () => mockIssueService,
+  }));
+  vi.doMock("../services/activity-log.js", async (load) => ({
+    ...await load<typeof import("../services/activity-log.js")>(),
+    logActivity: mockLogActivity,
+  }));
   vi.doMock("../services/conversation-decision-receipts.js", () => ({
     conversationDecisionReceiptsService: () => mockDecisionReceipts,
   }));
@@ -1232,6 +1245,27 @@ describe("issue thread interaction routes", () => {
     expect(res.status).toBe(400);
     expect(res.body.error).toContain("cannot be addressed");
     expect(mockInteractionService.create).not.toHaveBeenCalled();
+  });
+
+  it("returns the winning system withdrawal to a racing human without another continuation", async () => {
+    const app = await createApp();
+    const { conflict } = await import("../errors.js");
+    const continuation = await import("../services/issue-interaction-continuation.js");
+    const spy = vi.spyOn(continuation, "wasMergeWithdrawal").mockResolvedValueOnce(true);
+    const winner = { id: "interaction-1", kind: "request_confirmation", status: "cancelled", payload: {} };
+    mockInteractionService.getForIssue.mockResolvedValue(winner);
+    mockInteractionService.acceptInteraction.mockRejectedValueOnce(
+      conflict("Interaction has already been resolved", { code: "interaction_already_resolved" }),
+    );
+    try {
+      const res = await request(app)
+        .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions/interaction-1/accept")
+        .send({}).expect(200);
+      expect(res.body).toMatchObject(winner);
+      expect(mockHeartbeatService.wakeup).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("accepts suggested tasks and wakes created assignees plus the current assignee", async () => {

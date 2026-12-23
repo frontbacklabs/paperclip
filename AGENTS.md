@@ -404,6 +404,20 @@ and `server/src/services/native-runtime/paperclip-control-plane-port.test.ts`.
 Not an upstreaming candidate in this exact form because the remediation names
 the fork's card.py BLUF contract.
 
+### `merge-event-settlement`: Signed GitHub merge deliveries withdraw targeted cards after dispatch.
+In `server/src/services/routines.ts`, keep the configured github_hmac trigger
+gate and call `settleMergeCards` only after the webhook run commits. Keep strict
+custom stack keys in `server/src/services/github-merge-cards.ts`, the internal
+review withdrawal actor in `server/src/services/issue-thread-interactions.ts`,
+and the shared wake path in `server/src/services/issue-interaction-continuation.ts`.
+Taking upstream would leave cards pending until an agent starts. The separate
+wording sweep records approvals. This relay contract is fork-specific.
+Regression tests in `server/src/__tests__/routines-e2e.test.ts`:
+"withdraws a signed merge card as the system and queues its owner alongside routine dispatch",
+"settles concurrent stack deliveries exactly once after both commits",
+"restricts review verdict withdrawal to the internal merge actor and excludes the wording sweep",
+"isolates a failed card and retries the recorded delivery without a second dispatch or wake".
+
 ### `oauth-reconsent-refresh`: OAuth reconsent resets the default organization grant's refresh lifecycle.
 _Formerly rule 5._
 `providerTenantWithOauth` in `ensureDefaultOrganizationGrant` (`server/src/services/tool-access/connections/organization-grant.ts`) drops `refreshLease`, `accessTokenExpiresAt` and `refreshedAt` from the carried-over grant `oauth` before writing consent provenance; every other grant `oauth` field is kept. `oauthGrantExpiresAtMs` (`server/src/services/tool-access/oauth/client-settings.ts`) prefers the grant's `accessTokenExpiresAt` over the connection's, and `acquireOAuthGrantRefreshLease` (`server/src/services/tool-access/oauth/refresh-leases.ts`) rejects an expired lease with `oauth_refresh_outcome_unknown` (422). Carrying either forward makes the fresh reconnect token look expired or its refresh unfinished forever, so reconnect, the only user-facing recovery after an interrupted refresh, can never repair the connection. The v2026.1214.0 tag still spreads `current?.oauth` unfiltered. Regression test: "reconnecting organization OAuth drops stale refresh lease state before token use" in `server/src/__tests__/tool-access-oauth-protocol.integration.test.ts`. Taking upstream's version reintroduces the permanent 422. Candidate for upstreaming; if upstream ships an equivalent reset of grant refresh state on reconsent, take upstream's version and drop this rule.
