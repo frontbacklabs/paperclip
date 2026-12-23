@@ -467,6 +467,20 @@ and `server/src/services/native-runtime/paperclip-control-plane-port.test.ts`.
 Not an upstreaming candidate in this exact form because the remediation names
 the fork's card.py BLUF contract.
 
+### `merge-event-settlement`: Signed GitHub merge deliveries withdraw targeted cards after dispatch.
+In `server/src/services/routines.ts`, keep the configured github_hmac trigger
+gate and call `settleMergeCards` only after the webhook run commits. Keep strict
+custom stack keys in `server/src/services/github-merge-cards.ts`, the internal
+review withdrawal actor in `server/src/services/issue-thread-interactions.ts`,
+and the shared wake path in `server/src/services/issue-interaction-continuation.ts`.
+Taking upstream would leave cards pending until an agent starts. The separate
+wording sweep records approvals. This relay contract is fork-specific.
+Regression tests in `server/src/__tests__/routines-e2e.test.ts`:
+"withdraws a signed merge card as the system and queues its owner alongside routine dispatch",
+"settles concurrent stack deliveries exactly once after both commits",
+"restricts review verdict withdrawal to the internal merge actor and excludes the wording sweep",
+"isolates a failed card and retries the recorded delivery without a second dispatch or wake".
+
 ### `no-dependabot-config`: The fork has no Dependabot version-update config.
 _Formerly rule 15._
 `.github/dependabot.yml` stays deleted: the fork takes upstream dependency
