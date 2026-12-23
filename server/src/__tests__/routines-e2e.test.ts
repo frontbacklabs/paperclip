@@ -562,6 +562,39 @@ describeEmbeddedPostgres("routine routes end-to-end", () => {
     expect(await card.wakes()).toHaveLength(1);
   });
 
+  it("requires server-issued receipts and leaves published dispatch details intact", async () => {
+    const f = await mergeFixture("github_hmac", true);
+    const card = await f.card(stackKey);
+    const key = `gh:${randomUUID()}`;
+    vi.stubEnv(mergeSetting, undefined);
+    const first = await f.deliver({}, key).expect(202);
+    const [dispatch] = await db.select().from(activityLog).where(eq(activityLog.entityId, first.body.id));
+    expect(dispatch.action).toBe("routine.run_triggered");
+    // Board activity can have identical labels, but its ID is server-assigned.
+    await db.insert(activityLog).values({
+      companyId: card.issue.companyId, actorType: "system", actorId: "routine-webhook",
+      entityType: "routine_run", entityId: first.body.id, action: "routine.run_triggered",
+      details: { mergeVariablesGenerated: true },
+    });
+    vi.stubEnv(mergeSetting, f.trigger.id);
+    await f.deliver(infraMerge).expect(202);
+    expect((await card.read()).status).toBe("pending");
+    await Promise.all([f.deliver({}, key).expect(202), f.deliver({}, key).expect(202)]);
+    expect((await card.read()).status).toBe("cancelled");
+    expect(await card.wakes()).toHaveLength(1);
+    expect(await db.select().from(activityLog).where(eq(activityLog.id, dispatch.id))).toEqual([dispatch]);
+    expect(await db.select().from(activityLog).where(eq(activityLog.id, first.body.id)))
+      .toMatchObject([{ action: "routine.merge_payload_verified" }]);
+    const { wasMergeWithdrawal } = await import("../services/issue-interaction-continuation.js");
+    const other = await f.card();
+    await db.insert(activityLog).values({
+      companyId: other.issue.companyId, actorType: "system", actorId: "system:github-merge-event",
+      entityType: "issue", entityId: other.issue.id, action: "issue.thread_interaction_withdrawn",
+      details: { interactionId: other.id },
+    });
+    expect(await wasMergeWithdrawal(db, other.issue, other.id)).toBe(false);
+  });
+
   it("requires a signed redelivery to disambiguate variables from before enablement", async () => {
     const f = await mergeFixture("github_hmac", true);
     const stack = await f.card(stackKey);
