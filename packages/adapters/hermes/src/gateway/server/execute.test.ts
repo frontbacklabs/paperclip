@@ -242,6 +242,19 @@ describe("unknown Hermes runs", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("requires terminal GET proof before retrying a cancellation streamed during lost-run Stop", async () => {
+    hermesStopGraceMs.value = 10_000;
+    const run = gateway([unknown]);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(run.stop).toHaveBeenCalledOnce();
+    run.finishEvents(new Response(sseStream('event: run.cancelled\ndata: {"status":"cancelled"}\n\n')));
+    await vi.advanceTimersByTimeAsync(10_000);
+    const result = await run.result;
+    expect(result.errorCode).toBe("hermes_gateway_run_lost");
+    expect(result.resultJson).not.toHaveProperty("status");
+    expect(hasHermesGatewayTerminalStopProof(result.resultJson)).toBe(false);
+  });
+
   it("keeps completed output after Stop when the deadline GET fails", async () => {
     const run = backedOffGateway();
     await vi.advanceTimersByTimeAsync(60_249);

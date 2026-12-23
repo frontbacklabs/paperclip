@@ -1525,7 +1525,10 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     return cancellationResult;
   }
 
-  const terminal = outcome === "lost" ? terminalFromStatus(runId, lostStatus) ?? state.terminal : outcome;
+  // Only a successful reply can be recovered from SSE alone during Stop.
+  // A cancellation or failure could authorize a retry and needs a terminal GET.
+  const completedReply = state.terminal?.status === "completed" ? state.terminal : null;
+  const terminal = outcome === "lost" ? terminalFromStatus(runId, lostStatus) ?? completedReply : outcome;
   if (!terminal) {
     const errorMessage = `Hermes could not determine the run outcome within ${UNKNOWN_RUN_WINDOW_MS / 1000} seconds.`;
     await ctx.onLog("stderr", `[hermes-gateway] ${errorMessage}\n`);

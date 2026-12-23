@@ -408,12 +408,16 @@ and the bounded retry for unexpected provider cancellation.
 The company pause gate must also cover this retry. Keep
 "blocks a lost Hermes run retry when Emergency STOP precedes scheduling"
 in `server/src/services/heartbeat/run-completion.test.ts`.
+During lost-run Stop grace, recover a completed reply from the event stream
+when status stays unknown. Require a terminal GET before using cancellation
+or failure to authorize another attempt.
 Regressions in `packages/adapters/hermes/src/gateway/server/execute.test.ts`
 "delivers saved output during resolver backoff before the deadline",
 "accepts %s on the unknown deadline GET",
 "uses a shortened resolver budget when a retry becomes due just before the deadline",
 "honors Retry-After across lost-run Stop while continuing status reads",
 "attempts Stop once before reporting a lost run without proof",
+"requires terminal GET proof before retrying a cancellation streamed during lost-run Stop",
 "keeps the terminal event during lost-run Stop grace when status stays unknown",
 "keeps completed output after Stop when the deadline GET fails" and
 "bounds a hung deadline GET before lost-run Stop". In
