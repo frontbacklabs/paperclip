@@ -3447,9 +3447,7 @@ export function routineService(
       // Both dispatch paths have committed. Concurrent stack deliveries
       // can now observe each other's run even if one was coalesced.
       if (settle && run.triggerId === trigger.id) {
-        await settleMergeCards(db, heartbeat, run, payload, receivedAt, (definitions, fields) =>
-          resolveRoutineVariableValues(definitions, { source: "webhook", payload: fields }),
-        );
+        await settleMergeCards(db, heartbeat, run, payload, receivedAt);
       }
       return run;
     },
