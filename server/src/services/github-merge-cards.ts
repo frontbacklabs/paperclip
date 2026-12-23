@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   issues, issueThreadInteractions as cards,
@@ -140,7 +140,7 @@ export async function settleMergeCards(
       sourceCommentId: cards.sourceCommentId, sourceRunId: cards.sourceRunId,
       kind: cards.kind, payload: cards.payload, result: cards.result,
       issue: { id: issues.id, companyId: issues.companyId, status: issues.status, assigneeAgentId: issues.assigneeAgentId },
-    }).from(cards).innerJoin(issues, and(eq(issues.id, cards.issueId), eq(issues.companyId, run.companyId)))
+    }).from(cards).innerJoin(issues, and(eq(issues.id, cards.issueId), eq(issues.companyId, run.companyId), isNull(issues.hiddenAt)))
       .where(and(
         eq(cards.companyId, run.companyId), eq(cards.kind, "request_confirmation"),
         sql`${cards.payload} #>> '{target,type}' = 'custom'`,
