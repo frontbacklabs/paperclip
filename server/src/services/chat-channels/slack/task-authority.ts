@@ -160,7 +160,9 @@ export function createSlackTaskAuthorityRegistration(db: Db, options: SlackTaskA
       revision: createHash("sha256").update(JSON.stringify([
         authority.endpoint.status, authority.endpoint.allowDirectMessages, authority.conversation?.sessionGeneration ?? null,
         authority.userId, authority.botToken,
-        await measureRunPhase("connectors.slack.revision", () => slackAuthorizationRevision(db, binding.companyId, authority.endpoint.id, authority.endpoint.connectionId, binding.agentId, authority.userId)),
+        await measureRunPhase("connectors.slack.revision", () => slackAuthorizationRevision(
+          db, binding.companyId, authority.endpoint.id, authority.endpoint.connectionId, binding.agentId, authority.userId, binding.gatewayId,
+        )),
       ])).digest("hex"),
       searchActionToken: resolved.searchActionToken(),
     };

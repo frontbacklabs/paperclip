@@ -638,6 +638,20 @@ evidence has no runId", "defers a queued user comment against the stopped
 run named only by sourceRunId", and "bounds a queued user comment by the
 most recently finished matching run when evidence has no runId".
 
+### `terminal-sweep-backoff`: Bound Git work for terminal workspace sweeps.
+In `server/src/services/execution-workspaces.ts`, keep `assessDelivery` HEAD
+reads scoped to a company, folder and sweep page. In `sweepTerminalWorkspaces`,
+keep bounded local holds and schedule their growing deadlines. Issue and workspace
+hints and lifecycle changes invalidate them. Read fresh status and HEAD before
+archive and retain `assertTerminalCleanupGitStateUnchanged`. Upstream spawns Git
+per row and cycles through a 256-entry retry cache, stalling the server on large
+shared folders. Candidate for upstreaming.
+Regression tests in `server/src/__tests__/execution-workspaces-service.test.ts`:
+"reads HEAD once per shared folder on a sweep page",
+"backs off 300 shared rows and wakes only changed or hinted rows",
+"rechecks shared local data with a one-day maximum delay",
+"keeps a shared folder when %s changes during delivery verification".
+
 ### `ui-polling-throttle`: Pause background board polling and back off slow reads.
 _Formerly rule 21._
 Under `ui/src/lib`, keep `page-visibility.ts` focus and visibility checks,

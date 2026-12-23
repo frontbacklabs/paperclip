@@ -988,6 +988,28 @@
     }
   },
   {
+    "id": "terminal-sweep-backoff",
+    "title": "Bound Git work for terminal workspace sweeps.",
+    "files": {
+      "server/src/services/execution-workspaces.ts": [
+        "headsByFolder?.get(key)",
+        "localHolds.set(workspace.id",
+        "setTerminalWorkspaceDeadline(workspace.id, hold.nextAt",
+        "terminalWorkspaceRecheckDelayMs(localInspection.checks)",
+        "head !== assessment.workspaceHeadSha",
+        "assertTerminalCleanupGitStateUnchanged"
+      ]
+    },
+    "tests": {
+      "server/src/__tests__/execution-workspaces-service.test.ts": [
+        "reads HEAD once per shared folder on a sweep page",
+        "backs off 300 shared rows and wakes only changed or hinted rows",
+        "rechecks shared local data with a one-day maximum delay",
+        "keeps a shared folder when %s changes during delivery verification"
+      ]
+    }
+  },
+  {
     "id": "ui-polling-throttle",
     "formerlyRule": 21,
     "title": "Pause background board polling and back off slow reads.",
