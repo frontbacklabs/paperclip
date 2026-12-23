@@ -562,28 +562,29 @@ describeEmbeddedPostgres("routine routes end-to-end", () => {
     expect(await card.wakes()).toHaveLength(1);
   });
 
-  it("recognizes generated variables from before enablement in stack history and on redelivery", async () => {
+  it("requires a signed redelivery to disambiguate variables from before enablement", async () => {
     const f = await mergeFixture("github_hmac", true);
     const stack = await f.card(stackKey);
     const single = await f.card();
     const key = `gh:${randomUUID()}`;
     vi.stubEnv(mergeSetting, undefined);
-    await f.deliver({ variables: { team: "other" } }).expect(202);
-    vi.stubEnv(mergeSetting, f.trigger.id);
-    await f.deliver(infraMerge).expect(202);
-    expect((await stack.read()).status).toBe("pending");
-
-    vi.stubEnv(mergeSetting, undefined);
+    // Even exact equality with defaults cannot prove who supplied the field.
+    await f.deliver({ variables: { team: "engineering" } }).expect(202);
     const first = await f.deliver({}, key).expect(202);
     vi.stubEnv(mergeSetting, f.trigger.id);
     await f.deliver(infraMerge).expect(202);
-    expect((await stack.read()).status).toBe("cancelled");
+    expect((await stack.read()).status).toBe("pending");
     expect((await single.read()).status).toBe("pending");
     const retry = await f.deliver({}, key).expect(202);
     expect(retry.body.id).toBe(first.body.id);
     expect((await single.read()).status).toBe("cancelled");
     expect(await single.wakes()).toHaveLength(1);
     expect(await stack.wakes()).toHaveLength(1);
+
+    // A later sibling can use the confirmed run without a second dispatch.
+    const later = await f.card(singleKey + "+web#10");
+    await f.deliver({ repo: "acme/web", number: 10, url: "https://github.com/acme/web/pull/10" }).expect(202);
+    expect((await later.read()).status).toBe("cancelled");
   });
 
   it("waits for all stack members and counts skipped and coalesced merge payloads", async () => {
