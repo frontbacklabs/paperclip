@@ -1,4 +1,4 @@
-import type { LifecycleFailure } from "../application/ports.js";
+import type { LifecycleFailure, LifecyclePending } from "../application/ports.js";
 import type { Db } from "@paperclipai/db";
 import type { budgetPolicies } from "@paperclipai/db";
 import type { CreateAgentData, CreateAgentOptions, AgentConfigurationPatch, AgentConfigurationRecord, AgentHireRecord, UpdateAgentOptions } from "../../../lib/agent-records.js";
@@ -15,6 +15,7 @@ export interface LifecycleEffects {
   leaseHolder?(): Record<string, unknown> | null;
   beforeStatusChange(db: Db, companyId: string, agentId: string, before: string, after: string): Promise<void>;
   beforeConnectionEligibilityRestore?(db: Db, companyId: string, agentId: string): Promise<void>;
+  reportPending(context: LifecyclePending): void;
   reportFailure(context: LifecycleFailure, error: unknown): void;
   deleteDependencies(db: Db, companyId: string, agentId: string): Promise<void>;
   lockConfigurationInteractions(db: Db, id: string, data: AgentConfigurationPatch, options?: UpdateAgentOptions): Promise<UpdateAgentOptions | undefined>;
