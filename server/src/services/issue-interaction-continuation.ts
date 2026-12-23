@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { activityLog, agentWakeupRequests, chatPublications, issues, withDedicatedDbConnection, type Db } from "@paperclipai/db";
 import type { IssueThreadInteraction, WithdrawIssueThreadInteraction } from "@paperclipai/shared";
 import { HttpError } from "../errors.js";
@@ -463,13 +463,15 @@ export async function queueResolvedInteractionContinuationWakeup(input: Continua
       eq(agentWakeupRequests.companyId, issue.companyId),
       eq(sql<string>`${agentWakeupRequests.payload}->>'issueId'`, issue.id),
       eq(agentWakeupRequests.idempotencyKey, `interaction:${interaction.id}:cancelled`),
+      ne(agentWakeupRequests.status, "skipped"),
     )).limit(1);
     if (!wake) {
       const [current] = await tx.select({
         id: issues.id, companyId: issues.companyId, status: issues.status, assigneeAgentId: issues.assigneeAgentId,
       }).from(issues).where(and(eq(issues.companyId, issue.companyId), eq(issues.id, issue.id)));
       if (!current) return;
-      await queueContinuation({ ...input, issue: current });
+      const result = await queueContinuation({ ...input, issue: current });
+      if (result === "no_run") return;
     }
     await tx.update(activityLog)
       .set({ details: sql`${activityLog.details} - 'mergeWakePending'` })
@@ -680,7 +682,10 @@ async function queueContinuation(input: ContinuationInput) {
         "failed to wake assignee on issue interaction resolution",
       );
     });
-  if (wake && input.actor.actorType === "system") input.actor.onQueued();
+  if (input.actor.actorType === "system") {
+    if (!wake) return "no_run";
+    input.actor.onQueued();
+  }
 }
 
 function readCheckboxSelectionForWake(input: {
