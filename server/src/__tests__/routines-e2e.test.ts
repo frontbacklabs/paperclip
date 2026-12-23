@@ -45,6 +45,7 @@ import { accessService } from "../services/access.js";
 import { createLocalAgentJwt } from "../agent-auth-jwt.js";
 
 let failNextInteractionWake = false;
+let stopBeforeOwnerWake = false;
 let skipNextInteractionWake = false;
 let interruptAfterEnqueue = false;
 
@@ -72,6 +73,13 @@ function registerRoutineServiceMock() {
               if (!issue) return null;
 
               if (wakeupOpts?.payload?.interactionId) {
+                if (stopBeforeOwnerWake) {
+                  // Stop after dispatch commits and pass the real withdrawal wake to admission.
+                  const { emergencyStopCompany } = await import("../services/company-emergency-stop.js");
+                  const { heartbeatService } = await import("../services/heartbeat.js");
+                  await emergencyStopCompany(db, issue.companyId, { actor: { actorType: "user", actorId: "board" } });
+                  return heartbeatService(db).wakeup(agentId, wakeupOpts);
+                }
                 if (failNextInteractionWake) {
                   failNextInteractionWake = false;
                   throw new Error("simulated wake failure");
@@ -136,6 +144,7 @@ describeEmbeddedPostgres("routine routes end-to-end", () => {
   }, 20_000);
 
   afterEach(async () => {
+    stopBeforeOwnerWake = false;
     failNextInteractionWake = false;
     skipNextInteractionWake = false;
     interruptAfterEnqueue = false;
@@ -481,6 +490,18 @@ describeEmbeddedPostgres("routine routes end-to-end", () => {
       .toMatchObject([{ actorType: "system", actorId: "system:github-merge-event", entityId: card.issue.id }]);
     expect(await card.wakes()).toMatchObject([{ status: "queued", agentId: f.agentId }]);
     expect(await db.select().from(heartbeatRuns)).toHaveLength(2);
+  });
+
+  it("suppresses the signed merge owner wake when Emergency STOP lands after dispatch", async () => {
+    const f = await mergeFixture();
+    const card = await f.card();
+    stopBeforeOwnerWake = true;
+    await f.deliver().expect(202);
+    expect((await card.read()).status).toBe("cancelled");
+    const receipts = await db.select().from(agentWakeupRequests)
+      .where(eq(agentWakeupRequests.idempotencyKey, `interaction:${card.id}:cancelled`));
+    expect(receipts).toMatchObject([{ agentId: f.agentId, status: "skipped", reason: "company.inactive" }]);
+    expect(await card.wakes()).toHaveLength(0);
   });
 
   it("ignores disabled, malformed and unrelated trigger settings and rejects bad signatures", async () => {
