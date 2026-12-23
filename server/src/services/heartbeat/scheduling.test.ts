@@ -28,7 +28,10 @@ import { finalizeNativeRun } from "../native-runtime/native-run-finalizer.js";
 import { nativeCompletionFeedback } from "../native-runtime/native-completion-feedback.js";
 import type { PrpStructuredRunResult } from "../../vendor/paperclip-runner/index.js";
 
-vi.mock("../live-events.js", () => ({ publishLiveEvent: vi.fn() }));
+vi.mock(import("../live-events.js"), async (importOriginal) => ({
+  ...await importOriginal(),
+  publishLiveEvent: vi.fn(),
+}));
 
 type Run = typeof heartbeatRuns.$inferSelect;
 const now = new Date("2026-10-09T12:00:00.000Z");

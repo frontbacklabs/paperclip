@@ -55,11 +55,32 @@ describeEmbeddedPostgres("recovery action index", () => {
     ]);
   }, 20_000);
 
+  it("recognizes the old fork name without masking upstream 0543 through 0576", async () => {
+    const url = await createTempDatabase();
+    const sql = postgres(url, { max: 1 });
+    cleanups.push(() => sql.end());
+    const fresh = await inspectMigrations(url);
+    expect(fresh.status).toBe("upToDate");
+    expect(fresh.appliedMigrations).toEqual(fresh.availableMigrations);
+    const incoming = fresh.availableMigrations.filter((file) => file >= "0543" && file < "0577");
+    expect(incoming).toHaveLength(34);
+
+    // Reconstruct the pre-sync journal with the old name and original hash.
+    await sql`ALTER TABLE drizzle.__drizzle_migrations ADD COLUMN name text`;
+    await sql`UPDATE drizzle.__drizzle_migrations SET name = files.name
+      FROM unnest(${sql.array(fresh.appliedMigrations)}::text[]) WITH ORDINALITY files(name, idx)
+      WHERE id = idx`;
+    await sql`DELETE FROM drizzle.__drizzle_migrations WHERE name IN ${sql(incoming)}`;
+    await sql`UPDATE drizzle.__drizzle_migrations SET name = '0543_rainy_boomerang.sql'
+      WHERE hash = ${await migrationHash("0577_rainy_boomerang.sql")}`;
+    expect(await inspectMigrations(url)).toMatchObject({ status: "needsMigrations", pendingMigrations: incoming });
+  }, 20_000);
+
   it("records the migration without rebuilding a hand-built recovery action index", async () => {
     const connectionString = await createTempDatabase();
     const sql = postgres(connectionString, { max: 1 });
     cleanups.push(() => sql.end());
-    const hash = await migrationHash("0543_rainy_boomerang.sql");
+    const hash = await migrationHash("0577_rainy_boomerang.sql");
     const removed = await sql`DELETE FROM drizzle.__drizzle_migrations WHERE hash = ${hash}`;
     expect(removed.count).toBe(1);
     await sql`DROP INDEX public.fbl_heartbeat_runs_ctx_recovery_action_idx`;

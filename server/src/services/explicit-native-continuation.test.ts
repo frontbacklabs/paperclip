@@ -83,7 +83,7 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
           const execute = query.execute.bind(query);
           if (args[0] === heartbeatRuns) query.execute = async (...executeArgs: Parameters<typeof execute>) => {
             const rows = await execute(...executeArgs), statement = query.toSQL().sql;
-            if (statement.includes('"id"::text') || statement.endsWith("for update")) reads.push(rows);
+            if (admissionRead || statement.endsWith("for update")) reads.push(rows);
             return rows;
           };
           return query;
@@ -884,6 +884,40 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     expect(receipt).toMatchObject({ status: "coalesced" });
     expect(receipt.runId).toBeTruthy();
     await db.delete(environmentLeases).where(eq(environmentLeases.id, lease.id));
+  });
+
+  it.each(["operator", "queued_message"])("keeps ordinary session selection after an acknowledged legacy Stop (%s)", async source => {
+    const f = await seed(), queueId = randomUUID();
+    const targetRunId = source === "queued_message" ? f.sourceRunId : null;
+    await db.update(agents).set({ adapterType: "claude_local" }).where(eq(agents.id, f.agentId));
+    await db.delete(nativeRunFinalizations).where(eq(nativeRunFinalizations.runId, f.sourceRunId));
+    await db.delete(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
+    await db.update(heartbeatRuns).set({
+      runtimeMode: "legacy", nativeIssueId: null, status: "cancelled", sessionIdAfter: randomUUID(),
+      runnerProfileJson: { adapterDispatch: { adapterType: "claude_local" } },
+      resultJson: {
+        cancellation: { source, expected: true, initiator: { type: "user", id: f.actorId },
+          reason: "Stop", recordedAt: "2026-09-11T09:30:00Z" },
+        ...(targetRunId ? { queuedCommentInterruptQueueId: queueId, operatorInterrupted: true,
+          interruptionSource: "issue_comment_interrupt", interruptedIssueId: f.issueId,
+          interruptedByActorType: "user", interruptedByActorId: f.actorId } : {}),
+        executionCancellation: { state: "acknowledged", forced: false },
+      },
+    }).where(eq(heartbeatRuns.id, f.sourceRunId));
+    await db.insert(agentWakeupRequests).values({ id: queueId, companyId: f.companyId, agentId: f.agentId,
+      source: "automation", reason: "issue_commented", status: "deferred_issue_execution",
+      payload: { issueId: f.issueId, commentId: f.commentId, _paperclipWakeContext: { wakeCommentIds: [f.commentId] },
+        queuedCommentInterrupt: { actorId: f.actorId, requestedAt: new Date().toISOString(), targetRunId } },
+    });
+    const blocked: string[] = [];
+    const admit = () => db.transaction(tx => admitExplicitNativeContinuation({ ...f, db: tx as unknown as Db,
+      queuedCommentInterruptId: queueId, dryRun: true, onBlocked: reason => blocked.push(reason) }));
+    expect(await admit()).toBeNull();
+    expect(blocked).toEqual([]);
+    expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
+    await db.update(heartbeatRuns).set({ processPid: process.pid }).where(eq(heartbeatRuns.id, f.sourceRunId));
+    expect(await admit()).toBeNull();
+    expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toMatchObject({ recoveryActionId: null });
   });
 
   it("delivers a queued interrupt after an operator-stopped legacy run", async () => {
