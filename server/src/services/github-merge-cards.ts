@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+import type { RoutineVariable } from "@paperclipai/shared";
 import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
@@ -63,10 +65,33 @@ function parseTarget(key: string) {
 }
 
 type Run = typeof routineRuns.$inferSelect;
+type ResolveVariables = (
+  definitions: RoutineVariable[], fields: Record<string, unknown>,
+) => Record<string, string | number | boolean>;
+
+// Old webhook records can include defaults and values copied from the event.
+// Only recognize the exact variables reproducible from the recorded revision.
+// New deliveries with sender-supplied variables retain an extra field that
+// fails strict validation even if their values happen to match the defaults.
+function recordedMerge(payload: Run["triggerPayload"], definitions: RoutineVariable[], resolve: ResolveVariables) {
+  if (!payload) return;
+  const { variables, ...fields } = payload;
+  const event = mergeEvent.safeParse(fields).data;
+  if (!event || variables === undefined) return event;
+  try {
+    const generated = resolve(definitions, fields);
+    if (Object.keys(generated).length && isDeepStrictEqual(variables, generated)) return event;
+  } catch {
+    // A malformed historical row must not block a later valid sibling.
+    return;
+  }
+}
 
 // Read only the missing siblings, across all run statuses. Bound each page
 // and the query time, without losing old merges behind newer readiness events.
-async function findStackMerges(db: Db, run: Run, missing: Set<string>, merged: Set<string>) {
+async function findStackMerges(
+  db: Db, run: Run, missing: Set<string>, merged: Set<string>, resolve: ResolveVariables,
+) {
   if (!missing.size || !run.triggerId) return;
   const triggerId = run.triggerId;
   const payload = routineRuns.triggerPayload;
@@ -78,7 +103,10 @@ async function findStackMerges(db: Db, run: Run, missing: Set<string>, merged: S
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw new Error("Stack lookup timed out");
       await tx.execute(sql`select set_config('statement_timeout', ${String(remaining)}, true)`);
-      const rows = await tx.select({ payload }).from(routineRuns)
+      const rows = await tx.select({
+        payload,
+        definitions: sql<RoutineVariable[]>`${routineRevisions.snapshot} #> '{routine,variables}'`,
+      }).from(routineRuns)
         .innerJoin(routineRevisions, and(
           eq(routineRevisions.id, routineRuns.routineRevisionId),
           eq(routineRevisions.companyId, run.companyId),
@@ -94,7 +122,7 @@ async function findStackMerges(db: Db, run: Run, missing: Set<string>, merged: S
         ))
         .orderBy(desc(routineRuns.createdAt), desc(routineRuns.id)).limit(pageSize).offset(offset);
       for (const row of rows) {
-        const event = mergeEvent.safeParse(row.payload).data;
+        const event = recordedMerge(row.payload, row.definitions, resolve);
         if (event) merged.add(reference(event));
       }
       if (rows.length < pageSize || [...missing].every(ref => merged.has(ref))) break;
@@ -115,15 +143,17 @@ export async function settleMergeCards(
   run: Run,
   payload: Record<string, unknown> | null | undefined,
   receivedAt: number,
+  resolve: ResolveVariables,
 ) {
   const outcomes: Outcome[] = [];
   let pr: string | undefined;
   let failed = false;
   try {
     const event = mergeEvent.safeParse(payload).data;
-    const stored = mergeEvent.safeParse(run.triggerPayload).data;
-    if (!event || !stored || reference(event) !== reference(stored) ||
-        event.merge_sha !== stored.merge_sha || event.merged_by !== stored.merged_by) return;
+    if (!event || !run.triggerPayload) return;
+    // For the current delivery the verified, strict body is available.
+    const { variables: _resolved, ...stored } = run.triggerPayload;
+    if (!isDeepStrictEqual(event, stored)) return;
     pr = reference(event);
     // All interpolated fields use bounded ASCII allowlists. Even the longest
     // valid reason is below the 4,000-character withdrawal limit.
@@ -157,7 +187,7 @@ export async function settleMergeCards(
     });
     let lookupFailed = false;
     try {
-      await findStackMerges(db, run, missing, merged);
+      await findStackMerges(db, run, missing, merged, resolve);
     } catch {
       lookupFailed = true;
       failed = true;
