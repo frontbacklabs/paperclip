@@ -1,4 +1,4 @@
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { activityLog, agentWakeupRequests, chatPublications, issues, withDedicatedDbConnection, type Db } from "@paperclipai/db";
 import type { IssueThreadInteraction, WithdrawIssueThreadInteraction } from "@paperclipai/shared";
 import { HttpError } from "../errors.js";
@@ -468,7 +468,7 @@ export async function queueResolvedInteractionContinuationWakeup(input: Continua
     if (!wake) {
       const [current] = await tx.select({
         id: issues.id, companyId: issues.companyId, status: issues.status, assigneeAgentId: issues.assigneeAgentId,
-      }).from(issues).where(and(eq(issues.companyId, issue.companyId), eq(issues.id, issue.id)));
+      }).from(issues).where(and(eq(issues.companyId, issue.companyId), eq(issues.id, issue.id), isNull(issues.hiddenAt)));
       if (!current) return;
       const result = await queueContinuation({ ...input, issue: current });
       if (result === "no_run") return;

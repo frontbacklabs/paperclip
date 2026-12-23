@@ -581,6 +581,29 @@ describeEmbeddedPostgres("routine routes end-to-end", () => {
     expect(await card.wakes()).toHaveLength(1);
   });
 
+  it("leaves hidden cards pending even when hidden between matching and withdrawal", async () => {
+    const f = await mergeFixture();
+    const hidden = await f.card();
+    const racing = await f.card();
+    await db.update(issues).set({ hiddenAt: new Date() }).where(eq(issues.id, hidden.issue.id));
+    const continuation = await import("../services/issue-interaction-continuation.js");
+    const original = continuation.withdrawIssueThreadInteractionAndNotify;
+    const spy = vi.spyOn(continuation, "withdrawIssueThreadInteractionAndNotify").mockImplementationOnce(async input => {
+      await db.update(issues).set({ hiddenAt: new Date() }).where(eq(issues.id, racing.issue.id));
+      return original(input);
+    });
+    try {
+      await f.deliver().expect(202);
+      expect(spy).toHaveBeenCalledTimes(1);
+      for (const card of [hidden, racing]) {
+        expect((await card.read()).status).toBe("pending");
+        expect(await card.wakes()).toHaveLength(0);
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("respects closed tasks and accept-only continuation policies", async () => {
     const f = await mergeFixture();
     const closed = await f.card(singleKey, "Merged", "done");
