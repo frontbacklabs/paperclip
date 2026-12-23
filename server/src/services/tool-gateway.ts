@@ -251,6 +251,7 @@ import {
   type McpFormElicitation,
 } from "./mcp-elicitation.js";
 import {
+  toolAccessService,
   projectedConnectionHeaders,
   projectedConnectionToolArguments,
   projectedConnectionToolInputSchema,
@@ -560,6 +561,17 @@ export class ToolGatewayHttpError extends Error {
     public readonly details: Record<string, unknown> = {},
   ) {
     super(message);
+  }
+}
+
+// Only a local pre-dispatch failure can release a retry key. A provider
+// returning the same reason code may already have performed the action.
+class RemoteHealthCheckError extends ToolGatewayHttpError {}
+
+class RemoteCallCancelledError extends ToolGatewayHttpError {
+  constructor() {
+    super(409, "The run stopped before the remote tool call could be sent.", "run_cancelled");
+    this.name = "AbortError";
   }
 }
 
@@ -1934,7 +1946,11 @@ export function createToolGatewayService(
     return [...BUILTIN_TOOLS, ...plugin.filter((tool) => allowed.has(legacyToolPluginKey(tool) ?? ""))];
   }
 
-  function connectedMcpConnectionFilter(companyId: string) {
+  const unavailableRemoteStatuses: Array<typeof toolConnections.$inferSelect.healthStatus> = [
+    "error", "degraded", "failed", "missing_secret",
+  ];
+
+  function connectedMcpConnectionFilter(companyId: string, includeErroredRemote: boolean) {
     return and(
       eq(toolConnections.companyId, companyId),
       inArray(toolConnections.transport, ["mcp_remote", "local_stdio", "rest_api", "plugin"]),
@@ -1950,6 +1966,12 @@ export function createToolGatewayService(
       // retryably while it is down, so a stale error must not hide the tools.
       or(
         inArray(toolConnections.healthStatus, ["ok", "healthy"]),
+        includeErroredRemote ? and(
+          eq(toolConnections.transport, "mcp_remote"),
+          eq(toolApplications.type, "mcp_http"),
+          ne(toolConnections.credentialPolicy, "per_user"),
+          inArray(toolConnections.healthStatus, unavailableRemoteStatuses),
+        ) : undefined,
         eq(toolConnections.credentialPolicy, "per_user"),
         eq(toolConnections.transport, "plugin"),
         sql`(exists (select 1 from ${connectionGrants} where ${connectionGrants.companyId} = ${companyId}
@@ -1979,6 +2001,7 @@ export function createToolGatewayService(
     companyId: string,
     scope?: { connectionIds: ReadonlySet<string>; preserveToolNames?: true },
     exact?: ReturnType<typeof exactConnectedToolScope>,
+    includeErroredRemote = false,
   ): Promise<ToolGatewayDescriptor[]> {
     if (scope?.connectionIds.size === 0) return [];
     // Equal gateway base names require the same short connection UUID. Include
@@ -2026,7 +2049,7 @@ export function createToolGatewayService(
               eq(toolCatalogEntries.entryKind, "tool"),
               eq(toolCatalogEntries.status, "active"),
               isNull(toolCatalogEntries.quarantinedAt),
-              connectedMcpConnectionFilter(companyId),
+              connectedMcpConnectionFilter(companyId, includeErroredRemote),
               connectionScope,
             ),
           )
@@ -2051,7 +2074,7 @@ export function createToolGatewayService(
           .where(
             and(
               inArray(toolConnections.id, connectionIds),
-              connectedMcpConnectionFilter(companyId),
+              connectedMcpConnectionFilter(companyId, includeErroredRemote),
             ),
           ));
         return { connectionRows, catalogRows };
@@ -2214,6 +2237,7 @@ export function createToolGatewayService(
     companyId: string,
     connectionId: string,
     upstreamToolName?: string | null,
+    includeErroredRemote = false,
   ): Promise<ToolGatewayDescriptor[]> {
     const exact = typeof upstreamToolName === "string"
       ? { prefix: shortStableId(connectionId), slugs: [slugSegment(upstreamToolName, CONNECTED_TOOL_SLUG_FALLBACK)] }
@@ -2221,7 +2245,7 @@ export function createToolGatewayService(
     return connectedMcpToolsForCompany(companyId, {
       connectionIds: new Set([connectionId]),
       preserveToolNames: true,
-    }, exact);
+    }, exact, includeErroredRemote);
   }
 
   async function assertAgentInCompany(
@@ -3592,6 +3616,74 @@ export function createToolGatewayService(
     return tool;
   }
 
+  const inlineHealthChecks = new Map<string, Promise<void>>();
+  const inlineHealthCooldownMs = 30_000;
+
+  let healthService: ReturnType<typeof toolAccessService> | undefined;
+  async function checkRemoteHealth(connectionId: string, agentId: string | null) {
+    try {
+      healthService ??= toolAccessService(db, { ...options, now: undefined });
+      await healthService.checkHealth(connectionId, agentId
+        ? { actorType: "agent", actorId: agentId }
+        : { actorType: "system" });
+    } catch {
+      // checkHealth persists the sanitized failure before throwing. Keep the
+      // original call error, and read the current health on a recovery attempt.
+    }
+  }
+
+  // Only retry a catalog miss. Keep normal tool naming, visibility and listing
+  // intact, and never start a probe for an unknown or inactive tool.
+  async function recoverRemoteTool(session: ToolGatewaySession, name: string, connectionId?: string) {
+    const { companyId } = session;
+    if (!connectionId && name !== "run_tool" && !name.startsWith("mcp.") && !mayBeBoundedMcpToolName(name)) {
+      return undefined;
+    }
+    const candidates = await connectedMcpToolsForCompany(
+      companyId,
+      connectionId ? { connectionIds: new Set([connectionId]), preserveToolNames: true } : undefined,
+      connectionId ? undefined : exactConnectedToolScope(name),
+      true,
+    );
+    // An errored connection may be the only source of on-demand tools.
+    // run_tool resolves its named target through findToolForSession as well.
+    if (!connectionId && name === "run_tool" && candidates.some(candidate =>
+      isModelVisibleTool(candidate) && isOnDemandRemoteTool(candidate))) {
+      return VIRTUAL_TOOLS.find(candidate => candidate.name === name);
+    }
+    const matches = (candidate: ToolGatewayDescriptor) => candidate.providerType === "mcp_remote_http" &&
+      (connectionId ? candidate.name === name || candidate.upstreamToolName === name
+        : candidate.name === name && isModelVisibleTool(candidate));
+    return candidates.find(matches);
+  }
+
+  // Only an admitted invocation with a resolved grant can probe a connection
+  // or see its last error. Discovery and policy evaluation remain read-only.
+  async function ensureRemoteHealth(
+    session: ToolGatewaySession,
+    tool: ToolGatewayDescriptor,
+    connection: typeof toolConnections.$inferSelect,
+  ) {
+    const id = connection.id;
+    let check = inlineHealthChecks.get(id);
+    // Insufficient scope requires reconnecting. Preserve degraded health and
+    // report the stored failure without starting another discovery request.
+    if (!check && connection.healthStatus === "error") {
+      check = checkRemoteHealth(id, session.agentId).finally(() => {
+        setTimeout(() => inlineHealthChecks.delete(id), inlineHealthCooldownMs).unref();
+      });
+      inlineHealthChecks.set(id, check);
+    }
+    await check;
+    const current = await resolveConnectedRemoteTool(session, tool);
+    if (current.connection.healthStatus !== "ok" && current.connection.healthStatus !== "healthy") {
+      throw new RemoteHealthCheckError(503, "Remote MCP connection is unhealthy", "connection_unhealthy", {
+        connectionId: id, lastError: current.connection.lastError,
+      });
+    }
+    return current;
+  }
+
   async function findToolForSession(
     session: ToolGatewaySession,
     toolName: string,
@@ -3612,7 +3704,8 @@ export function createToolGatewayService(
           (candidate.providerType !== "paperclip_self" &&
             candidate.providerType !== "paperclip_plugin"),
       )
-      .find((candidate) => candidate.name === toolName);
+      .find((candidate) => candidate.name === toolName) ??
+      await recoverRemoteTool(session, toolName);
     if (!tool) {
       throw new ToolGatewayHttpError(
         404,
@@ -3663,8 +3756,8 @@ export function createToolGatewayService(
             candidate.upstreamToolName === tool.upstreamToolName &&
             candidate.providerType === tool.providerType &&
             isModelVisibleTool(candidate);
-          const target = connectedTools.find(matchesTarget) ?? (exact
-            ? (await connectedMcpToolsForConnection(session.companyId, grant.connectionId, tool.upstreamToolName)).find(matchesTarget)
+          const target = matchesTarget(tool) ? tool : connectedTools.find(matchesTarget) ?? (exact
+            ? (await connectedMcpToolsForConnection(session.companyId, grant.connectionId, tool.upstreamToolName, true)).find(matchesTarget)
             : undefined);
           if (!target)
             throw new ToolGatewayHttpError(
@@ -3946,7 +4039,7 @@ export function createToolGatewayService(
     if (tool.providerType === "paperclip_slack_chat") {
       if (!session.agentId || !session.runId || !session.issueId) throw new ToolGatewayHttpError(403, "Slack task binding required", "slack_task_required");
       try {
-      const data = await executeSlackTool(db, { companyId: session.companyId, agentId: session.agentId, runId: session.runId, issueId: session.issueId, endpointId: String(asRecord(tool.providerMetadata)?.endpointId ?? ""), identityContextId: session.identityContextId, approvedInvocationId: session.approvedSlackInvocationId }, tool.upstreamToolName ?? "", parameters, fetch, invocationId);
+      const data = await executeSlackTool(db, { companyId: session.companyId, agentId: session.agentId, runId: session.runId, issueId: session.issueId, gatewayId: session.gatewayId, endpointId: String(asRecord(tool.providerMetadata)?.endpointId ?? ""), identityContextId: session.identityContextId, approvedInvocationId: session.approvedSlackInvocationId }, tool.upstreamToolName ?? "", parameters, fetch, invocationId);
       return { content: JSON.stringify(data), data };
       } catch (error) {
         if (error instanceof HttpError) {
@@ -4527,7 +4620,10 @@ export function createToolGatewayService(
     connection: typeof toolConnections.$inferSelect,
     status: "ok" | "error" | "missing_secret" | "degraded",
     message: string | null,
+    grantKind?: typeof connectionGrants.$inferSelect.kind,
   ) {
+    // A personal credential says nothing about the shared connection's health.
+    if (grantKind === "user" && connection.credentialPolicy !== "per_user") return;
     const now = new Date();
     await writeToolConnectionHealthChange(db, connection, tx => tx
       .update(toolConnections)
@@ -4974,6 +5070,7 @@ export function createToolGatewayService(
             ? "degraded"
             : "error",
           message,
+          grant.kind,
         );
         throw new ToolGatewayHttpError(status, message, code, {
           connectionId: connection.id,
@@ -5055,6 +5152,7 @@ export function createToolGatewayService(
           connection,
           "missing_secret",
           "A configured credential secret could not be resolved.",
+          grant.kind,
         );
         if (error instanceof ToolGatewayHttpError && error.reasonCode === "grant_credential_invalid") throw error;
         throw new ToolGatewayHttpError(
@@ -5082,6 +5180,7 @@ export function createToolGatewayService(
           connection,
           "missing_secret",
           "A configured credential secret could not be resolved.",
+          grant.kind,
         );
         if (error instanceof ToolGatewayHttpError && error.reasonCode === "grant_credential_invalid") throw error;
         throw new ToolGatewayHttpError(
@@ -5112,13 +5211,13 @@ export function createToolGatewayService(
       });
     } catch (error) {
       if (error instanceof ToolGatewayHttpError) {
-        await markRemoteConnectionHealth(connection, "missing_secret", "A configured credential secret could not be resolved.");
+        await markRemoteConnectionHealth(connection, "missing_secret", "A configured credential secret could not be resolved.", grant.kind);
         throw error;
       }
       const known = error instanceof AwsMcpCredentialError
         ? error
         : new AwsMcpCredentialError("aws_unavailable", 503, "AWS credentials could not be prepared. Try again.", "degraded");
-      await markRemoteConnectionHealth(connection, known.health, known.message);
+      await markRemoteConnectionHealth(connection, known.health, known.message, grant.kind);
       throw new ToolGatewayHttpError(known.status, known.message, known.code, {
         connectionId: connection.id,
         grantId: grant.id,
@@ -5133,6 +5232,7 @@ export function createToolGatewayService(
 
   async function buildConnectedCredentialVersionSnapshot(
     connection: typeof toolConnections.$inferSelect,
+    grantKind: typeof connectionGrants.$inferSelect.kind,
     input: {
       secretId: string;
       versionSelector: SecretVersionSelector | undefined;
@@ -5157,6 +5257,7 @@ export function createToolGatewayService(
       connection,
       "missing_secret",
       "A configured credential secret could not be resolved.",
+      grantKind,
     );
     if (input.requireResolved) {
       throw new ToolGatewayHttpError(
@@ -5250,7 +5351,7 @@ export function createToolGatewayService(
     const headerCredentialVersions: ConnectedCredentialVersionSnapshot[] = [];
     for (let i = 0; i < headerInputs.length; i += 1) {
       headerCredentialVersions.push(
-        await buildConnectedCredentialVersionSnapshot(connection, headerInputs[i]!, resolvedAll[i]!),
+        await buildConnectedCredentialVersionSnapshot(connection, grant.kind, headerInputs[i]!, resolvedAll[i]!),
       );
     }
 
@@ -5259,6 +5360,7 @@ export function createToolGatewayService(
       credentialSecretVersions.push(
         await buildConnectedCredentialVersionSnapshot(
           connection,
+          grant.kind,
           secretInputs[i]!,
           resolvedAll[headerInputs.length + i]!,
         ),
@@ -7004,7 +7106,7 @@ export function createToolGatewayService(
   ): Promise<Record<string, unknown> | null> {
     if (tool.providerType === "paperclip_slack_chat") {
       if (!session.agentId || !session.runId || !session.issueId) throw new ToolGatewayHttpError(403, "Slack task binding required", "slack_task_required");
-      const authority = await resolveSlackTaskAuthority(db, { companyId: session.companyId, agentId: session.agentId, runId: session.runId, issueId: session.issueId, endpointId: String(asRecord(tool.providerMetadata)?.endpointId ?? ""), identityContextId: session.identityContextId, approvedInvocationId: session.approvedSlackInvocationId });
+      const authority = await resolveSlackTaskAuthority(db, { companyId: session.companyId, agentId: session.agentId, runId: session.runId, issueId: session.issueId, gatewayId: session.gatewayId, endpointId: String(asRecord(tool.providerMetadata)?.endpointId ?? ""), identityContextId: session.identityContextId, approvedInvocationId: session.approvedSlackInvocationId });
       return { endpointId: authority.endpoint.id, userId: authority.userId, revision: authority.revision, identityContextId: authority.identityContextId };
     }
     if (
@@ -7720,7 +7822,7 @@ export function createToolGatewayService(
     wakeKey: string;
   }) => Promise<void>;
   /** A call that ended with one of these may attach to its task on a retry with the same key. */
-  const MCP_TASK_RETRY_CODES = new Set(["provider_task_pending", "provider_interaction_required", "provider_input_required", "elicitation_required"]);
+  const MCP_TASK_RETRY_CODES = new Set(["provider_task_pending", "provider_interaction_required", "provider_input_required", "elicitation_required", "connection_unhealthy"]);
   /** How long a settled task waits for the agent's run to end before a wake is reconsidered. */
   const MCP_TASK_WAKE_RECHECK_MS = 2 * 60_000;
   /** How long a settled, undelivered task can still be collected by the same call. */
@@ -7754,6 +7856,11 @@ export function createToolGatewayService(
     return new ToolGatewayHttpError(410,
       "The app no longer has this action's result: it expired or was removed. Run the action again to start it over.",
       "provider_task_expired");
+  }
+  function mcpTaskAlreadyDeliveredError() {
+    return new ToolGatewayHttpError(409,
+      "Another call already collected this action's outcome. Check that call before starting any new work.",
+      "provider_task_already_delivered");
   }
   function mcpTaskCancelledError(byRun = false) {
     return new ToolGatewayHttpError(409, byRun
@@ -8014,15 +8121,33 @@ export function createToolGatewayService(
   async function mcpTaskForKeyedRetry(companyId: string, invocation: typeof toolInvocations.$inferSelect, current: {
     connectionId: string | null; argumentsIdentity: string; callerHeaders: ExecuteGatewayToolInput["callerHeaders"];
   }) {
+    if (invocation.errorCode === "provider_task_expired") throw mcpTaskExpiredError();
+    if (invocation.errorCode === "provider_task_already_delivered") throw mcpTaskAlreadyDeliveredError();
     const interrupted = invocation.status === "executing" && !invocation.errorCode;
     if (!interrupted && (!invocation.errorCode || !MCP_TASK_RETRY_CODES.has(invocation.errorCode))) return null;
+    // A health failure can block task collection or delivery of an answer.
+    // Another call may have collected it while this key was blocked.
+    const healthBlocked = invocation.errorCode === "connection_unhealthy";
     const [row] = await db.select({ id: toolMcpTasks.id, companyId: toolMcpTasks.companyId, connectionId: toolMcpTasks.connectionId,
+      deliveredAt: toolMcpTasks.deliveredAt, status: toolMcpTasks.status,
       argumentsIdentity: toolMcpTasks.argumentsIdentity, sealedCallerHeaders: toolMcpTasks.sealedCallerHeaders })
       .from(toolMcpTasks).where(and(
         eq(toolMcpTasks.companyId, companyId),
         or(eq(toolMcpTasks.invocationId, invocation.id), eq(toolMcpTasks.lastInvocationId, invocation.id)),
-        mcpTaskCollectable(),
+        healthBlocked ? or(mcpTaskCollectable(), isNotNull(toolMcpTasks.deliveredAt)) : mcpTaskCollectable(),
       )).orderBy(desc(toolMcpTasks.createdAt)).limit(1);
+    if (row?.deliveredAt) {
+      // Reporting expiry also marks the task delivered.
+      if (row.status === "expired") throw mcpTaskExpiredError();
+      throw mcpTaskAlreadyDeliveredError();
+    }
+    if (!row && healthBlocked) {
+      const [waiting] = await db.select({ id: toolMcpElicitations.id }).from(toolMcpElicitations).where(and(
+        eq(toolMcpElicitations.companyId, companyId), eq(toolMcpElicitations.invocationId, invocation.id),
+        eq(toolMcpElicitations.status, "waiting"),
+      )).limit(1);
+      if (!waiting) throw mcpTaskExpiredError();
+    }
     if (!row) return null;
     // The forwarded routing headers (such as a tenant) must match too, checked
     // before anything changes so a mismatch leaves the original retry intact.
@@ -8451,10 +8576,18 @@ export function createToolGatewayService(
     /** `run` aborts when the run is stopped (the task is cancelled); `caller` when the caller leaves (it is kept). */
     taskSignals: { run?: AbortSignal; caller?: AbortSignal; attachToTaskRecordId?: string | null } = {},
   ): Promise<RemoteHttpExecutionResult> {
-    const { entry, connection, sourceTemplateKey } = await resolveConnectedRemoteTool(
-      session,
-      tool,
-    );
+    let remote = await resolveConnectedRemoteTool(session, tool);
+    let personalGrant: typeof connectionGrants.$inferSelect | undefined;
+    if (tool.providerType === "mcp_remote_http" && remote.connection.credentialPolicy !== "per_user" &&
+        unavailableRemoteStatuses.includes(remote.connection.healthStatus)) {
+      const admitted = await resolveConnectionGrant(session, remote.connection, false);
+      // Personal access does not authorize discovery with the organization grant.
+      if (admitted.kind === "user") personalGrant = admitted;
+      else remote = await ensureRemoteHealth(session, tool, remote.connection);
+      // The probe is shared across runs. Stop only this invocation if its run ended.
+      if (taskSignals.run?.aborted) throw new RemoteCallCancelledError();
+    }
+    const { entry, connection, sourceTemplateKey } = remote;
     await assertApplicationFeatureAvailable(tool.applicationKey);
     // Recheck immediately before dispatch, including previously approved calls
     // and connections whose stored grant/catalog predates scope reduction.
@@ -8464,7 +8597,7 @@ export function createToolGatewayService(
     if (useDefaultTimeout && isRailwayConnection(connection) && entry.toolName === `${RAILWAY_TOOL_PREFIX}run-command`) {
       ms = railwayCommandBudgetMs(parameters);
     }
-    const grant = await resolveConnectionGrant(session, connection);
+    const grant = personalGrant ?? await resolveConnectionGrant(session, connection);
     const restConnector = restConnectorFor(connection);
     if (restConnector) {
       const budgetMs = Math.min(ms, 30_000);
@@ -8497,8 +8630,16 @@ export function createToolGatewayService(
     // One service's call failure is not evidence that every Google endpoint is
     // unhealthy. The invocation still records/returns its error; catalog refresh
     // handles service availability, and grant checks remain authoritative.
+    const confirmCallAuthorization = async () => {
+      // Shared discovery uses the organization grant. A personal token
+      // rejection on a fallback connection says nothing about that grant.
+      if (grant.kind === "user") return;
+      if (!workspaceTarget && connection.credentialPolicy !== "per_user") {
+        await checkRemoteHealth(connection.id, session.agentId);
+      }
+    };
     const markCallHealth = (status: Parameters<typeof markRemoteConnectionHealth>[1], message: string) =>
-      workspaceTarget && status !== "ok" ? Promise.resolve() : markRemoteConnectionHealth(connection, status, message);
+      workspaceTarget && status !== "ok" ? Promise.resolve() : markRemoteConnectionHealth(connection, status, message, grant.kind);
     if (isGoogleWorkspaceUnifiedSlug(connection.config.sourceTemplateKey)
       && (!workspaceTarget || !isGoogleWorkspaceToolGranted(entry.toolName, googleWorkspaceGrantedScopes(grant)))) {
       throw new ToolGatewayHttpError(403, "This Google action needs a permission you have not granted. Reconnect Google Workspace to change access.", "oauth_insufficient_scope");
@@ -8557,10 +8698,13 @@ export function createToolGatewayService(
           throw new ToolGatewayHttpError(403, "This Google action is not covered by the current permission grant.", "oauth_insufficient_scope");
         }
       };
-      const dispatchRemote = async (target: string, init: RequestInit) => {
+      const dispatchRemote = async (target: string, init: RequestInit, method?: "tools/call") => {
         // Refresh can reduce consent. Recheck the selected grant after refreshing
         // credentials and before every dispatch (including an authorization retry).
         await assertWorkspaceGrantCurrent();
+        // A Stop during credential refresh or negotiation must prevent tools/call.
+        // Task cancellation and other cleanup requests still need to reach the app.
+        if (method === "tools/call" && taskSignals.run?.aborted) throw new RemoteCallCancelledError();
         return options.remoteHttpRequest
           ? options.remoteHttpRequest(target, init)
           : guardedRemoteHttpFetch(target, init, {
@@ -8594,6 +8738,7 @@ export function createToolGatewayService(
             refreshedResponse.headers.get("x-request-id") ??
             refreshedResponse.headers.get("traceparent"),
         };
+        await confirmCallAuthorization();
         // AWS credentials are minted, not OAuth tokens: say what actually happened.
         const minted = isAwsMcpConnection(connection);
         throw new ToolGatewayHttpError(
@@ -8904,7 +9049,7 @@ export function createToolGatewayService(
         // endpoint changed): report it rather than start the work again.
         throw mcpTaskExpiredError();
       }
-      let response = await dispatchRemote(endpoint, toolCallInit());
+      let response = await dispatchRemote(endpoint, toolCallInit(), "tools/call");
       // A stateless server rejects a request it cannot accept before running
       // anything (wrong version, or legacy request shape), so one retry with a
       // supported version is safe.
@@ -8949,7 +9094,7 @@ export function createToolGatewayService(
             if (sessionId) mcpSession = { scope, headers, sessionId };
           }
           callRequestId = `${requestId}-version`;
-          response = await dispatchRemote(endpoint, toolCallInit());
+          response = await dispatchRemote(endpoint, toolCallInit(), "tools/call");
         }
       }
       if (isInsufficientConnectionScope(response)) {
@@ -9097,10 +9242,14 @@ export function createToolGatewayService(
         });
       }
       if (!response.ok) {
-        // Session expiration is recoverable on an explicit retry. Marking the
-        // connection unhealthy here would hide every tool and prevent it.
+        // A filter can reject just this request body. Confirm shared health
+        // with a live list, without replaying the potentially mutating call.
         if (response.status === 401 || response.status === 403) {
-          await markCallHealth("error", "Remote MCP server returned an HTTP error.");
+          if (connection.credentialPolicy === "per_user") {
+            await markCallHealth("error", "Remote MCP server returned an HTTP error.");
+          } else {
+            await confirmCallAuthorization();
+          }
         }
         throw new ToolGatewayHttpError(
           502,
@@ -9299,10 +9448,9 @@ export function createToolGatewayService(
               suspendedOwner ? { suspendedOwner } : undefined,
             )
           : undefined;
-        await markCallHealth(
-          "ok",
-          "Remote MCP server responded to tools/call.",
-        );
+        if (!result.data.isError || connection.credentialPolicy === "per_user") {
+          await markCallHealth("ok", "Remote MCP server responded to tools/call.");
+        }
         const errorDetails = workspaceTarget?.transport === "google_mcp" && result.data.isError ? googleWorkspaceMcpErrorDetails(callResult, { readOnly: tool.risk === "read" }) : undefined;
         return { result, sourceTemplateKey, ...(errorDetails ? { errorDetails } : {}), failureInstructions, headerSummary, execution };
       }
@@ -9310,6 +9458,7 @@ export function createToolGatewayService(
       // The app never got the answers this call carried: the next identical call sends them.
       if (elicitationClaim) await releaseElicitationRound(elicitationClaim.row).catch(() => undefined);
       for (const used of legacyAnswered.splice(0)) await releaseElicitationRound(used.row).catch(() => undefined);
+      if (error instanceof RemoteCallCancelledError) throw error;
       execution.error = remoteHttpErrorEvidence(error);
       execution.deadline = { timeoutMs: ms, aborted: controller.signal.aborted };
       if (execution.response && execution.stream) execution.response.bodySizeBytes = execution.stream.bytesReceived;
@@ -9321,7 +9470,8 @@ export function createToolGatewayService(
           execution: error.details.execution ?? execution,
         });
       }
-      if (controller.signal.aborted || (error instanceof Error && error.name === "AbortError")) {
+      if (!(error instanceof ToolGatewayHttpError && error.reasonCode === "mcp_remote_status") &&
+          (controller.signal.aborted || (error instanceof Error && error.name === "AbortError"))) {
         if (mcpSession) forgetMcpHttpSession(mcpSession);
         execution.failureKind = "invocation_timeout";
         const timeoutMessage = workspaceTarget?.write
@@ -10563,6 +10713,7 @@ export function createToolGatewayService(
             : {}),
         },
       });
+      if (!args.approvedClaim && err instanceof RemoteHealthCheckError) throw err;
       return {
         decision: "allowed" as const,
         invocationId: args.invocationId,
@@ -10687,7 +10838,8 @@ export function createToolGatewayService(
       connectionRevision = await toolApprovalConnectionRevision(db, invocation.companyId,
         invocation.connectionId, signedPayload.approvalSnapshot);
       const tool = (await connectedMcpToolsForConnection(invocation.companyId, invocation.connectionId))
-        .find(candidate => candidate.name === invocation.toolName || candidate.upstreamToolName === invocation.toolName);
+        .find(candidate => candidate.name === invocation.toolName || candidate.upstreamToolName === invocation.toolName) ??
+        await recoverRemoteTool(session, invocation.toolName, invocation.connectionId);
       if (!tool) throw new ToolGatewayHttpError(404, `Tool "${invocation.toolName}" is no longer connected`, "tool_not_found");
       // A view's held call runs only while its tool is still callable from apps.
       if (mcpAppViewCall && !mcpAppToolCallableFromApp((asRecord(tool.providerMetadata)?.ui ?? null) as McpAppToolUi | null)) {
@@ -12682,7 +12834,7 @@ export function createToolGatewayService(
         (candidate) =>
           candidate.name === input.toolName ||
           candidate.upstreamToolName === input.toolName,
-      );
+      ) ?? await recoverRemoteTool(session, input.toolName, input.connectionId);
       if (!tool) {
         throw new ToolGatewayHttpError(
           404,
@@ -13718,6 +13870,7 @@ export function createToolGatewayService(
       let recoveredGitHubPublication: { content: string; data: unknown } | undefined;
       /** A keyed retry collecting its provider task (MCP Tasks); it may only attach to that task. */
       let retryingMcpTaskRecordId: string | null = null;
+      let retryingElicitation = false;
       let effectiveParameters: unknown = requestedParameters;
       let effectiveArgumentsSummary = argumentValidation.summary;
 
@@ -14183,7 +14336,7 @@ export function createToolGatewayService(
         await policyService.writeAudit(decisionInput, accessDecision);
         invocationId = recorded.invocation.id;
         const retryingSlackRateLimit = recorded.replayed && accessDecision.allowed && tool.providerType === "paperclip_slack_chat" && session.agentId && session.runId && session.issueId
-          ? await claimSlackRateLimitRetry(db, { companyId: session.companyId, agentId: session.agentId, runId: session.runId, issueId: session.issueId, endpointId: String(asRecord(tool.providerMetadata)?.endpointId ?? ""), identityContextId: session.identityContextId }, invocationId)
+          ? await claimSlackRateLimitRetry(db, { companyId: session.companyId, agentId: session.agentId, runId: session.runId, issueId: session.issueId, gatewayId: session.gatewayId, endpointId: String(asRecord(tool.providerMetadata)?.endpointId ?? ""), identityContextId: session.identityContextId }, invocationId)
           : false;
         const gitHubPublicationReplay = recorded.replayed &&
           tool.providerType === "paperclip_github_chat" &&
@@ -14212,7 +14365,7 @@ export function createToolGatewayService(
         // again: it carries the answers back, or waits again without the app.
         // An explicit key may name a different request: only the same tool
         // and arguments as the saved question round run again.
-        const retryingElicitation = recorded.replayed && accessDecision.allowed && !retryingSlackRateLimit && !retryingGitHubPublication
+        retryingElicitation = recorded.replayed && accessDecision.allowed && !retryingSlackRateLimit && !retryingGitHubPublication
           && !retryingMcpTaskRecordId && recorded.invocation.agentId === session.agentId
           // Whatever the last attempt ended with (a failed send records its
           // own error), a matching unsent round means the answer still has
@@ -14588,6 +14741,8 @@ export function createToolGatewayService(
         if (reasonCode === "elicitation_required") {
           throw normalizedError;
         }
+        const failedBeforeDispatch = normalizedError instanceof RemoteHealthCheckError ||
+          normalizedError instanceof RemoteCallCancelledError;
         const completedAt = new Date();
         await db
           .update(toolInvocations)
@@ -14598,6 +14753,8 @@ export function createToolGatewayService(
                 : status === 429
                   ? "rate_limited"
                   : "failed",
+            // Collecting a task or delivering an answer continues an already dispatched call.
+            ...(failedBeforeDispatch && !retryingMcpTaskRecordId && !retryingElicitation ? { idempotencyKey: null } : {}),
             errorCode: reasonCode,
             errorMessage: message,
             completedAt,

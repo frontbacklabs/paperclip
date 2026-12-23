@@ -1,3 +1,5 @@
+import { retryTransientOnly } from "@/lib/query-client";
+import { readLogPage, RunLogPoll } from "../transcript/run-log-poll";
 import { useResilientFetch } from "@/hooks/useResilientFetch";
 import { QueryErrorState } from "@/components/QueryView";
 import { isTransientError } from "@/api/errors";
@@ -173,6 +175,7 @@ export function LogViewer({ run, adapterType }: { run: HeartbeatRun; adapterType
     });
   }
 
+  const [finishedLogRun, setFinishedLogRun] = useState<string>();
   const stream = useTranscriptLiveStream(isLive ? [run.id] : [], { companyId: run.companyId, enabled: visible }, event => {
     if (event.companyId !== run.companyId) return;
     const payload = asRecord(event.payload);
@@ -200,7 +203,12 @@ export function LogViewer({ run, adapterType }: { run: HeartbeatRun; adapterType
       return;
     }
     if (event.type === "heartbeat.run.status") {
-      refreshEventsRef.current?.(true); refreshLogRef.current?.(true); return;
+      if (["succeeded", "failed", "timed_out", "cancelled", "interrupted"].includes(String(payload.status))) {
+        setFinishedLogRun(run.id);
+      }
+      refreshEventsRef.current?.(true);
+      refreshLogRef.current?.(true);
+      return;
     }
     const row = liveRunEvent(event);
     if (!row) return;
@@ -361,26 +369,41 @@ export function LogViewer({ run, adapterType }: { run: HeartbeatRun; adapterType
 
   const pendingLogRefresh = useRef(false);
   const logSourceEnabled = Boolean(run.logRef) || shouldPollShellLog;
+  const logPoll = useMemo(() => new RunLogPoll(), [run.id, run.logRef]);
+  const fromTimer = useRef(false);
+  const lastReadFailed = useRef(false);
   const persistedLog = useResilientFetch({
     key: ["run-log", run.companyId, run.id, run.logRef ?? null, isLive ? null : run.logBytes, shouldPollShellLog],
     enabled: visible && logSourceEnabled,
-    refetchInterval: logSequenceRef.current.needsCatchup || (shouldPollShellLog && !stream.healthy) ? 2000 : false,
+    retry: retryTransientOnly(0),
     fetcher: async (signal) => {
+      logPoll.clear();
+      const poll = fromTimer.current;
+      fromTimer.current = false;
       const offset = logOffsetRef.current;
+      let failed = false;
       try {
-        const result = await readTranscriptRequest(signal => heartbeatsApi.log(run.id, offset, RUN_LOG_PAGE_BYTES, { signal }), signal);
-        return { offset, result };
+        const result = await readLogPage(run.id, offset, RUN_LOG_PAGE_BYTES, signal, {
+          poll, clock: shouldPollShellLog && finishedLogRun !== run.id ? logPoll : undefined,
+        });
+        return { offset, result, poll };
       } catch (error) {
-        if (shouldPollShellLog && isRunLogUnavailable(error)) return { offset, result: null };
+        failed = true;
+        if (shouldPollShellLog && isRunLogUnavailable(error)) return { offset, result: null, poll };
         throw error;
+      } finally {
+        if (!signal.aborted) lastReadFailed.current = failed;
       }
     },
-    onSuccess: ({ offset, result }) => {
+    onSuccess: ({ offset, result, poll }) => {
       if (!result) return;
       const binding = bindLog(result.logRef);
       if (binding === "stale") return;
       if (binding === "changed" && offset !== 0) {
-        queueMicrotask(() => persistedLog.refetch());
+        queueMicrotask(() => {
+          fromTimer.current = poll;
+          persistedLog.refetch();
+        });
         return;
       }
       appendLogContent(result.content, result.nextOffset === undefined);
@@ -389,7 +412,10 @@ export function LogViewer({ run, adapterType }: { run: HeartbeatRun; adapterType
       setHasMoreLog(!wasLiveRef.current && result.nextOffset !== undefined && !!result.content);
       if (pendingLogRefresh.current || (wasLiveRef.current && result.nextOffset !== undefined && !!result.content && next > offset)) {
         pendingLogRefresh.current = false;
-        queueMicrotask(() => persistedLog.refetch());
+        queueMicrotask(() => {
+          fromTimer.current = poll;
+          persistedLog.refetch();
+        });
       }
     },
   });
@@ -403,6 +429,16 @@ export function LogViewer({ run, adapterType }: { run: HeartbeatRun; adapterType
     };
     return () => { refreshLogRef.current = null; };
   }, [persistedLog.refetch, persistedLog.isFetching]);
+  useEffect(() => {
+    if (!visible || !shouldPollShellLog || finishedLogRun === run.id || persistedLog.isFetching || persistedLog.isPaused) return;
+    if (stream.healthy && !logSequenceRef.current.needsCatchup && !lastReadFailed.current) return;
+    logPoll.schedule(2000, lastReadFailed.current, () => {
+      fromTimer.current = true;
+      persistedLog.refetch();
+    });
+    return () => logPoll.clear();
+  }, [logPoll, visible, shouldPollShellLog, finishedLogRun, run.id, stream.healthy, persistedLog.isFetching,
+    persistedLog.isPaused, persistedLog.dataUpdatedAt, persistedLog.error, persistedLog.refetch]);
   const previousStream = useRef({ runId: run.id, epoch: stream.epoch });
   useEffect(() => {
     const previous = previousStream.current;

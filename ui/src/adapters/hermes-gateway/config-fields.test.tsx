@@ -50,6 +50,12 @@ describe("HermesGatewayConfigFields", () => {
     document.body.innerHTML = "";
   });
 
+  it("shows the billing fallback in gateway configuration without the run policy panel", () => {
+    const result = renderFields({ section: "configuration", config: { runtimeProvider: "anthropic" } });
+    roots.push(result.root);
+    expect(result.container.querySelector('input[value="anthropic"]')).toBeTruthy();
+  });
+
   it("shows the gateway URL and runtime fields in edit mode", () => {
     const result = renderFields({
       config: {
@@ -57,6 +63,7 @@ describe("HermesGatewayConfigFields", () => {
         apiKey: { type: "secret_ref", secretId: "11111111-1111-4111-8111-111111111111", version: "latest" },
         paperclipApiUrl: "http://127.0.0.1:3100",
         sessionKeyStrategy: "issue",
+        runtimeProvider: "claude-subscription-directsdk-experimental",
       },
     });
     roots.push(result.root);
@@ -66,6 +73,7 @@ describe("HermesGatewayConfigFields", () => {
     expect(text).toContain("API key");
     expect(text).toContain("Paperclip API URL");
     expect(text).toContain("Session key strategy");
+    expect(text).toContain("Runtime provider");
     expect(text).toContain("Timeout seconds");
     expect(text).toContain("Event reconnect ms");
     expect(text).toContain("Dangerously allow remote HTTP");

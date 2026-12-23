@@ -1,8 +1,11 @@
+import { MCP_ERROR_UNSUPPORTED_PROTOCOL_VERSION, MCP_MODERN_PROTOCOL_VERSION } from "../services/mcp-http.js";
+import { adapterExecutionControls, createAdapterExecutionControl } from "../services/adapter-execution-control.js";
 import * as injectionPreventionModule from "../services/prompt-injection-prevention.js";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import express from "express";
 import request from "supertest";
+import { toolAccessRoutes } from "../routes/tool-access.js";
 import { toolGatewayRoutes } from "../routes/tool-gateway.js";
 import { toolReviewProjectionService } from "../services/tool-review-projection.js";
 import { registerToolReviewProjectionWork } from "../services/tool-review-projection-work.js";
@@ -295,6 +298,281 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: remote errors and eli
     expect((result.result as { result?: { data?: { target?: string } } }).result?.data?.target).toBe("repo");
   });
 
+  async function remoteHealthFixture(onList?: () => void) {
+    const { company, agent, run } = await createRunFixture(db);
+    await db.insert(companyMemberships).values({ companyId: company.id, principalType: "user", principalId: "board-user", status: "active", membershipRole: "owner" });
+    const { application, connection, catalogEntry } = await createRemoteMcpToolFixture(db, company.id);
+    await db.update(toolConnections).set({ config: { ...connection.config, mcpSessionRequired: true } })
+      .where(eq(toolConnections.id, connection.id));
+    await db.insert(toolCatalogEntries).values({
+      companyId: company.id, applicationId: application.id, connectionId: connection.id,
+      entryKind: "tool", name: "read_status", toolName: "read_status", riskLevel: "read",
+      isReadOnly: true, status: "active", versionHash: randomUUID(), schemaHash: randomUUID(),
+    });
+    await db.insert(toolPolicies).values(readPolicyRow(company, "Allow read tools"));
+    const methods: string[] = [];
+    const server = { callStatus: 200, listStatus: 200, toolError: false, insufficientScope: false };
+    const gateway = createTestToolGatewayService(db, {
+      remoteHttpRequest: async (_url, init) => {
+        const { method, id } = JSON.parse(String(init.body));
+        methods.push(method);
+        const reply = (result: unknown) => Response.json({ jsonrpc: "2.0", id, result });
+        if (method === "initialize") {
+          return reply({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "test", version: "1" } });
+        }
+        if (method === "notifications/initialized") return new Response(null, { status: 202 });
+        if (method === "tools/list") {
+          onList?.();
+          if (server.insufficientScope) return new Response(null, {
+            status: 403, headers: { "www-authenticate": "Bearer error=insufficient_scope" },
+          });
+          if (server.listStatus !== 200) return new Response(null, { status: server.listStatus });
+          return reply({ tools: [catalogEntry.toolName, "read_status"].map(name => ({ name, inputSchema: { type: "object" } })) });
+        }
+        if (method !== "tools/call") return new Response(null, { status: 400 });
+        if (server.callStatus !== 200) return new Response(null, { status: server.callStatus });
+        return reply({ content: [{ type: "text", text: "result" }], isError: server.toolError });
+      },
+    });
+    const session = await gateway.createSession(runSessionInput(company, agent, run));
+    const tools = await gateway.listToolsForSession(session.token);
+    const name = tools.find(tool => tool.catalogEntryId === catalogEntry.id)!.name;
+    const sibling = tools.find(tool => tool.upstreamToolName === "read_status")!.name;
+    const call = (tool = name, parameters = {}, idempotencyKey?: string) =>
+      gateway.executeTool({ sessionToken: session.token, tool, parameters, idempotencyKey });
+    const testCall = (toolName = catalogEntry.toolName) => gateway.executeTestCall({
+      companyId: company.id, connectionId: connection.id, agentId: agent.id, userId: "board-user", toolName, parameters: {},
+    });
+    const health = async () => (await db.select().from(toolConnections).where(eq(toolConnections.id, connection.id)))[0]!;
+    const setError = () => db.update(toolConnections).set({ healthStatus: "error", lastError: "stale" })
+      .where(eq(toolConnections.id, connection.id));
+    return { server, methods, call, name, sibling, testCall, health, setError, connection, gateway, agent, catalogEntry, run };
+  }
+
+  it("stops before dispatch when the run ends during remote recovery", async () => {
+    const control = createAdapterExecutionControl();
+    const { run, methods, call, setError } = await remoteHealthFixture(() => control.controller.abort());
+    await setError();
+    adapterExecutionControls.set(run.id, control);
+    try {
+      const stopped = call();
+      await expect(stopped).rejects.toBeInstanceOf(ToolGatewayHttpError);
+      await expect(stopped).rejects.toMatchObject({ name: "AbortError", status: 409, reasonCode: "run_cancelled" });
+      expect(methods).toContain("tools/list");
+      expect(methods).not.toContain("tools/call");
+    } finally {
+      adapterExecutionControls.delete(run.id);
+    }
+  });
+
+  it("releases the retry key when Stop interrupts a protocol-version retry", async () => {
+    const { company, agent, run } = await createRunFixture(db);
+    const { connection, catalogEntry } = await createRemoteMcpToolFixture(db, company.id);
+    await db.insert(toolPolicies).values(readPolicyRow(company, "Allow read tools"));
+    await db.update(toolConnections).set({
+      config: { ...connection.config, mcpProtocolVersion: MCP_MODERN_PROTOCOL_VERSION },
+    }).where(eq(toolConnections.id, connection.id));
+    const control = createAdapterExecutionControl();
+    const methods: string[] = [];
+    const gateway = createTestToolGatewayService(db, {
+      remoteHttpRequest: async (_url, init) => {
+        const { method, id } = JSON.parse(String(init.body));
+        methods.push(method);
+        const reply = (result: unknown) => Response.json({ jsonrpc: "2.0", id, result });
+        if (method === "initialize") {
+          control.controller.abort();
+          return reply({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "test", version: "1" } });
+        }
+        if (method === "notifications/initialized") return new Response(null, { status: 202 });
+        if (method !== "tools/call") return new Response(null, { status: 400 });
+        if (methods.length === 1) {
+          return Response.json({ jsonrpc: "2.0", id, error: {
+            code: MCP_ERROR_UNSUPPORTED_PROTOCOL_VERSION, message: "Unsupported protocol version",
+            data: { supported: ["2025-06-18"] },
+          } }, { status: 400 });
+        }
+        return reply({ content: [{ type: "text", text: "result" }] });
+      },
+    });
+    const session = await gateway.createSession(runSessionInput(company, agent, run));
+    const tools = await gateway.listToolsForSession(session.token);
+    const tool = tools.find(candidate => candidate.catalogEntryId === catalogEntry.id)!.name;
+    const call = { tool, parameters: {}, idempotencyKey: randomUUID() };
+    adapterExecutionControls.set(run.id, control);
+    try {
+      await expect(gateway.executeTool({ ...call, sessionToken: session.token }))
+        .rejects.toMatchObject({ status: 409, reasonCode: "run_cancelled" });
+      expect(methods).toEqual(["tools/call", "initialize", "notifications/initialized"]);
+    } finally {
+      adapterExecutionControls.delete(run.id);
+    }
+
+    const [nextRun] = await db.insert(heartbeatRuns).values({
+      companyId: company.id, agentId: agent.id, status: "running", invocationSource: "on_demand",
+    }).returning();
+    const next = await gateway.createSession(runSessionInput(company, agent, nextRun!));
+    await expect(gateway.executeTool({ ...call, sessionToken: next.token })).resolves.toMatchObject({ status: "completed" });
+    expect(methods.filter(method => method === "tools/call")).toHaveLength(2);
+  });
+
+  it("keeps the same and sibling tools usable after HTTP 500 and 403", async () => {
+    const { server, call, sibling, health, methods } = await remoteHealthFixture();
+    for (const status of [500, 403]) {
+      server.callStatus = status;
+      await expect(call()).rejects.toMatchObject({ status: 502, reasonCode: "mcp_remote_status", details: { status } });
+      expect((await health()).healthStatus).toBe("ok");
+      server.callStatus = 200;
+      await expect(call()).resolves.toMatchObject({ status: "completed" });
+      await expect(call(sibling)).resolves.toMatchObject({ status: "completed" });
+    }
+    expect(methods.filter(method => method === "tools/list")).toHaveLength(1);
+  });
+
+  it("leaves health untouched on a tool error result", async () => {
+    const { server, call, health } = await remoteHealthFixture();
+    server.toolError = true;
+    const before = await health();
+    await expect(call()).rejects.toMatchObject({ reasonCode: "tool_error" });
+    expect((await health()).healthCheckedAt).toEqual(before.healthCheckedAt);
+  });
+
+  it("recovers an errored remote connection before the next call", async () => {
+    const { methods, call, health, setError } = await remoteHealthFixture();
+    await setError();
+    await expect(call()).resolves.toMatchObject({ status: "completed" });
+    expect(methods).toContain("initialize");
+    expect(methods.indexOf("tools/list")).toBeGreaterThan(methods.indexOf("initialize"));
+    expect(methods.indexOf("tools/call")).toBeGreaterThan(methods.indexOf("tools/list"));
+    expect(await health()).toMatchObject({ healthStatus: "ok", lastError: null });
+  });
+
+  it("does not probe an errored connection for denied callers", async () => {
+    const { call, testCall, connection, setError, methods, health } = await remoteHealthFixture();
+    await setError();
+    await db.insert(toolPolicies).values({
+      companyId: connection.companyId, name: "Block recovery", policyType: "block",
+      priority: 1, selectors: { riskLevel: "read" },
+    });
+    await expect(call()).rejects.toMatchObject({ status: 403 });
+    await expect(testCall()).resolves.toMatchObject({ decision: "off" });
+    expect(methods).toEqual([]);
+    expect((await health()).lastError).toBe("stale");
+  });
+
+  it.each(["failed", "missing_secret"] as const)("keeps known tools unavailable after credential status %s", async (healthStatus) => {
+    const { connection, call, testCall, methods } = await remoteHealthFixture();
+    const lastError = "Reconnect credentials";
+    await db.update(toolConnections).set({ healthStatus, lastError }).where(eq(toolConnections.id, connection.id));
+    const failure = { status: 503, reasonCode: "connection_unhealthy", details: { lastError } };
+    await expect(call()).rejects.toMatchObject(failure);
+    await expect(testCall()).rejects.toMatchObject(failure);
+    expect(methods).toEqual([]);
+  });
+
+  it("keeps known tools unavailable after an insufficient-scope recovery probe", async () => {
+    const { server, methods, call, testCall, health, setError } = await remoteHealthFixture();
+    await setError();
+    server.insufficientScope = true;
+    await expect(call()).rejects.toMatchObject({ reasonCode: "connection_unhealthy" });
+    const { healthStatus, lastError } = await health();
+    expect(healthStatus).toBe("degraded");
+    const failure = { status: 503, reasonCode: "connection_unhealthy", details: { lastError } };
+    await expect(testCall()).rejects.toMatchObject(failure);
+    await expect(call()).rejects.toMatchObject(failure);
+    expect(methods.filter(method => method === "tools/list")).toHaveLength(1);
+    expect(methods).not.toContain("tools/call");
+  });
+
+  it("recovers an ask-first test call only after approval", async () => {
+    const { connection, setError, methods, testCall, gateway } = await remoteHealthFixture();
+    await setError();
+    await db.insert(toolPolicies).values({
+      companyId: connection.companyId, name: "Ask before recovery", policyType: "require_approval",
+      priority: 1, selectors: { riskLevel: "read" },
+    });
+    const pending = await testCall();
+    expect(pending.decision).toBe("ask_first");
+    if (pending.decision !== "ask_first") throw new Error("Expected pending approval");
+    expect(methods).toEqual([]);
+    await gateway.approveActionRequest({
+      companyId: connection.companyId, actionRequestId: pending.actionRequestId, actor: { userId: "board-user" },
+    });
+    expect(methods.filter(method => method === "tools/list" || method === "tools/call"))
+      .toEqual(["tools/list", "tools/call"]);
+  });
+
+  it("releases the retry key when a health probe prevents dispatch", async () => {
+    const { setError, server, methods, call, connection, name } = await remoteHealthFixture();
+    const key = randomUUID();
+    await setError();
+    server.listStatus = 503;
+    await expect(call(name, {}, key)).rejects.toMatchObject({ reasonCode: "connection_unhealthy" });
+    expect(methods).not.toContain("tools/call");
+    await db.update(toolConnections).set({ healthStatus: "ok", lastError: null })
+      .where(eq(toolConnections.id, connection.id));
+    await expect(call(name, {}, key)).resolves.toMatchObject({ status: "completed" });
+    await expect(call(name, {}, key)).resolves.toMatchObject({ status: "replayed" });
+    expect(methods.filter(method => method === "tools/call")).toHaveLength(1);
+  });
+
+  it("shares one failed inline check across MCP and REST test calls", async () => {
+    const { server, methods, call, testCall, health, setError, connection, gateway, agent, catalogEntry } = await remoteHealthFixture();
+    await setError();
+    server.listStatus = 503;
+    await expect(call("missing")).rejects.toMatchObject({ reasonCode: "tool_not_found" });
+    await expect(testCall("missing")).rejects.toMatchObject({ reasonCode: "tool_not_found" });
+    expect(methods).toEqual([]);
+    const results = await Promise.allSettled([call(), testCall()]);
+    const { lastError } = await health();
+    expect(lastError).toBeTruthy();
+    expect(lastError).not.toBe("stale");
+    const failure = { status: 503, reasonCode: "connection_unhealthy", details: { connectionId: connection.id, lastError } };
+    for (const result of results) expect(result).toMatchObject({ status: "rejected", reason: failure });
+    await expect(call()).rejects.toMatchObject(failure);
+    const app = express().use(express.json());
+    app.use((req, _res, next) => {
+      req.actor = { type: "board", userId: "board-user", userName: "Board User", userEmail: null,
+        isInstanceAdmin: true, source: "local_implicit" };
+      next();
+    });
+    app.use(toolAccessRoutes(db, { toolGateway: gateway }));
+    const response = await request(app).post(`/tool-connections/${connection.id}/test-calls`)
+      .send({ agentId: agent.id, toolName: catalogEntry.toolName, parameters: {} }).expect(503);
+    expect(response.body).toMatchObject({ reasonCode: "connection_unhealthy", connectionId: connection.id, lastError });
+    expect(methods.filter(method => method === "initialize")).toHaveLength(1);
+    expect(methods.filter(method => method === "tools/list")).toHaveLength(1);
+    expect(methods).not.toContain("tools/call");
+  });
+
+  it("rechecks an on-demand target after the 30 second cooldown", async () => {
+    const { server, methods, call, name, setError, connection } = await remoteHealthFixture();
+    await db.update(toolConnections).set({ config: { ...connection.config, mcpSessionRequired: true, onDemandTools: true } })
+      .where(eq(toolConnections.id, connection.id));
+    await setError();
+    const run = () => call("run_tool", { tool: name, arguments: {} });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      server.listStatus = 503;
+      await expect(run()).rejects.toMatchObject({ reasonCode: "connection_unhealthy" });
+      server.listStatus = 200;
+      await vi.advanceTimersByTimeAsync(29_999);
+      await expect(run()).rejects.toMatchObject({ reasonCode: "connection_unhealthy" });
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(run()).resolves.toMatchObject({ status: "completed", targetTool: name });
+      expect(methods.filter(method => method === "tools/list")).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([401, 403])("confirms HTTP %i with a failing connection check", async status => {
+    const { server, call, methods, health } = await remoteHealthFixture();
+    server.callStatus = server.listStatus = status;
+    await expect(call()).rejects.toMatchObject({ reasonCode: "mcp_remote_status", details: { status } });
+    expect(methods).toContain("tools/list");
+    expect((await health()).healthStatus).toBe("error");
+  });
+
   it.each([
     ["fetch failure", "mcp_remote_fetch_failed"],
     ["timeout", "tool_timeout"],
@@ -468,7 +746,11 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: remote errors and eli
     const { company, agent, run } = await createRunFixture(db);
     const { connection } = await createRemoteMcpToolFixture(db, company.id);
     await db.insert(toolPolicies).values(readPolicyRow(company, "Allow read tools"));
-    const provider = vi.fn(async () => new Response("Access denied", { status }));
+    const methods: string[] = [];
+    const provider = async (_url: string, init: RequestInit) => {
+      if (init.body) methods.push(JSON.parse(String(init.body)).method);
+      return new Response("Access denied", { status });
+    };
     const gateway = createTestToolGatewayService(db, { remoteHttpRequest: provider });
     const session = await gateway.createSession(runSessionInput(company, agent, run));
     const tool = (await gateway.listToolsForSession(session.token)).find((entry) => entry.connectionId === connection.id)!;
@@ -478,7 +760,8 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: remote errors and eli
     const [updated] = await db.select().from(toolConnections).where(eq(toolConnections.id, connection.id));
     expect(updated.healthStatus).toBe("error");
     expect((await gateway.listToolsForSession(session.token)).filter((entry) => entry.connectionId === connection.id)).toEqual([]);
-    expect(provider).toHaveBeenCalledTimes(1);
+    expect(methods.filter(method => method === "tools/call")).toHaveLength(1);
+    expect(methods.length).toBeGreaterThan(1);
   });
 
   it.each([

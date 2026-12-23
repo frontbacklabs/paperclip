@@ -3,7 +3,7 @@ import { contextCompactionService } from "../context-compaction.js";
 import { claimNativeSessionResumptions } from "../native-runtime/native-finalization-reconciler.js";
 import type { Db } from "@paperclipai/db";
 import { authUsers, agents, agentTaskSessions, agentWakeupRequests, budgetIncidents, budgetPolicies, chatCompletionDeliveries, companies, companyMemberships, costEvents, createDb, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS, environmentLeases, heartbeatRuns, issueComments, issueRecoveryActions, issueThreadInteractions, issues, nativeRunFinalizations, routines, routineRuns } from "@paperclipai/db";
-import { eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveExternalTestDatabaseUrl } from "../../__tests__/helpers/external-test-database.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "../../__tests__/helpers/embedded-postgres.js";
@@ -19,6 +19,8 @@ import { chatCompletionDeliveryService, recordChatCompletion, recordChatHandoff 
 import { createDurableChatWakeupRequest } from "../durable-chat-wakeup.js";
 import { instanceSettingsService } from "../instance-settings.js";
 import { createHeartbeatRunControl } from "./run-control.js";
+import { emergencyStopCompany } from "../company-emergency-stop.js";
+import { adapterExecutionControls, createAdapterExecutionControl, registerAdapterExecutionControl } from "../adapter-execution-control.js";
 import { callbacks as runControlCallbacks } from "./__tests__/run-control-fixtures.js";
 
 import { createHeartbeatQueueTestDependencies as callbacks } from "../../__tests__/helpers/heartbeat-queue.js";
@@ -345,7 +347,7 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
         const [{ pid }] = await writer.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
         await writer.insert(issueRecoveryActions).values({
           id: actionId, companyId: company.id, sourceIssueId: issue.id, kind: "active_run_watchdog",
-          cause: "legacy_execution_requires_reconciliation", fingerprint: actionId, status: "resolved",
+          cause: "legacy_execution_requires_reconciliation", fingerprint: actionId, status: "active",
           evidence: { automaticRecovery: { replay: "blocked" } }, nextAction: "Inspect the stopped run.",
         });
         pending = enqueue();
@@ -379,7 +381,7 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
     await control.resumeSavedLegacyComments(company.id, receipt.id);
     expect(await db.select().from(heartbeatRuns)).toEqual([]);
 
-    await db.update(issueRecoveryActions).set({ evidence: {} }).where(eq(issueRecoveryActions.id, actionId));
+    await db.update(issueRecoveryActions).set({ status: "resolved", evidence: {} }).where(eq(issueRecoveryActions.id, actionId));
     deps.getSchedulingSuppression.mockResolvedValueOnce({ suppressed: false, reason: null });
     await control.resumeSavedLegacyComments(company.id, receipt.id);
     await control.resumeSavedLegacyComments(company.id, receipt.id);
@@ -1610,6 +1612,82 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
     expect(deps.releaseIssueExecutionAndPromote).toHaveBeenCalledWith(cancelled, { suppressImmediateRecovery: true });
     expect(deps.treeControlSvc.getActivePauseHoldGate).not.toHaveBeenCalled();
     expect(deps.executeRun).not.toHaveBeenCalled();
+  });
+
+  it("aborts the active Hermes gateway adapter on company Emergency STOP", async () => {
+    const { company, agent, run } = await fixture();
+    await db.update(agents).set({ adapterType: "hermes_gateway" }).where(eq(agents.id, agent.id));
+    await db.update(heartbeatRuns).set({ runtimeMode: "legacy", runtimeModeResolvedAt: new Date() })
+      .where(eq(heartbeatRuns.id, run.id));
+    const control = createAdapterExecutionControl();
+    await registerAdapterExecutionControl(run.id, control);
+    control.controller.signal.addEventListener("abort", control.finish, { once: true });
+    const heartbeat = createHeartbeatRunControl(db, runControlCallbacks(db));
+    try {
+      const status = await emergencyStopCompany(db, company.id, {
+        actor: { actorType: "user", actorId: "board" },
+      }, { cancelRun: heartbeat.cancelRunInternal });
+      expect(control.controller.signal.aborted).toBe(true);
+      expect(status).toMatchObject({ emergencyStopped: true, activeRuns: 0 });
+      const [cancelled] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, run.id));
+      expect(cancelled).toMatchObject({ status: "cancelled", errorCode: "company_emergency_stop" });
+    } finally {
+      control.finish();
+      adapterExecutionControls.delete(run.id);
+    }
+  });
+
+  async function verifiedPersonWakeFixture() {
+    const [company] = await db.insert(companies).values({ name: "Replay hold", issuePrefix: "RH" }).returning();
+    const [agent] = await db.insert(agents).values({ companyId: company.id, name: "Worker", role: "engineer",
+      status: "idle", adapterType: "process", adapterConfig: {} }).returning();
+    const [issue] = await db.insert(issues).values({ companyId: company.id, title: "Held task",
+      status: "blocked", assigneeAgentId: agent.id }).returning();
+    const [source] = await db.insert(heartbeatRuns).values({ companyId: company.id, agentId: agent.id,
+      issueId: issue.id, status: "cancelled", runtimeMode: "legacy", finishedAt: new Date(),
+      errorCode: "operator_interrupted", error: "Interrupted to send queued messages",
+      contextSnapshot: { issueId: issue.id } }).returning();
+    await db.insert(issueRecoveryActions).values({ companyId: company.id, sourceIssueId: issue.id,
+      kind: "active_run_watchdog", cause: "legacy_execution_requires_reconciliation", fingerprint: source.id,
+      status: "resolved", outcome: "blocked", nextAction: "Inspect the source run.",
+      evidence: { runId: source.id, automaticRecovery: { policy: "preserve_without_replay_v1", replay: "blocked" } } });
+    const [comment] = await db.insert(issueComments).values({ companyId: company.id, issueId: issue.id,
+      authorType: "user", authorUserId: "board", body: "Please continue" }).returning();
+    const deps = callbacks(db);
+    deps.getAgent.mockResolvedValue(agent);
+    deps.instanceSettings.getExperimental.mockResolvedValue({ enableIsolatedWorkspaces: false } as Awaited<ReturnType<HeartbeatQueueDependencies["instanceSettings"]["getExperimental"]>>);
+    const queue = createHeartbeatQueue(db, deps);
+    const send = () => queue.enqueueWakeup(agent.id, { source: "on_demand", triggerDetail: "manual",
+      reason: "issue_commented", requestedByActorType: "user", requestedByActorId: "board",
+      payload: { issueId: issue.id, commentId: comment.id },
+      contextSnapshot: { source: "issue.comment", issueId: issue.id, wakeCommentId: comment.id } });
+    return { company, agent, issue, source, queue, send, deps };
+  }
+
+  it("blocks a verified person comment behind a resolved no-replay hold during company Emergency STOP", async () => {
+    const { company, source, send, deps } = await verifiedPersonWakeFixture();
+    await emergencyStopCompany(db, company.id, { actor: { actorType: "user", actorId: "board" } });
+    await expect(send()).rejects.toMatchObject({ status: 409, message: "Company is not active" });
+    const runs = await db.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(eq(heartbeatRuns.companyId, company.id));
+    expect(runs).toEqual([{ id: source.id }]);
+    expect(deps.executeRun).not.toHaveBeenCalled();
+  });
+
+  it("admits a verified person comment behind a resolved no-replay hold and claims it at dispatch", async () => {
+    const { company, agent, issue, queue, send } = await verifiedPersonWakeFixture();
+    const admitted = await send();
+    expect(admitted).toMatchObject({ status: "queued" });
+    const [dispatched] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, admitted!.id));
+    expect(dispatched).toMatchObject({ status: "running", errorCode: null });
+    await db.delete(heartbeatRuns).where(eq(heartbeatRuns.id, admitted!.id));
+    await db.delete(agentWakeupRequests).where(eq(agentWakeupRequests.agentId, agent.id));
+    await db.update(issues).set({ executionRunId: null, executionAgentNameKey: null, executionLockedAt: null })
+      .where(eq(issues.id, issue.id));
+    await queue.enqueueWakeup(agent.id, { source: "automation", triggerDetail: "system",
+      reason: "issue_heartbeat", requestedByActorType: "system", payload: { issueId: issue.id },
+      contextSnapshot: { issueId: issue.id } });
+    expect(await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, company.id),
+      eq(heartbeatRuns.agentId, agent.id), eq(heartbeatRuns.status, "queued")))).toHaveLength(0);
   });
 });
 

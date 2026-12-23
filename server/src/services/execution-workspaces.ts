@@ -1623,7 +1623,7 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
     const [agent] = assigneeAgentId ? await reader.select({ adapterConfig: agents.adapterConfig, permissions: agents.permissions }).from(agents)
       .where(and(eq(agents.id, assigneeAgentId), eq(agents.companyId, input.companyId))) : [];
     const overrides = assigneeAgentId ? parseIssueAssigneeAdapterOverrides(task ? task.assigneeAdapterOverrides : input.assigneeAdapterOverrides) : null;
-    const experimental = await instanceSettingsService(db).getExperimental();
+    const experimental = await instanceSettingsService(db).getExperimental(reader);
     const sourceId = input.sourceWorkspaceId ?? task?.projectWorkspaceId;
     const sourceProjectId = input.projectId ?? task?.projectId;
     const [source] = sourceId || sourceProjectId ? await reader.select({ repoUrl: projectWorkspaces.repoUrl }).from(projectWorkspaces).where(and(
@@ -2038,6 +2038,12 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
   // when a sweep reaches the end of the candidate set.
   let terminalSweepCursor: { updatedAt: string; id: string } | null = null;
   const terminalInspections = new Map<string, { revision: string; issueIds: Set<string>; nextAt: number; parked?: boolean }>();
+  // Keep ordinary local inspections out of the small provider retry cache.
+  // Track hint versions instead of retaining issue trees or scanning every row on each hint.
+  const localHolds = new Map<string, { revision: string; version: number; checks: number; nextAt: number }>();
+  const localHintVersions = new Map<string, number>();
+  let localHintVersion = 0;
+  let localResetVersion = 0;
   // A `workspace:` or `issue:` hint ends the persisted inspection holds it names
   // that were checked at or before the hint. A sweep visit clears such a hold
   // from the row, so an entry is dropped once a full rotation that started after
@@ -2257,6 +2263,7 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
     git: ExecutionWorkspaceCloseGitReadiness | null,
     precomputedIssueTree?: Awaited<ReturnType<typeof listWorkspaceIssueTree>>,
     deliveryProof?: Extract<GitHubWorkspaceDeliveryResult, { status: "delivered" }>,
+    headsByFolder?: Map<string, Promise<string | null>>,
   ) {
     const issueTree = precomputedIssueTree ?? await listWorkspaceIssueTree(workspace);
     const sourceIssue = issueTree.find((issue) => issue.id === workspace.sourceIssueId) ?? null;
@@ -2275,11 +2282,18 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
     }
     let mergedPullRequest = false;
     let pullRequestStateUnknown = false;
-    const workspaceHeadSha = workspace.providerType === "plugin" ? git?.headSha ?? null : sourceIssueTerminal && git?.repoRoot && git.workspacePath
-      ? await runGit(["rev-parse", "HEAD"], git.workspacePath)
-        .then((result) => result.stdout.trim() || null)
-        .catch(() => null)
-      : null;
+    let workspaceHeadSha: string | null = null;
+    if (workspace.providerType === "plugin") {
+      workspaceHeadSha = git?.headSha ?? null;
+    } else if (sourceIssueTerminal && git?.repoRoot && git.workspacePath) {
+      const key = JSON.stringify([workspace.companyId, git.workspacePath]);
+      let head = headsByFolder?.get(key);
+      if (!head) {
+        head = readGitStdout(["rev-parse", "HEAD"], git.workspacePath).catch(() => null);
+        headsByFolder?.set(key, head);
+      }
+      workspaceHeadSha = await head;
+    }
 
     if (deliveryProof) {
       mergedPullRequest = deliveryProof.evidence.kind === "merged_pr" && deliveryProof.headSha === workspaceHeadSha;
@@ -3828,6 +3842,8 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
         .from(executionWorkspaces)
         .where(scanFilter)
         .orderBy(asc(executionWorkspaces.updatedAt), asc(executionWorkspaces.id));
+      // A hint that arrives during a page read must still invalidate the resulting hold.
+      const pageHintVersion = localHintVersion;
       const candidates = await (targets ? candidateQuery : candidateQuery.limit(limit));
       // Advance the cursor to this page's last row. A short page means the scan
       // reached the end of the bounded candidate set, so reset the cursor and
@@ -3858,11 +3874,14 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
         compactionFailed: 0,
       };
       if (targets) for (const id of [...targets.workspaceIds, ...candidates.map(candidate => candidate.workspace.id)]) terminalWorkspaceDeadlines.delete(id);
+      const headsByFolder = new Map<string, Promise<string | null>>();
       const readinessByWorkingTree = new Map<string, ReturnType<typeof inspectWorkspace>>();
       const pageWorkspaces = candidates.map(candidate => candidate.workspace);
       const [pageIssueTrees, pageActiveRunWorkspaces, pageLinkedIssueIds] = await Promise.all([
         readPageIssueTrees(pageWorkspaces), readPageActiveRunWorkspaces(pageWorkspaces),
-        readPageLinkedIssueIds(pageWorkspaces.filter(workspace => workspace.metadata?.[TERMINAL_WORKSPACE_HOLD_KEY] !== undefined))]);
+        readPageLinkedIssueIds(pageWorkspaces.filter(workspace =>
+          workspace.metadata?.[TERMINAL_WORKSPACE_HOLD_KEY] !== undefined
+          || (localHolds.get(workspace.id)?.version ?? pageHintVersion) < pageHintVersion))]);
       // Clear a persisted hold that a hint or a malformed record has ended, so
       // the reset survives this process and the hint entry can be pruned.
       const releaseEndedTerminalHold = async (target: ExecutionWorkspaceRow) => {
@@ -4194,11 +4213,27 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
           result.skippedBackoff += 1;
           continue;
         }
+        const local = workspace.providerType !== "plugin" && !remoteWorkspace;
+        let localInspection: { revision: string; version: number; checks: number } | undefined;
         if (opts.terminalWorkspaceInspectionBackoffMs) {
           const revision = createHash("sha256").update(JSON.stringify([
             workspace.updatedAt, workspace.metadata,
             [...issueTree].sort((a, b) => a.id.localeCompare(b.id)),
           ])).digest("hex");
+          if (local && !reopenPending) {
+            const hold = localHolds.get(workspace.id);
+            const unchanged = hold?.revision === revision && hold.version >= localResetVersion
+              && (localHintVersions.get(`workspace:${workspace.id}`) ?? 0) <= hold.version
+              && issueTree.every(issue => (localHintVersions.get(`issue:${issue.id}`) ?? 0) <= hold.version)
+              && (pageLinkedIssueIds.get(workspace.id) ?? []).every(id => (localHintVersions.get(`issue:${id}`) ?? 0) <= hold.version);
+            if (unchanged && hold.nextAt > now().getTime()) {
+              setTerminalWorkspaceDeadline(workspace.id, hold.nextAt, pendingCompactionAt);
+              result.skippedBackoff += 1;
+              continue;
+            }
+            localHolds.delete(workspace.id);
+            localInspection = { revision, version: pageHintVersion, checks: unchanged ? hold.checks + 1 : 1 };
+          }
           const previous = terminalInspections.get(workspace.id);
           if (previous?.revision === revision && (previous.parked || previous.nextAt > now().getTime())) {
             if (previous.parked) {
@@ -4291,7 +4326,7 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
           result.skippedUndelivered += 1;
           continue;
         }
-        const assessment = await assessDelivery(workspace, git, issueTree, deliveryProof);
+        const assessment = await assessDelivery(workspace, git, issueTree, deliveryProof, local ? headsByFolder : undefined);
         if (!assessment.sourceIssueTerminal || !assessment.subtreeTerminal) {
           if (reopenPending) {
             // The source issue left the terminal state, so the reopen transition
@@ -4310,6 +4345,16 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
         }
         const keepReason = assessment.workspaceDirty ? "local_data" as const
           : assessment.deliveryState !== "merged_via_pr" && assessment.deliveryState !== "merged_by_ancestry" ? "unmerged" as const : null;
+        if (keepReason && localInspection && opts.terminalWorkspaceInspectionBackoffMs && (!git?.repoRoot || assessment.workspaceHeadSha)) {
+          // A shared checkout can change outside Paperclip, even when kept for local data.
+          const delay = terminalWorkspaceRecheckDelayMs(localInspection.checks);
+          const firstRetry = workspace.mode !== "shared_workspace" && localInspection.checks === 1;
+          terminalInspections.delete(workspace.id);
+          const nextAt = inspectionStartedAt + (firstRetry ? Math.min(delay, opts.terminalWorkspaceInspectionBackoffMs) : delay);
+          if (localHolds.size >= TERMINAL_HOLD_RESET_LIMIT) localHolds.delete(localHolds.keys().next().value!);
+          localHolds.set(workspace.id, { ...localInspection, nextAt });
+          setTerminalWorkspaceDeadline(workspace.id, nextAt, pendingCompactionAt);
+        }
         if (keepReason && holdFingerprint) {
           const headSha = git?.headSha ?? null;
           const checks = priorHold?.reason === keepReason && priorHold.fingerprint === holdFingerprint && priorHold.headSha === headSha
@@ -4411,6 +4456,21 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
           result.skippedActiveRun += 1;
           terminalWorkspaceDeadlines.delete(workspace.id);
           continue;
+        }
+        // Page snapshots may veto removal, but cannot authorize it. Recheck both
+        // the working tree and the exact commit after any PR lookup.
+        let cleanupHeadSha = assessment.workspaceHeadSha;
+        if (local && git?.repoRoot) {
+          const fresh = await inspectWorkspace(toExecutionWorkspace(workspace));
+          const head = fresh.git?.repoRoot && fresh.git.workspacePath
+            ? await readGitStdout(["rev-parse", "HEAD"], fresh.git.workspacePath).catch(() => null) : null;
+          if (!fresh.statusInspectionSucceeded || !head || head !== assessment.workspaceHeadSha
+            || fresh.git?.hasDirtyTrackedFiles || fresh.git?.hasUntrackedFiles
+            || (assessment.deliveryState === "merged_by_ancestry" && !fresh.git?.isMergedIntoBase)) {
+            result.skippedRace += 1;
+            continue;
+          }
+          cleanupHeadSha = head;
         }
         result.eligible += 1;
         if (workspace.providerType === "plugin" && isClosedExecutionWorkspaceStatus(workspace.status)) {
@@ -4552,7 +4612,7 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
           archived.metadata as Record<string, unknown> | null,
         );
         try {
-          const cleanup = await cleanupTerminalWorkspace(archived, assessment.workspaceHeadSha, capturedGeneration, recoveryPullRequest, verifyDeliveryBeforeRemove);
+          const cleanup = await cleanupTerminalWorkspace(archived, cleanupHeadSha, capturedGeneration, recoveryPullRequest, verifyDeliveryBeforeRemove);
           if (cleanup.skippedReopened) result.skippedReopened += 1;
           else if (!cleanup.cleaned) result.cleanupFailed += 1;
           else { result.archived += 1; await settleTerminalWorkspaceRetry(archived); }
@@ -4630,7 +4690,16 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
         }
         terminalHoldResets.set(hint, resetAt);
       }
+      if (!hints || localHintVersions.size + hints.size > TERMINAL_HOLD_RESET_LIMIT) {
+        localResetVersion = ++localHintVersion;
+        localHolds.clear();
+        localHintVersions.clear();
+      }
       if (!hints) { terminalInspections.clear(); return; }
+      for (const hint of hints) {
+        if (localHintVersions.size >= TERMINAL_HOLD_RESET_LIMIT) break;
+        if (hint.startsWith("workspace:") || hint.startsWith("issue:")) localHintVersions.set(hint, ++localHintVersion);
+      }
       for (const [id, inspection] of terminalInspections) {
         if (hints.has(`workspace:${id}`) || [...inspection.issueIds].some(issueId => hints.has(`issue:${issueId}`))) {
           terminalInspections.delete(id);

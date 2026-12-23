@@ -25,6 +25,29 @@ function fixture() {
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe("lifecycle readiness handoff", () => {
+  it("logs pending host and plugin reasons on change and sparse passes", async () => {
+    const { store, driver } = fixture();
+    const info = vi.spyOn(logger, "info").mockImplementation(() => {});
+    const effects = createAgentLifecycleEffects();
+    const worker = createLifecycleWorker(store, driver, effects.reportFailure, undefined, effects.reportPending);
+    const host = "legacy_stop_unproven:run";
+    driver.runHost.mockResolvedValue({ pending: host });
+    driver.runPlugin.mockResolvedValue("pending");
+    for (const pendingPasses of [0, 1, 2, 3, 15]) {
+      if (pendingPasses === 2) driver.runHost.mockResolvedValue("complete");
+      store.claim.mockResolvedValue({ ...agent, lifecycleOperation: { ...agent.lifecycleOperation!,
+        pendingPasses, pendingReason: pendingPasses > 2 ? "plugin_step_pending" : pendingPasses ? host : undefined } });
+      await worker.process(agent.id);
+    }
+    expect(info.mock.calls.map(([fields]) => fields)).toEqual([
+      expect.objectContaining({ agentId: agent.id, companyId: agent.companyId, phase: "verifying",
+        operationId: "operation", pendingPasses: 1, pendingReason: host }),
+      expect.objectContaining({ pendingPasses: 3, pendingReason: "plugin_step_pending" }),
+      expect.objectContaining({ pendingPasses: 16, pendingReason: "plugin_step_pending" }),
+    ]);
+    await worker.stop();
+  });
+
   it("defers event-owned host verification without marking host or readiness complete", async () => {
     const { store, driver, worker } = fixture();
     driver.runHost.mockResolvedValue("waiting");

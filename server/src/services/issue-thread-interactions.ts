@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { completionReviewStageEntry } from "./issue-execution-policy.js";
+import {
+  CARD_BLUF_ERROR_CODE,
+  CARD_BLUF_ERROR_MESSAGE,
+  hasRequiredCardBluf,
+} from "./card-bluf.js";
 import { agentConfigurationChangeTargetId } from "./change-consent-gate.js";
 import { assertAgentInteraction } from "./agent-interaction-policy.js";
 import { resolveNewTaskParent } from "./issue-hierarchy.js";
@@ -20,6 +25,7 @@ import {
   deliveredContinuationCommentIds,
 } from "./execution-continuation.js";
 import { parseQuestionInteractionAnswers, pendingReviewQuestionPayload } from "./question-interaction-answers.js";
+import { autolinkPrRefsWithinLimit, hasAgentOnlyAuthorship } from "./pr-ref-autolink.js";
 import { bindQualityReview, requiredQualityReview } from "./required-quality-review.js";
 import { resolveChatTaskAssignment } from "./chat-task-assignment.js";
 import { isUniqueViolation } from "../db-errors.js";
@@ -205,6 +211,9 @@ import {
 export { extractGitHubPullRequestReferences } from "./github-pull-request-merge.js";
 export type { GitHubPullRequestReference } from "./github-pull-request-merge.js";
 
+// Identity, not a caller-supplied id, grants the internal review withdrawal.
+export const githubMergeWithdrawalActor = Object.freeze({ systemId: "system:github-merge-event" } as const);
+
 type InteractionActor = {
   authorizationActor?: AuthorizationActor;
   identityContextId?: string | null;
@@ -239,6 +248,8 @@ type CreateInteractionOptions = {
   supersedePendingSiblingInteractions?: boolean;
   replayAcceptedInteractionIds?: readonly string[];
   requireAcceptedReplay?: boolean;
+  /** Set only on ingresses whose interaction markdown is controlled by an agent. */
+  enforceCardBluf?: boolean;
   /** Runs once, in the insert transaction, only when this call created the card (never on an idempotent replay). */
   afterInsertInTransaction?: (tx: Db, row: IssueThreadInteractionRow) => Promise<void>;
 };
@@ -695,7 +706,13 @@ function isEquivalentCreateRequest(
     (row.summary ?? null) === (input.summary ?? null) &&
     (row.createdByAgentId ?? null) === (actor.agentId ?? null) &&
     (row.createdByUserId ?? null) === (actor.userId ?? null) &&
-    isDeepStrictEqual(row.payload, input.payload)
+    isDeepStrictEqual(
+      autolinkCreateInteractionPayloadPrRefs(
+        row.payload as CreateIssueThreadInteraction["payload"],
+        actor,
+      ),
+      input.payload,
+    )
   );
 }
 
@@ -1153,6 +1170,47 @@ function shouldSupersedeInteractionOnUserComment(interaction: UserCommentSuperse
   if (interaction.kind === "connection_intent") return false;
   if (interaction.kind === "request_confirmation" && (interaction.payload.toolAction || interaction.payload.projectGitAuthorization)) return false;
   return interaction.payload.supersedeOnUserComment === true;
+}
+
+const INTERACTION_DETAILS_MARKDOWN_MAX_LENGTH = 20_000;
+const QUESTION_SET_DESCRIPTION_MAX_LENGTH = 100_000;
+
+function autolinkCreateInteractionPayloadPrRefs(
+  payload: CreateIssueThreadInteraction["payload"],
+  actor: InteractionActor,
+): CreateIssueThreadInteraction["payload"] {
+  if (!hasAgentOnlyAuthorship(actor.agentId, actor.userId)) return payload;
+
+  let changed = false;
+  const next: Record<string, unknown> = { ...payload };
+  if (typeof next.detailsMarkdown === "string") {
+    const detailsMarkdown = autolinkPrRefsWithinLimit(
+      next.detailsMarkdown,
+      INTERACTION_DETAILS_MARKDOWN_MAX_LENGTH,
+    );
+    if (detailsMarkdown !== next.detailsMarkdown) {
+      next.detailsMarkdown = detailsMarkdown;
+      changed = true;
+    }
+  }
+
+  const questionSet = next.questionSet;
+  if (questionSet && typeof questionSet === "object" && !Array.isArray(questionSet)) {
+    const questionSetRecord = questionSet as Record<string, unknown>;
+    if (typeof questionSetRecord.description === "string") {
+      const description = autolinkPrRefsWithinLimit(
+        questionSetRecord.description,
+        QUESTION_SET_DESCRIPTION_MAX_LENGTH,
+        "utf16",
+      );
+      if (description !== questionSetRecord.description) {
+        next.questionSet = { ...questionSetRecord, description };
+        changed = true;
+      }
+    }
+  }
+
+  return (changed ? next : payload) as CreateIssueThreadInteraction["payload"];
 }
 
 function normalizeCreateInteractionInput(
@@ -5286,6 +5344,7 @@ export function issueThreadInteractionService(
       const data = normalizeCreateInteractionInput(
         createIssueThreadInteractionSchema.parse(input),
       );
+      data.payload = autolinkCreateInteractionPayloadPrRefs(data.payload, actor);
       if (data.kind === "request_confirmation" && data.payload.projectGitAuthorization) {
         if (data.payload.toolAction || data.payload.secretProposal || data.payload.qualityReview || data.payload.target || data.addresseeAgentId)
           throw unprocessable("Project GitHub authorization requires its own human consent card");
@@ -5566,6 +5625,15 @@ export function issueThreadInteractionService(
           }
           if (data.addresseeUserId) {
             await assertInteractionAddresseeUserAvailable(tx as unknown as Db, issue, issueRow, data.addresseeUserId);
+          }
+          if (
+            options.enforceCardBluf &&
+            actor.agentId &&
+            !hasRequiredCardBluf(normalizedData)
+          ) {
+            throw unprocessable(CARD_BLUF_ERROR_MESSAGE, {
+              code: CARD_BLUF_ERROR_CODE,
+            });
           }
           if (
             data.kind === "ask_user_questions" &&
@@ -7037,6 +7105,7 @@ export function issueThreadInteractionService(
          * plan §2, Rule 10). This is cleanup only: a closed task is never woken.
          */
         allowClosedIssueForHuman?: boolean;
+        mergeTargetKey?: string;
       } = {},
     ) => {
       const humanActor = Boolean(actor.userId) && !actor.agentId && !actor.runId && !actor.systemId;
@@ -7058,6 +7127,14 @@ export function issueThreadInteractionService(
       }
       if (current.status !== "pending") throw interactionTerminalError(current);
 
+      const mergeWithdrawal = actor === githubMergeWithdrawalActor;
+      if (mergeWithdrawal) {
+        const payload = current.payload as RequestConfirmationInteraction["payload"];
+        if (current.kind !== "request_confirmation" || payload.target?.type !== "custom" ||
+            !mutationOptions.mergeTargetKey || payload.target.key !== mutationOptions.mergeTargetKey ||
+            payload.acceptLabel?.trim() !== "Merged") throw conflict("Merge confirmation changed");
+      }
+
       const reason = data.reason?.trim() || null;
       const now = new Date();
       // One transaction, linked tool action first: revoking pending/approved
@@ -7071,12 +7148,12 @@ export function issueThreadInteractionService(
       const updated = await db.transaction(async (tx) => {
         await assertInteractionRunWriteAllowed(tx as unknown as Db, issue, actor, [JSON.stringify(input)]);
         const [lockedIssue] = await tx.select({
-          id: issues.id, companyId: issues.companyId, status: issues.status,
+          id: issues.id, companyId: issues.companyId, status: issues.status, hiddenAt: issues.hiddenAt,
           reviewPolicy: issues.reviewPolicy, createdByAgentId: issues.createdByAgentId, createdByUserId: issues.createdByUserId,
         }).from(issues).where(and(eq(issues.id, issue.id), eq(issues.companyId, issue.companyId))).for("update");
-        if (!lockedIssue) throw notFound("Issue not found");
+        if (!lockedIssue || (mergeWithdrawal && lockedIssue.hiddenAt)) throw notFound("Issue not found");
         if (!(mutationOptions.allowClosedIssueForHuman && humanActor)) assertIssueOpenForInteractionResolution(lockedIssue);
-        if (lockedIssue.status === "in_review" && isRequestConfirmationLikeKind(current.kind)
+        if (!mergeWithdrawal && lockedIssue.status === "in_review" && isRequestConfirmationLikeKind(current.kind)
           && await isIssueReviewVerdictInteraction(tx as unknown as Db, { issue: lockedIssue, interaction: current })) {
           const verdictActor = actor.agentId ? { type: "agent" as const, id: actor.agentId }
             : actor.userId ? { type: "user" as const, id: actor.userId } : null;
@@ -7134,6 +7211,7 @@ export function issueThreadInteractionService(
             and(
               eq(issueThreadInteractions.id, interactionId),
               eq(issueThreadInteractions.status, "pending"),
+              mergeWithdrawal ? eq(issueThreadInteractions.payload, current.payload) : undefined,
             ),
           )
           .returning();

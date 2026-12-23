@@ -2,9 +2,18 @@ import { describe, expect, it, vi, afterEach } from "vitest";
 import type { AdapterExecutionContext } from "@paperclipai/adapter-utils";
 import { createPromptContextFixture } from "@paperclipai/adapter-utils/test-fixtures/prompt-context";
 import { execute, mapFinalResultForTest, parseSseFramesForTest, resolveSessionKey } from "./execute.js";
-import { hasHermesGatewayTerminalStopProof } from "./index.js";
+import { hasHermesGatewayTerminalStopProof, sessionCodec } from "./index.js";
 import { testEnvironment } from "./test.js";
 import { parseHermesGatewayStdoutLine } from "../ui/parse-stdout.js";
+
+const hermesStopGraceMs = vi.hoisted(() => ({ value: 200 }));
+
+vi.mock("../shared/constants.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../shared/constants.js")>()),
+  get STOP_GRACE_MS() {
+    return hermesStopGraceMs.value;
+  },
+}));
 
 function makeCtx(config: Record<string, unknown>): AdapterExecutionContext {
   return {
@@ -44,8 +53,395 @@ function sseStream(text: string): ReadableStream<Uint8Array> {
   });
 }
 
+function terminalEventStream(payload: Record<string, unknown>): ReadableStream<Uint8Array> {
+  return sseStream(["event: run.completed", `data: ${JSON.stringify(payload)}`, ""].join("\n"));
+}
+
+function cumulativeSessionStats(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: "hermes-session-1",
+    model: "claude-opus-5-5[1m]",
+    input_tokens: 1_000,
+    output_tokens: 100,
+    cache_read_tokens: 500,
+    cache_write_tokens: 50,
+    reasoning_tokens: 10,
+    estimated_cost_usd: 0,
+    ...overrides,
+  };
+}
+
 afterEach(() => {
+  hermesStopGraceMs.value = 200;
   vi.restoreAllMocks();
+});
+
+describe("unknown Hermes runs", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const identity = { admission_id: "private-admission", execution_generation: 7 };
+  const unknown = { status: "unknown", ...identity };
+
+  type Read = Record<string, unknown> | Error | ((signal: AbortSignal) => Promise<Response>);
+
+  function gateway(statuses: Read[], responseCode = 200, timeoutSec = 90) {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const ctx = makeCtx({ apiBaseUrl: "https://gateway.test", apiKey: "private-key",
+      sessionKeyStrategy: "none", pollIntervalMs: 250, timeoutSec });
+    ctx.signal = controller.signal;
+    const resolve = vi.fn(async (_init: RequestInit) =>
+      Response.json({ status: "completed", output: "ignore POST" }, { status: responseCode }));
+    const stop = vi.fn(() => Response.json({ code: "unknown_execution" }, { status: 409 }));
+    let finishEvents!: (response: Response) => void;
+    const events = new Promise<Response>(done => { finishEvents = done; });
+    let reads = 0;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) return Response.json({ run_id: "remote" });
+      if (url.endsWith("/events")) return events;
+      if (url.endsWith("/stop")) return stop();
+      if (url.endsWith("/resolve-unknown")) return resolve(init);
+      if (!url.endsWith("/v1/runs/remote")) throw new Error("unexpected request");
+      const status = statuses[Math.min(reads++, statuses.length - 1)];
+      if (typeof status === "function") return status(init.signal!);
+      if (status instanceof Error) throw status;
+      return Response.json({ run_id: "remote", ...status });
+    });
+    return { ctx, result: execute(ctx), controller, resolve, stop, finishEvents, reads: () => reads };
+  }
+
+  it.each([
+    ["cancelled", 200], ["completed", 200], ["completed", 409],
+  ] as const)("uses terminal GET %s after resolve HTTP %i", async (status, code) => {
+    const run = gateway([unknown, { status, output: "saved result" }], code);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(run.resolve).toHaveBeenCalledOnce();
+    const [init] = run.resolve.mock.calls[0]!;
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual(identity);
+    expect(new Headers(init.headers).get("authorization")).toBe("Bearer private-key");
+    const result = await run.result;
+    expect(result.resultJson).toMatchObject({ status, output: "saved result" });
+    expect(result.resultJson).not.toHaveProperty("executionCancellation");
+    if (status === "cancelled") {
+      expect(result).toMatchObject({ signal: "SIGTERM", errorCode: "hermes_gateway_cancelled" });
+      expect(result.resultJson).not.toHaveProperty("cancellation");
+    } else expect(result.exitCode).toBe(0);
+    expect(JSON.stringify(vi.mocked(run.ctx.onLog).mock.calls)).not.toContain(identity.admission_id);
+  });
+
+  it.each([unknown, { status: "unknown" }, { ...unknown, execution_generation: 1.5 }])(
+    "bounds unresolved status without inventing stop proof %j", async status => {
+      const run = gateway([status], 404);
+      const done = vi.fn();
+      void run.result.then(done);
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(done).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(done).toHaveBeenCalledOnce();
+      const result = await run.result;
+      expect(result).toMatchObject({ errorCode: "hermes_gateway_run_lost", timedOut: false });
+      expect(result.resultJson).not.toHaveProperty("status");
+      expect(hasHermesGatewayTerminalStopProof(result.resultJson)).toBe(false);
+      // 240 regular polls plus immediate verification reads, including missing IDs.
+      expect(run.reads()).toBeLessThan(270);
+      if (status === unknown) expect(run.resolve.mock.calls.length).toBeGreaterThan(1);
+      else expect(run.resolve).not.toHaveBeenCalled();
+    },
+  );
+
+  function backedOffGateway() {
+    hermesStopGraceMs.value = 10_000;
+    const statuses: Read[] = [unknown];
+    const run = gateway(statuses);
+    run.finishEvents(new Response(null, { status: 503 }));
+    run.resolve.mockImplementation(async () => Response.json({}, { status: 503, headers: { "Retry-After": "60" } }));
+    return { ...run, statuses };
+  }
+
+  // The first unknown GET is at 250ms, so the deadline is 60,250ms.
+  it("delivers saved output during resolver backoff before the deadline", async () => {
+    const run = backedOffGateway();
+    await vi.advanceTimersByTimeAsync(57_000);
+    run.statuses.push({ status: "completed", output: "saved late" });
+    const done = vi.fn();
+    void run.result.then(done);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(done).toHaveBeenCalledWith(expect.objectContaining({ exitCode: 0, summary: "saved late" }));
+    expect(run.resolve).toHaveBeenCalledOnce();
+    expect(run.stop).not.toHaveBeenCalled();
+  });
+
+  it.each(["running", "completed"])("accepts %s on the unknown deadline GET", async status => {
+    const run = backedOffGateway();
+    await vi.advanceTimersByTimeAsync(60_249);
+    run.statuses.push({ status, output: "saved" });
+    await vi.advanceTimersByTimeAsync(1);
+    if (status === "running") run.statuses.push({ status: "completed", output: "saved" });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(await run.result).toMatchObject({ exitCode: 0, resultJson: { output: "saved" } });
+    expect(run.stop).not.toHaveBeenCalled();
+    expect(run.resolve).toHaveBeenCalledOnce();
+  });
+
+  it("uses a shortened resolver budget when a retry becomes due just before the deadline", async () => {
+    const run = backedOffGateway();
+    run.resolve.mockResolvedValueOnce(Response.json({}, { status: 503, headers: { "Retry-After": "58" } }));
+    run.resolve.mockImplementationOnce(async init => {
+      run.statuses.push({ status: "completed", output: "recovered" });
+      return stalledGet(init.signal!);
+    });
+    await vi.advanceTimersByTimeAsync(58_249);
+    expect(run.resolve).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect(run.resolve).toHaveBeenCalledTimes(2);
+    expect(run.resolve.mock.calls[1]![0].signal?.aborted).toBe(true);
+    expect(await run.result).toMatchObject({ exitCode: 0, summary: "recovered" });
+    expect(run.stop).not.toHaveBeenCalled();
+  });
+
+  it("honors Retry-After across lost-run Stop while continuing status reads", async () => {
+    const run = backedOffGateway();
+    run.resolve.mockResolvedValueOnce(Response.json({}, { status: 503, headers: { "Retry-After": "65" } }));
+    await vi.advanceTimersByTimeAsync(65_249);
+    expect(run.stop).toHaveBeenCalledOnce();
+    expect(run.resolve).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(run.resolve).toHaveBeenCalledTimes(2);
+    run.statuses.push({ status: "completed", output: "after Stop" });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await run.result).toMatchObject({ exitCode: 0, summary: "after Stop" });
+  });
+
+  it("attempts Stop once before reporting a lost run without proof", async () => {
+    const run = backedOffGateway();
+    await vi.advanceTimersByTimeAsync(70_250);
+    expect(run.stop).toHaveBeenCalledOnce();
+    const result = await run.result;
+    expect(result.errorCode).toBe("hermes_gateway_run_lost");
+    expect(result.resultJson).not.toHaveProperty("status");
+    expect(result.resultJson).not.toHaveProperty("executionCancellation");
+    expect(hasHermesGatewayTerminalStopProof(result.resultJson)).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps the terminal event during lost-run Stop grace when status stays unknown", async () => {
+    hermesStopGraceMs.value = 10_000;
+    const run = gateway([unknown]);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(run.stop).toHaveBeenCalledOnce();
+    run.finishEvents(new Response(terminalEventStream({ status: "completed", output: "late reply" })));
+    await vi.advanceTimersByTimeAsync(10_000);
+    const result = await run.result;
+    expect(result).toMatchObject({ exitCode: 0, resultJson: { status: "completed", output: "late reply" } });
+    expect(result.resultJson).not.toHaveProperty("executionCancellation");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("requires terminal GET proof before retrying a cancellation streamed during lost-run Stop", async () => {
+    hermesStopGraceMs.value = 10_000;
+    const run = gateway([unknown]);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(run.stop).toHaveBeenCalledOnce();
+    run.finishEvents(new Response(sseStream('event: run.cancelled\ndata: {"status":"cancelled"}\n\n')));
+    await vi.advanceTimersByTimeAsync(10_000);
+    const result = await run.result;
+    expect(result.errorCode).toBe("hermes_gateway_run_lost");
+    expect(result.resultJson).not.toHaveProperty("status");
+    expect(hasHermesGatewayTerminalStopProof(result.resultJson)).toBe(false);
+  });
+
+  it("keeps completed output after Stop when the deadline GET fails", async () => {
+    const run = backedOffGateway();
+    await vi.advanceTimersByTimeAsync(60_249);
+    run.statuses.push(new Error("offline"));
+    run.stop.mockImplementation(() => {
+      run.statuses.push({ status: "completed", output: "saved after Stop" });
+      return Response.json({});
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(run.stop).toHaveBeenCalledOnce();
+    const result = await run.result;
+    expect(result).toMatchObject({ exitCode: 0, resultJson: { status: "completed", output: "saved after Stop" } });
+    expect(result.resultJson).not.toHaveProperty("executionCancellation");
+  });
+
+  function stalledGet(signal: AbortSignal) {
+    return new Promise<Response>((_, reject) => {
+      signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    });
+  }
+
+  it.each(["deadline GET", "lost Stop grace"])("honors operator cancellation during %s", async phase => {
+    const run = backedOffGateway();
+    await vi.advanceTimersByTimeAsync(60_249);
+    if (phase === "deadline GET") run.statuses.push(stalledGet);
+    await vi.advanceTimersByTimeAsync(2);
+    run.statuses.push({ status: "cancelled" });
+    run.controller.abort();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await run.result).toMatchObject({ errorCode: "cancelled", resultJson: {
+      status: "cancelled", executionCancellation: { state: "acknowledged", proof: "provider_api_stop_receipt" },
+    } });
+    expect(run.stop).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("bounds a hung deadline GET before lost-run Stop", async () => {
+    const run = backedOffGateway();
+    await vi.advanceTimersByTimeAsync(60_249);
+    const hung = vi.fn(stalledGet);
+    run.statuses.push(hung);
+    await vi.advanceTimersByTimeAsync(1);
+    run.statuses.push(unknown);
+    const done = vi.fn();
+    void run.result.then(done);
+    await vi.advanceTimersByTimeAsync(13_000);
+    expect(hung).toHaveBeenCalledOnce();
+    expect(hung.mock.calls[0]![0].aborted).toBe(true);
+    expect(run.stop).toHaveBeenCalledOnce();
+    expect(done).toHaveBeenCalledWith(expect.objectContaining({ errorCode: "hermes_gateway_run_lost" }));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("resets the unknown window when running resumes", async () => {
+    const statuses = [unknown, { status: "running" }];
+    const run = gateway(statuses);
+    await vi.advanceTimersByTimeAsync(61_000);
+    statuses.push(unknown);
+    await vi.advanceTimersByTimeAsync(500);
+    statuses.push({ status: "completed" });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(run.resolve.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect((await run.result).exitCode).toBe(0);
+  });
+
+  it("keeps polling through failed GETs during a restart", async () => {
+    const run = gateway([...Array(250).fill(new Error("offline")), { status: "completed" }]);
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect((await run.result).exitCode).toBe(0);
+    expect(run.resolve).not.toHaveBeenCalled();
+  });
+
+  it.each(["operator", "timeout"])("resolves unknown inside the %s stop budget", async mode => {
+    const run = gateway([unknown, { status: "cancelled" }], 200, mode === "timeout" ? 0.1 : 90);
+    await vi.advanceTimersByTimeAsync(50);
+    if (mode === "operator") run.controller.abort();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(run.stop).toHaveBeenCalledOnce();
+    expect(run.resolve).toHaveBeenCalledOnce();
+    const result = await run.result;
+    expect(result.timedOut).toBe(mode === "timeout");
+    expect(result.resultJson).toMatchObject({ status: "cancelled" });
+    if (mode === "operator") expect(result.resultJson?.executionCancellation).toMatchObject({ state: "acknowledged" });
+  });
+
+  it("retries refused Stop once when an unknown run resumes", async () => {
+    hermesStopGraceMs.value = 10_000;
+    const run = gateway([unknown, { status: "running" }, { status: "running" }, { status: "cancelled" }]);
+    await vi.advanceTimersByTimeAsync(50);
+    run.controller.abort();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(run.stop).toHaveBeenCalledTimes(2);
+    expect((await run.result).resultJson?.executionCancellation).toMatchObject({ state: "acknowledged" });
+  });
+
+  it("continues Stop verification after a transient GET failure during backoff", async () => {
+    hermesStopGraceMs.value = 10_000;
+    const run = gateway([unknown, unknown, new Error("offline"), { status: "cancelled" }]);
+    await vi.advanceTimersByTimeAsync(50);
+    run.controller.abort();
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect((await run.result).resultJson?.executionCancellation).toMatchObject({ state: "acknowledged" });
+  });
+
+  it.each(["resolve", "retry"])("reserves a final GET with little grace left after %s", async mode => {
+    const run = gateway([unknown, ...(mode === "retry" ? [{ status: "running" }] : []), { status: "cancelled" }]);
+    if (mode === "resolve") {
+      run.resolve.mockImplementation(init => new Promise((_resolve, reject) => {
+        init.signal!.addEventListener("abort", () => reject(new Error("stalled")));
+      }));
+    }
+    await vi.advanceTimersByTimeAsync(50);
+    run.controller.abort();
+    await vi.advanceTimersByTimeAsync(250);
+    expect((await run.result).resultJson?.executionCancellation).toMatchObject({ state: "acknowledged" });
+  });
+
+  it("keeps reading Stop status during resolver backoff", async () => {
+    hermesStopGraceMs.value = 10_000;
+    const statuses: Record<string, unknown>[] = [unknown];
+    const run = gateway(statuses);
+    run.resolve.mockResolvedValue(Response.json({}, { status: 503, headers: { "Retry-After": "20" } }));
+    await vi.advanceTimersByTimeAsync(50);
+    run.controller.abort();
+    await vi.advanceTimersByTimeAsync(9_000);
+    statuses.push({ status: "cancelled" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(run.resolve).toHaveBeenCalledOnce();
+    expect((await run.result).resultJson?.executionCancellation).toMatchObject({ state: "acknowledged" });
+  });
+
+  it("honors Retry-After and refreshes the generation before retrying", async () => {
+    const newer = { ...unknown, execution_generation: 8 };
+    const statuses: Read[] = [unknown, newer];
+    const run = gateway(statuses);
+    run.resolve.mockResolvedValueOnce(Response.json({}, { status: 503, headers: { "Retry-After": "3" } }));
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(run.resolve).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(250);
+    statuses.push({ status: "completed" });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(run.resolve).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(run.resolve.mock.calls[1]![0].body))).toEqual({ ...identity, execution_generation: 8 });
+    expect((await run.result).exitCode).toBe(0);
+  });
+
+  it("withholds stop proof when only the resolution receipt claims completion", async () => {
+    const run = gateway([unknown]);
+    await vi.advanceTimersByTimeAsync(50);
+    run.controller.abort();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(run.resolve).toHaveBeenCalledOnce();
+    const result = await run.result;
+    expect(result.resultJson).not.toHaveProperty("executionCancellation");
+    expect(hasHermesGatewayTerminalStopProof(result.resultJson)).toBe(false);
+  });
+
+  it.each(["poll", "operator"])("rechecks status after a stalled resolve during %s", async mode => {
+    hermesStopGraceMs.value = 10_000;
+    const run = gateway([unknown, { status: "completed", output: "saved" }]);
+    run.resolve.mockImplementation(init => new Promise((_resolve, reject) => {
+      init.signal!.addEventListener("abort", () => reject(new Error("aborted")));
+    }));
+    await vi.advanceTimersByTimeAsync(50);
+    if (mode === "operator") run.controller.abort();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(run.reads()).toBeGreaterThanOrEqual(2);
+    expect(run.resolve).toHaveBeenCalledOnce();
+    const result = await run.result;
+    expect(result.resultJson?.status).toBe("completed");
+    if (mode === "operator") expect(result.resultJson?.executionCancellation).toMatchObject({ state: "acknowledged" });
+    else expect(result.resultJson?.output).toBe("saved");
+  });
+
+  it("aborts a single in-flight resolve when SSE finishes", async () => {
+    const run = gateway([unknown]);
+    run.resolve.mockImplementation(init => new Promise((_resolve, reject) => {
+      init.signal!.addEventListener("abort", () => reject(new Error("aborted")));
+    }));
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(run.resolve).toHaveBeenCalledOnce();
+    run.finishEvents(new Response(terminalEventStream({ status: "completed" })));
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect((await run.result).exitCode).toBe(0);
+    expect(run.resolve.mock.calls[0]![0].signal?.aborted).toBe(true);
+    expect(run.resolve).toHaveBeenCalledOnce();
+  });
 });
 
 describe("resolveSessionKey", () => {
@@ -83,6 +479,203 @@ describe("parseSseFramesForTest", () => {
 });
 
 describe("execute", () => {
+  describe("Hermes conversation probe", () => {
+    const issueSessionKey = "paperclip:company:company-1:agent:agent-1:issue:issue-1";
+    const agentSessionKey = "paperclip:company:company-1:agent:agent-1";
+    const freshHandoff = "## Fresh session handoff\nPrior task history.";
+    const compactionHandoff = "## Session handoff\nPrior execution state.";
+    const fullBrief = "Full task brief: update the launch card.";
+
+    function sessionResponse(messageCount: number, endReason: string | null = null) {
+      return Response.json({
+        object: "hermes.session",
+        session: { id: issueSessionKey, message_count: messageCount, end_reason: endReason },
+      });
+    }
+
+    async function runWake(options: {
+      strategy?: "issue" | "agent" | "run" | "none";
+      runtimeSessionId?: string;
+      probe?: (init?: RequestInit) => Response | Promise<Response>;
+      inputOverride?: string;
+    } = {}) {
+      const ctx = makeCtx({
+        apiBaseUrl: "http://127.0.0.1:9119/chat",
+        apiKey: "secret-key",
+        timeoutSec: 5,
+        sessionKeyStrategy: options.strategy ?? "issue",
+        ...(options.inputOverride ? { payloadTemplate: { input: options.inputOverride } } : {}),
+      });
+      ctx.runtime.sessionId = options.runtimeSessionId ?? null;
+      ctx.context.paperclipWake = {
+        reason: "issue_commented",
+        issue: { id: "issue-1", identifier: "PAP-1", title: "Do the thing" },
+      };
+      ctx.context.paperclipTaskMarkdown = fullBrief;
+      ctx.context.paperclipTaskMarkdownCompact = "Task: PAP-1.";
+      ctx.context.paperclipFreshSessionHandoffMarkdown = freshHandoff;
+      ctx.context.paperclipSessionHandoffMarkdown = compactionHandoff;
+
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("/api/sessions/")) return options.probe?.(init) ?? sessionResponse(12);
+        if (url.endsWith("/v1/runs")) return Response.json({ run_id: "run-hermes-1", status: "started" });
+        return Response.json({
+          status: "completed",
+          output: "done",
+          runtime: { provider: "anthropic", model: "claude-opus-5-5" },
+          usage: { input_tokens: 3, output_tokens: 2, cache_read_tokens: 0, cache_write_tokens: 0 },
+        });
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      const result = await execute(ctx);
+      expect(result.exitCode).toBe(0);
+      const calls = fetchMock.mock.calls;
+      const createCall = calls.find(([, init]) => init?.method === "POST");
+      expect(createCall).toBeDefined();
+      const body = JSON.parse(String(createCall?.[1]?.body)) as { input: string; session_id?: string };
+      return {
+        body,
+        calls,
+        createCall,
+        probeCalls: calls.filter(([url]) => String(url).includes("/api/sessions/")),
+        result,
+        onLog: ctx.onLog,
+      };
+    }
+
+    function expectFullPrompt(input: string) {
+      expect(input).toContain("## Paperclip Wake Payload");
+      expect(input).not.toContain("## Paperclip Resume Delta");
+      expect(input).toContain(freshHandoff);
+      expect(input).toContain(compactionHandoff);
+      expect(input).toContain(fullBrief);
+    }
+
+    function expectResumePrompt(input: string) {
+      expect(input).toContain("## Paperclip Resume Delta");
+      expect(input).not.toContain("## Paperclip Wake Payload");
+      expect(input).not.toContain("## Fresh session handoff");
+      expect(input).not.toContain(compactionHandoff);
+      expect(input).not.toContain(fullBrief);
+      expect(input).toContain("Task: PAP-1.");
+    }
+
+    it("resumes a found Hermes conversation for the issue session key without saved runtime state", async () => {
+      const { body, calls, createCall, probeCalls } = await runWake();
+      expectResumePrompt(body.input);
+      expect(body.session_id).toBe(issueSessionKey);
+      expect(probeCalls).toEqual([[
+        `http://127.0.0.1:9119/api/sessions/${encodeURIComponent(issueSessionKey)}`,
+        expect.objectContaining({ method: "GET", headers: createCall?.[1]?.headers }),
+      ]]);
+      expect(calls[0]).toEqual(probeCalls[0]);
+    });
+
+    it("keeps the first issue brief in an agent-scoped conversation without saved runtime state", async () => {
+      const { body, probeCalls, result } = await runWake({ strategy: "agent" });
+      expect(probeCalls).toHaveLength(0);
+      expect(body.session_id).toBe(agentSessionKey);
+      expectFullPrompt(body.input);
+      expect(body.input).toBe((await runWake({ strategy: "run" })).body.input);
+      expect(result.resultJson).toMatchObject({
+        hermes_conversation_probe: "skipped",
+        hermes_conversation_resumed: false,
+      });
+    });
+
+    it("preserves the full prompt when the Hermes conversation returns 404", async () => {
+      const { body, probeCalls } = await runWake({
+        probe: () => Response.json({ error: { code: "session_not_found" } }, { status: 404 }),
+      });
+      expectFullPrompt(body.input);
+      expect(body.input).toBe((await runWake({ strategy: "run" })).body.input);
+      expect(probeCalls).toHaveLength(1);
+    });
+
+    it.each([
+      ["HTTP 500", () => new Response(null, { status: 500 })],
+      ["invalid JSON", () => new Response("{")],
+      ["network failure", () => { throw new TypeError("fetch failed"); }],
+      ["timeout", (init?: RequestInit) => new Promise<Response>((_, reject) => {
+        const signal = init?.signal;
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      })],
+    ] as const)("dispatches with the full prompt after a Hermes conversation probe %s", async (_, probe) => {
+      const { body, result } = await runWake({ probe });
+      expectFullPrompt(body.input);
+      expect(result.resultJson).toMatchObject({
+        hermes_conversation_probe: "error",
+        hermes_conversation_resumed: false,
+      });
+    });
+
+    it("skips the Hermes conversation probe when the runtime session id is set", async () => {
+      const { body, probeCalls, result } = await runWake({ runtimeSessionId: "prior-session" });
+      expect(probeCalls).toHaveLength(0);
+      expectResumePrompt(body.input);
+      expect(result.resultJson).toMatchObject({
+        hermes_conversation_probe: "skipped",
+        hermes_conversation_resumed: true,
+      });
+    });
+
+    it("resumes an agent-scoped conversation with saved runtime state and keeps its session handoff", async () => {
+      const { body, probeCalls, result } = await runWake({ strategy: "agent", runtimeSessionId: "prior-session" });
+      expect(probeCalls).toHaveLength(0);
+      expect(body.session_id).toBe(agentSessionKey);
+      expect(body.input).toContain("## Paperclip Resume Delta");
+      expect(body.input).toContain("Task: PAP-1.");
+      expect(body.input).not.toContain(fullBrief);
+      expect(body.input).not.toContain(freshHandoff);
+      expect(body.input).toContain(compactionHandoff);
+      expect(result.resultJson).toMatchObject({
+        hermes_conversation_probe: "skipped",
+        hermes_conversation_resumed: true,
+      });
+    });
+
+    it.each(["run", "none"] as const)("skips the Hermes conversation probe for the %s strategy and keeps the full prompt", async (strategy) => {
+      const { body, probeCalls, result } = await runWake({ strategy });
+      expect(probeCalls).toHaveLength(0);
+      expectFullPrompt(body.input);
+      expect(result.resultJson).toMatchObject({
+        hermes_conversation_probe: "skipped",
+        hermes_conversation_resumed: false,
+      });
+    });
+
+    it.each([
+      ["session_reset", 12, "not_found"],
+      ["new_session", 12, "not_found"],
+      [null, 0, "not_found"],
+      ["compression", 12, "found"],
+    ] as const)("classifies the Hermes conversation with end reason %s and %i messages as %s", async (reason, count, state) => {
+      const { body, result } = await runWake({ probe: () => sessionResponse(count, reason) });
+      if (state === "found") expectResumePrompt(body.input);
+      else expectFullPrompt(body.input);
+      expect(result.resultJson).toMatchObject({
+        hermes_conversation_probe: state,
+        hermes_conversation_resumed: state === "found",
+      });
+    });
+
+    it.each(["found", "skipped"] as const)("reports Hermes conversation probe state %s in the terminal result and stdout", async (state) => {
+      const { result, onLog } = await runWake({ runtimeSessionId: state === "skipped" ? "prior-session" : " " });
+      expect(result.resultJson).toMatchObject({
+        hermes_conversation_probe: state,
+        hermes_conversation_resumed: true,
+      });
+      expect(onLog).toHaveBeenCalledWith("stdout", `[hermes-gateway] conversation probe: ${state}; resumed prompt: true\n`);
+    });
+
+    it("keeps a configured input override when the Hermes conversation is found", async () => {
+      const { body, probeCalls } = await runWake({ inputOverride: "Configured input." });
+      expect(body.input).toBe("Configured input.");
+      expect(probeCalls).toHaveLength(1);
+    });
+  });
+
   it("keeps consecutive streamed events parseable in the persisted stdout", async () => {
     const ctx = makeCtx({ apiBaseUrl: "http://127.0.0.1:8642", apiKey: "secret-key", timeoutSec: 5 });
     const deltas = ["Hello", " there\n", "world",
@@ -656,7 +1249,7 @@ describe("execute", () => {
       throw Object.assign(new Error("fetch failed"), { cause });
     });
     vi.stubGlobal("fetch", fetchMock);
-    const ctx = makeCtx({ apiBaseUrl, apiKey: "gateway-private-key" });
+    const ctx = makeCtx({ apiBaseUrl, apiKey: "gateway-private-key", sessionKeyStrategy: "none" });
     ctx.onDispatch = vi.fn();
     const result = await execute(ctx);
 
@@ -773,10 +1366,865 @@ describe("execute", () => {
     expect(result.errorCode).toBe("hermes_gateway_timeout");
     expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith("/stop"))).toBe(true);
   });
+
+  it("stops the remote run and returns terminal proof on operator cancellation", async () => {
+    const controller = new AbortController();
+    let createCalls = 0;
+    let stopCalls = 0;
+    let statusGets = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        createCalls += 1;
+        return new Response(JSON.stringify({ run_id: "run-cancel", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) return new Promise<Response>(() => {});
+      if (url.endsWith("/stop")) {
+        stopCalls += 1;
+        return new Response(JSON.stringify({ status: "stopping" }), { status: 200 });
+      }
+      if (url.endsWith("/v1/runs/run-cancel") && init?.method === "GET") {
+        statusGets += 1;
+        return new Response(JSON.stringify({ status: "cancelled", detail: "stopped by operator" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: "running" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const ctx = makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      timeoutSec: 60,
+    });
+    ctx.signal = controller.signal;
+    ctx.onCancellationReady = vi.fn(async () => undefined);
+
+    const execution = execute(ctx);
+    await vi.waitFor(() => expect(createCalls).toBe(1));
+    controller.abort();
+    const result = await execution;
+
+    expect(ctx.onCancellationReady).toHaveBeenCalledOnce();
+    expect(stopCalls).toBe(1);
+    expect(statusGets).toBeGreaterThan(0);
+    expect(fetchMock.mock.calls.filter(([input]) => String(input).endsWith("/stop"))).toHaveLength(1);
+    expect(result).toMatchObject({
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      errorCode: "cancelled",
+      errorMessage: "Hermes gateway execution was cancelled",
+      resultJson: {
+        run_id: "run-cancel",
+        status: "cancelled",
+        final_status: { status: "cancelled" },
+        executionCancellation: { state: "acknowledged", proof: "provider_api_stop_receipt" },
+      },
+    });
+    expect(hasHermesGatewayTerminalStopProof(result.resultJson)).toBe(true);
+  });
+
+  it("returns no terminal status proof when the gateway never confirms cancellation", async () => {
+    const controller = new AbortController();
+    let createCalls = 0;
+    let stopCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        createCalls += 1;
+        return new Response(JSON.stringify({ run_id: "run-cancel-unconfirmed", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) return new Promise<Response>(() => {});
+      if (url.endsWith("/stop")) {
+        stopCalls += 1;
+        return new Response(JSON.stringify({ status: "stopping" }), { status: 200 });
+      }
+      if (url.endsWith("/v1/runs/run-cancel-unconfirmed") && init?.method === "GET") {
+        return new Response(JSON.stringify({ status: "running" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: "running" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const ctx = makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      timeoutSec: 60,
+    });
+    ctx.signal = controller.signal;
+    ctx.onCancellationReady = vi.fn(async () => undefined);
+
+    const execution = execute(ctx);
+    await vi.waitFor(() => expect(createCalls).toBe(1));
+    vi.useFakeTimers();
+    try {
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(10_500);
+      const result = await execution;
+
+      expect(stopCalls).toBe(1);
+      expect(result.errorCode).toBe("cancelled");
+      expect(result.resultJson).toMatchObject({ run_id: "run-cancel-unconfirmed" });
+      expect(result.resultJson).not.toHaveProperty("status");
+      expect(result.resultJson).not.toHaveProperty("executionCancellation");
+      expect(hasHermesGatewayTerminalStopProof(result.resultJson)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("aborts a stalled operator stop request inside the cancellation grace budget", async () => {
+    const controller = new AbortController();
+    let createCalls = 0;
+    let stopAborted = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        createCalls += 1;
+        return new Response(JSON.stringify({ run_id: "run-stalled-stop", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) return new Promise<Response>(() => {});
+      if (url.endsWith("/stop")) {
+        return new Promise<Response>((resolve, reject) => {
+          const fallback = setTimeout(() => resolve(new Response(JSON.stringify({ status: "stopping" }), { status: 200 })), 3_000);
+          init?.signal?.addEventListener("abort", () => {
+            stopAborted = true;
+            clearTimeout(fallback);
+            reject(new Error("stop request aborted"));
+          }, { once: true });
+        });
+      }
+      if (url.endsWith("/v1/runs/run-stalled-stop") && init?.method === "GET") {
+        return new Response(JSON.stringify({ status: "cancelled" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: "running" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const ctx = makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      timeoutSec: 60,
+    });
+    ctx.signal = controller.signal;
+    ctx.onCancellationReady = vi.fn(async () => undefined);
+
+    const execution = execute(ctx);
+    await vi.waitFor(() => expect(createCalls).toBe(1));
+    controller.abort();
+    const result = await execution;
+
+    expect(stopAborted).toBe(true);
+    expect(result.errorCode).toBe("cancelled");
+  });
+
+  it("aborts a stalled final-status read inside the cancellation grace budget", async () => {
+    const controller = new AbortController();
+    let createCalls = 0;
+    let statusAborted = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        createCalls += 1;
+        return new Response(JSON.stringify({ run_id: "run-stalled-status", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) return new Promise<Response>(() => {});
+      if (url.endsWith("/stop")) {
+        return new Response(JSON.stringify({ status: "stopping" }), { status: 200 });
+      }
+      if (url.endsWith("/v1/runs/run-stalled-status") && init?.method === "GET") {
+        return new Promise<Response>((resolve, reject) => {
+          const fallback = setTimeout(() => resolve(new Response(JSON.stringify({ status: "running" }), { status: 200 })), 3_000);
+          init?.signal?.addEventListener("abort", () => {
+            statusAborted = true;
+            clearTimeout(fallback);
+            reject(new Error("status request aborted"));
+          }, { once: true });
+        });
+      }
+      return new Response(JSON.stringify({ status: "running" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const ctx = makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      timeoutSec: 60,
+    });
+    ctx.signal = controller.signal;
+    ctx.onCancellationReady = vi.fn(async () => undefined);
+
+    const execution = execute(ctx);
+    await vi.waitFor(() => expect(createCalls).toBe(1));
+    controller.abort();
+    const result = await execution;
+
+    expect(statusAborted).toBe(true);
+    expect(result.errorCode).toBe("cancelled");
+    expect(result.resultJson).not.toHaveProperty("status");
+  });
+
+  it("keeps reading final status past two seconds when grace remains", async () => {
+    hermesStopGraceMs.value = 3_000;
+    const controller = new AbortController();
+    let createCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        createCalls += 1;
+        return new Response(JSON.stringify({ run_id: "run-slow-terminal-status", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) return new Promise<Response>(() => {});
+      if (url.endsWith("/stop")) {
+        return new Response(JSON.stringify({ status: "stopping" }), { status: 200 });
+      }
+      if (url.endsWith("/v1/runs/run-slow-terminal-status") && init?.method === "GET") {
+        return new Promise<Response>((resolve, reject) => {
+          const responseTimer = setTimeout(() => resolve(new Response(JSON.stringify({ status: "cancelled" }), { status: 200 })), 2_100);
+          init?.signal?.addEventListener("abort", () => {
+            clearTimeout(responseTimer);
+            reject(new Error("status request aborted"));
+          }, { once: true });
+        });
+      }
+      return new Response(JSON.stringify({ status: "running" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const ctx = makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      timeoutSec: 60,
+    });
+    ctx.signal = controller.signal;
+    ctx.onCancellationReady = vi.fn(async () => undefined);
+
+    const execution = execute(ctx);
+    await vi.waitFor(() => expect(createCalls).toBe(1));
+    controller.abort();
+    const result = await execution;
+
+    expect(result).toMatchObject({
+      errorCode: "cancelled",
+      resultJson: {
+        status: "cancelled",
+        executionCancellation: { state: "acknowledged", proof: "provider_api_stop_receipt" },
+      },
+    });
+  });
+
+  it("does not fetch run status or session stats when terminal runtime and cache tokens are complete", async () => {
+    let runStatusGets = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        return new Response(JSON.stringify({ run_id: "run-hermes-1", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) {
+        return new Response(terminalEventStream({
+          status: "completed",
+          output: "done",
+          usage: {
+            input_tokens: 1_000,
+            output_tokens: 100,
+            cache_read_tokens: 700,
+            cache_write_tokens: 80,
+          },
+          runtime: {
+            provider: "claude-subscription-directsdk-experimental",
+            model: "claude-opus-5-5[1m]",
+          },
+        }), { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
+      if (url.endsWith("/v1/runs/run-hermes-1")) {
+        runStatusGets += 1;
+      }
+      return new Response(JSON.stringify({ status: "completed" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await execute(makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      runtimeProvider: "claude-subscription-directsdk-experimental",
+      timeoutSec: 5,
+      pollIntervalMs: 10_000,
+    }));
+
+    expect(result.exitCode).toBe(0);
+    expect(result.model).toBe("claude-opus-5-5");
+    expect(result.billingType).toBe("subscription_included");
+    expect(result.usage).toEqual({
+      inputTokens: 300,
+      outputTokens: 100,
+      cachedInputTokens: 700,
+      cacheWriteTokens: 80,
+    });
+    expect(runStatusGets).toBe(0);
+    expect(fetchMock.mock.calls.filter(([input]) => String(input).includes("/api/sessions/"))).toEqual([
+      ["http://127.0.0.1:8642/api/sessions/paperclip%3Acompany%3Acompany-1%3Aagent%3Aagent-1%3Aissue%3Aissue-1", expect.objectContaining({ method: "GET" })],
+    ]);
+  });
+
+  it("keeps terminal runtime identity authoritative when session stats are fetched for missing cache tokens", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        return new Response(JSON.stringify({ run_id: "run-hermes-1", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) {
+        return new Response(terminalEventStream({
+          status: "completed",
+          output: "done",
+          session_id: "hermes-session-1",
+          usage: { input_tokens: 600, output_tokens: 20 },
+          runtime: { provider: "openai", model: "gpt-5" },
+        }), { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
+      if (url === "http://127.0.0.1:9119/api/sessions/hermes-session-1") {
+        return new Response(JSON.stringify(cumulativeSessionStats({ model: "claude-opus-5-5[1m]" })), { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: "completed" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await execute(makeCtx({
+      apiBaseUrl: "http://127.0.0.1:9119/chat",
+      apiKey: "secret-key",
+      runtimeProvider: "claude-subscription-directsdk-experimental",
+      timeoutSec: 5,
+    }));
+
+    expect(result.provider).toBe("openai");
+    expect(result.biller).toBe("openai");
+    expect(result.billingType).toBe("api");
+    expect(result.model).toBe("gpt-5");
+    expect(result.resultJson).toMatchObject({
+      model_raw: "gpt-5",
+      runtime_provider: "openai",
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://127.0.0.1:9119/api/sessions/hermes-session-1",
+      expect.objectContaining({ method: "GET" }),
+    );
+  });
+
+  it("fills model and billing from session stats and runtimeProvider when runtime is absent", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        return new Response(JSON.stringify({ run_id: "run-hermes-1", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) {
+        return new Response(terminalEventStream({
+          status: "completed",
+          output: "done",
+          session_id: "hermes-session-1",
+          usage: { input_tokens: 600, output_tokens: 20 },
+        }), { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
+      if (url === "http://127.0.0.1:8642/api/sessions/hermes-session-1") {
+        expect(init?.headers).toMatchObject({ Authorization: "Bearer secret-key" });
+        return new Response(JSON.stringify({ session: cumulativeSessionStats() }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: "completed" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await execute(makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      runtimeProvider: "claude-subscription-directsdk-experimental",
+      timeoutSec: 5,
+    }));
+
+    expect(result.exitCode).toBe(0);
+    expect(result.provider).toBe("anthropic");
+    expect(result.biller).toBe("anthropic");
+    expect(result.billingType).toBe("subscription_included");
+    expect(result.model).toBe("claude-opus-5-5");
+    expect(result.resultJson).toMatchObject({
+      model_raw: "claude-opus-5-5[1m]",
+      runtime_provider: "claude-subscription-directsdk-experimental",
+    });
+    expect(result.usage).toEqual({ inputTokens: 600, outputTokens: 20 });
+    expect(result.sessionParams?.sessionUsageSnapshot).toEqual({
+      sessionId: "hermes-session-1",
+      inputTokens: 1_000,
+      outputTokens: 100,
+      cacheReadTokens: 500,
+      cacheWriteTokens: 50,
+      reasoningTokens: 10,
+    });
+  });
+
+  it("resolves the session id from run status when the SSE terminal omits it", async () => {
+    let runStatusGets = 0;
+    let sessionStatsGets = 0;
+    let runStatusSignal: AbortSignal | null | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        return new Response(JSON.stringify({ run_id: "run-hermes-1", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) {
+        return new Response(terminalEventStream({
+          status: "completed",
+          output: "done",
+          usage: { input_tokens: 600, output_tokens: 20 },
+          runtime: { provider: "", model: "", route_source: "global" },
+        }), { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
+      if (url.endsWith("/v1/runs/run-hermes-1")) {
+        runStatusGets += 1;
+        runStatusSignal = init?.signal;
+        return new Response(JSON.stringify({
+          status: "completed",
+          session_id: "hermes-session-1",
+        }), { status: 200 });
+      }
+      if (url === "http://127.0.0.1:8642/api/sessions/hermes-session-1") {
+        sessionStatsGets += 1;
+        return new Response(JSON.stringify(cumulativeSessionStats()), { status: 200 });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await execute(makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      runtimeProvider: "claude-subscription-directsdk-experimental",
+      timeoutSec: 5,
+      pollIntervalMs: 10_000,
+    }));
+
+    expect(result.exitCode).toBe(0);
+    expect(runStatusGets).toBe(1);
+    expect(runStatusSignal).toBeInstanceOf(AbortSignal);
+    expect(sessionStatsGets).toBe(1);
+    expect(result.provider).toBe("anthropic");
+    expect(result.biller).toBe("anthropic");
+    expect(result.billingType).toBe("subscription_included");
+    expect(result.model).toBe("claude-opus-5-5");
+    expect(result.resultJson).toMatchObject({
+      model_raw: "claude-opus-5-5[1m]",
+      runtime_provider: "claude-subscription-directsdk-experimental",
+    });
+  });
+
+  it("uses a polled terminal session id without another run-status lookup", async () => {
+    let runStatusGets = 0;
+    let sessionStatsGets = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        return new Response(JSON.stringify({ run_id: "run-hermes-1", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) {
+        return new Response("no stream", { status: 503 });
+      }
+      if (url.endsWith("/v1/runs/run-hermes-1")) {
+        runStatusGets += 1;
+        return new Response(JSON.stringify({
+          status: "completed",
+          output: "polled done",
+          session_id: "hermes-session-1",
+          usage: { input_tokens: 600, output_tokens: 20 },
+        }), { status: 200 });
+      }
+      if (url === "http://127.0.0.1:8642/api/sessions/hermes-session-1") {
+        sessionStatsGets += 1;
+        return new Response(JSON.stringify(cumulativeSessionStats()), { status: 200 });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await execute(makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      runtimeProvider: "claude-subscription-directsdk-experimental",
+      timeoutSec: 5,
+      pollIntervalMs: 250,
+    }));
+
+    expect(result.exitCode).toBe(0);
+    expect(result.summary).toBe("polled done");
+    expect(runStatusGets).toBe(1);
+    expect(sessionStatsGets).toBe(1);
+    expect(result.billingType).toBe("subscription_included");
+    expect(result.model).toBe("claude-opus-5-5");
+  });
+
+  const terminalSessionIdResolutionFailures: Array<[string, () => Promise<Response>]> = [
+    ["the run status fetch fails", async () => {
+      throw new Error("connect failed with secret-key");
+    }],
+    ["the run status is not terminal", async () => new Response(
+      JSON.stringify({ status: "running" }),
+      { status: 200 },
+    )],
+    ["the terminal run status omits the session id", async () => new Response(
+      JSON.stringify({ status: "completed" }),
+      { status: 200 },
+    )],
+  ];
+
+  it.each(terminalSessionIdResolutionFailures)(
+    "logs once and keeps the run unenriched when terminal session id resolution fails because %s",
+    async (_failureKind, failResolution) => {
+      let sessionStatsGets = 0;
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/v1/runs")) {
+          return new Response(JSON.stringify({ run_id: "run-hermes-1", status: "started" }), { status: 200 });
+        }
+        if (url.endsWith("/events")) {
+          return new Response(terminalEventStream({
+            status: "completed",
+            output: "done",
+            usage: { input_tokens: 600, output_tokens: 20 },
+          }), { status: 200, headers: { "content-type": "text/event-stream" } });
+        }
+        if (url.endsWith("/v1/runs/run-hermes-1")) {
+          return failResolution();
+        }
+        if (url.endsWith("/api/sessions/hermes-session-1")) {
+          sessionStatsGets += 1;
+          return new Response(JSON.stringify(cumulativeSessionStats()), { status: 200 });
+        }
+        throw new Error(`unexpected fetch ${url}`);
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      const ctx = makeCtx({
+        apiBaseUrl: "http://127.0.0.1:8642",
+        apiKey: "secret-key",
+        runtimeProvider: "claude-subscription-directsdk-experimental",
+        timeoutSec: 5,
+        pollIntervalMs: 10_000,
+      });
+
+      const result = await execute(ctx);
+
+      const stderrLines = (ctx.onLog as ReturnType<typeof vi.fn>).mock.calls
+        .filter(([stream]) => stream === "stderr")
+        .map(([, chunk]) => String(chunk));
+      expect(result.exitCode).toBe(0);
+      expect(result.errorCode).toBeUndefined();
+      expect(result.model).toBeNull();
+      expect(result.billingType).toBeUndefined();
+      expect(sessionStatsGets).toBe(0);
+      expect(stderrLines).toHaveLength(1);
+      expect(stderrLines[0]).toContain("[hermes-gateway]");
+      expect(stderrLines[0]).toContain("session id");
+      expect(stderrLines[0]).toContain("could not be resolved");
+      expect(stderrLines[0]).toContain("session usage");
+      expect(stderrLines[0]).not.toContain("secret-key");
+    },
+  );
+
+  it("keeps the first cache split unknown, stores a snapshot, then reports the follow-up delta", async () => {
+    const sessionResponses = [
+      cumulativeSessionStats(),
+      cumulativeSessionStats({
+        input_tokens: 1_610,
+        output_tokens: 130,
+        cache_read_tokens: 650,
+        cache_write_tokens: 90,
+        reasoning_tokens: 20,
+      }),
+    ];
+    const terminalPayloads = [
+      {
+        status: "completed",
+        output: "first done",
+        session_id: "hermes-session-1",
+        usage: { input_tokens: 600, output_tokens: 20 },
+      },
+      {
+        status: "completed",
+        output: "second done",
+        session_id: "hermes-session-1",
+        usage: { input_tokens: 800, output_tokens: 30 },
+      },
+    ];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        return new Response(JSON.stringify({ run_id: "run-hermes-1", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) {
+        return new Response(terminalEventStream(terminalPayloads.shift()!), {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      }
+      if (url.endsWith("/api/sessions/hermes-session-1")) {
+        return new Response(JSON.stringify(sessionResponses.shift()), { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: "completed" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const config = {
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      runtimeProvider: "claude-subscription-directsdk-experimental",
+      timeoutSec: 5,
+    };
+    const first = await execute(makeCtx(config));
+    expect(first.usage).toEqual({ inputTokens: 600, outputTokens: 20 });
+    expect(first.sessionParams?.sessionUsageSnapshot).toMatchObject({
+      sessionId: "hermes-session-1",
+      cacheReadTokens: 500,
+      cacheWriteTokens: 50,
+    });
+
+    const resumedParams = sessionCodec.deserialize(sessionCodec.serialize(first.sessionParams ?? null));
+    const secondCtx = makeCtx(config);
+    secondCtx.runtime.sessionParams = resumedParams;
+    const second = await execute(secondCtx);
+
+    expect(second.usage).toEqual({
+      inputTokens: 650,
+      outputTokens: 30,
+      cachedInputTokens: 150,
+      cacheWriteTokens: 40,
+    });
+    expect(second.usageBasis).toBe("per_run");
+    expect(second.sessionParams?.sessionUsageSnapshot).toMatchObject({
+      sessionId: "hermes-session-1",
+      inputTokens: 1_610,
+      outputTokens: 130,
+      cacheReadTokens: 650,
+      cacheWriteTokens: 90,
+      reasoningTokens: 20,
+    });
+  });
+
+  it("keeps the cache split unknown when a shared session includes intervening work", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        return new Response(JSON.stringify({ run_id: "run-hermes-1", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) {
+        return new Response(terminalEventStream({
+          status: "completed",
+          output: "done",
+          session_id: "hermes-session-1",
+          usage: { input_tokens: 800, output_tokens: 30 },
+        }), { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
+      if (url.includes("/api/sessions/")) {
+        return new Response(JSON.stringify(cumulativeSessionStats({
+          input_tokens: 1_760,
+          output_tokens: 140,
+          cache_read_tokens: 690,
+          cache_write_tokens: 100,
+          reasoning_tokens: 20,
+        })), { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: "completed" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const ctx = makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      runtimeProvider: "claude-subscription-directsdk-experimental",
+      sessionKeyStrategy: "agent",
+      timeoutSec: 5,
+    });
+    ctx.runtime.sessionParams = {
+      sessionUsageSnapshot: {
+        sessionId: "hermes-session-1",
+        inputTokens: 1_000,
+        outputTokens: 100,
+        cacheReadTokens: 500,
+        cacheWriteTokens: 50,
+        reasoningTokens: 10,
+      },
+    };
+
+    const result = await execute(ctx);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.usage).toEqual({ inputTokens: 800, outputTokens: 30 });
+    expect(result.sessionParams?.sessionUsageSnapshot).toMatchObject({
+      sessionId: "hermes-session-1",
+      inputTokens: 1_760,
+      outputTokens: 140,
+      cacheReadTokens: 690,
+      cacheWriteTokens: 100,
+    });
+  });
+
+  it("keeps the cache split unknown when Hermes rotates the session id", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        return new Response(JSON.stringify({ run_id: "run-hermes-1", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) {
+        return new Response(terminalEventStream({
+          status: "completed",
+          output: "done",
+          session_id: "hermes-session-new",
+          usage: { input_tokens: 800, output_tokens: 30 },
+        }), { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
+      if (url.includes("/api/sessions/")) {
+        return new Response(JSON.stringify(cumulativeSessionStats({ id: "hermes-session-new" })), { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: "completed" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const ctx = makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      runtimeProvider: "claude-subscription-directsdk-experimental",
+      timeoutSec: 5,
+    });
+    ctx.runtime.sessionParams = {
+      sessionUsageSnapshot: {
+        sessionId: "hermes-session-old",
+        inputTokens: 900,
+        outputTokens: 90,
+        cacheReadTokens: 450,
+        cacheWriteTokens: 40,
+        reasoningTokens: 8,
+      },
+    };
+
+    const result = await execute(ctx);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.usage).toEqual({ inputTokens: 800, outputTokens: 30 });
+    expect(result.sessionParams?.sessionUsageSnapshot).toMatchObject({
+      sessionId: "hermes-session-new",
+      cacheReadTokens: 500,
+    });
+  });
+
+  it("keeps the cache split unknown when any cumulative delta is negative", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        return new Response(JSON.stringify({ run_id: "run-hermes-1", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) {
+        return new Response(terminalEventStream({
+          status: "completed",
+          output: "done",
+          session_id: "hermes-session-1",
+          usage: { input_tokens: 800, output_tokens: 30 },
+        }), { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
+      if (url.includes("/api/sessions/")) {
+        return new Response(JSON.stringify(cumulativeSessionStats({ cache_read_tokens: 450 })), { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: "completed" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const ctx = makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      runtimeProvider: "claude-subscription-directsdk-experimental",
+      timeoutSec: 5,
+    });
+    ctx.runtime.sessionParams = {
+      sessionUsageSnapshot: {
+        sessionId: "hermes-session-1",
+        inputTokens: 900,
+        outputTokens: 90,
+        cacheReadTokens: 500,
+        cacheWriteTokens: 40,
+        reasoningTokens: 8,
+      },
+    };
+
+    const result = await execute(ctx);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.usage).toEqual({ inputTokens: 800, outputTokens: 30 });
+    expect(result.sessionParams?.sessionUsageSnapshot).toMatchObject({
+      sessionId: "hermes-session-1",
+      cacheReadTokens: 450,
+    });
+  });
+
+  it("treats malformed session stats JSON as unenriched without failing the run", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        return new Response(JSON.stringify({ run_id: "run-hermes-1", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) {
+        return new Response(terminalEventStream({
+          status: "completed",
+          output: "done",
+          session_id: "hermes-session-1",
+          usage: { input_tokens: 600, output_tokens: 20 },
+        }), { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
+      if (url.includes("/api/sessions/")) {
+        return new Response("not-json", { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: "completed" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const ctx = makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      runtimeProvider: "claude-subscription-directsdk-experimental",
+      timeoutSec: 5,
+    });
+
+    const result = await execute(ctx);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.model).toBeNull();
+    expect(result.usage).toEqual({ inputTokens: 600, outputTokens: 20 });
+    expect(result.sessionParams?.sessionUsageSnapshot).toBeUndefined();
+    expect(ctx.onLog).toHaveBeenCalledWith("stderr", expect.stringContaining("did not include a usable model"));
+  });
+
+  it("keeps the run successful and unenriched when the session stats fetch fails", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        return new Response(JSON.stringify({ run_id: "run-hermes-1", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) {
+        return new Response(terminalEventStream({
+          status: "completed",
+          output: "done",
+          session_id: "hermes-session-1",
+          usage: { input_tokens: 600, output_tokens: 20 },
+        }), { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
+      if (url.includes("/api/sessions/")) {
+        return new Response(JSON.stringify({ error: "unavailable" }), { status: 503 });
+      }
+      return new Response(JSON.stringify({ status: "completed" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const ctx = makeCtx({
+      apiBaseUrl: "http://127.0.0.1:8642",
+      apiKey: "secret-key",
+      runtimeProvider: "claude-subscription-directsdk-experimental",
+      timeoutSec: 5,
+    });
+
+    const result = await execute(ctx);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.model).toBeNull();
+    expect(result.billingType).toBeUndefined();
+    expect(result.usage).toEqual({ inputTokens: 600, outputTokens: 20 });
+    expect(result.sessionParams?.sessionUsageSnapshot).toBeUndefined();
+    expect(ctx.onLog).toHaveBeenCalledWith("stderr", expect.stringContaining("session usage fetch failed"));
+  });
 });
 
 describe("gateway connection failure reporting", () => {
-  const config = { apiBaseUrl: "https://gateway.example.test", apiKey: "gateway-private-key" };
+  const config = { apiBaseUrl: "https://gateway.example.test", apiKey: "gateway-private-key", sessionKeyStrategy: "none" };
   const marker = (operation: string, reason: string) => ({
     schemaVersion: 1, provider: "hermes_gateway", operation, reason,
   });
@@ -1177,6 +2625,198 @@ describe("testEnvironment", () => {
 });
 
 describe("mapFinalResultForTest", () => {
+  function completedResult(payload: Record<string, unknown>) {
+    return mapFinalResultForTest({
+      terminal: { runId: "run-usage", status: "completed", payload },
+      outputChunks: [],
+      sessionKey: "session-key",
+      strategy: "issue",
+    });
+  }
+
+  it.each([
+    [5_000, 5_000],
+    [25_000, 20_000],
+  ])("keeps a %d-character completed output summary at %d characters", (outputLength, expectedLength) => {
+    const output = "x".repeat(outputLength);
+    const result = completedResult({
+      status: "completed",
+      output,
+    });
+
+    expect(result.summary).toBe(output.slice(0, expectedLength));
+    expect(result.summary).toHaveLength(expectedLength);
+  });
+
+  it("does not split a surrogate pair at the summary cutoff", () => {
+    const output = `${"x".repeat(19_999)}😀tail`;
+    const result = completedResult({
+      status: "completed",
+      output,
+    });
+
+    expect(result.summary).toBe("x".repeat(19_999));
+    expect(result.summary).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  });
+
+  it("maps Hermes subscription runtime usage into Paperclip cache and billing fields", () => {
+    const result = completedResult({
+      status: "completed",
+      output: "done",
+      model: "hermes-agent",
+      usage: {
+        input_tokens: 10_000,
+        output_tokens: 250,
+        total_tokens: 10_250,
+        cache_read_tokens: 9_500,
+        cache_write_tokens: 450,
+      },
+      runtime: {
+        provider: "claude-subscription-directsdk-experimental",
+        model: "claude-opus-5-5[1m]",
+        route_source: "configured",
+        requested: {
+          provider: "claude-subscription-directsdk-experimental",
+          model: "claude-opus-5-5[1m]",
+        },
+      },
+    });
+
+    expect(result.usage).toEqual({
+      inputTokens: 500,
+      outputTokens: 250,
+      cachedInputTokens: 9_500,
+      cacheWriteTokens: 450,
+    });
+    expect(result.usageBasis).toBe("per_run");
+    expect(result.provider).toBe("anthropic");
+    expect(result.biller).toBe("anthropic");
+    expect(result.billingType).toBe("subscription_included");
+    expect(result.model).toBe("claude-opus-5-5");
+    expect(result.resultJson).toMatchObject({
+      model_raw: "claude-opus-5-5[1m]",
+      runtime_provider: "claude-subscription-directsdk-experimental",
+      usage: {
+        inputTokens: 500,
+        cachedInputTokens: 9_500,
+        cacheWriteTokens: 450,
+        outputTokens: 250,
+      },
+    });
+  });
+
+  it("prefers the runtime model over the hermes-agent placeholder", () => {
+    const result = completedResult({
+      status: "completed",
+      output: "done",
+      model: "hermes-agent",
+      usage: { input_tokens: 12, output_tokens: 4 },
+      runtime: {
+        provider: "anthropic",
+        model: "claude-sonnet-5-5[1m]",
+      },
+    });
+
+    expect(result.model).toBe("claude-sonnet-5-5");
+    expect(result.resultJson?.model_raw).toBe("claude-sonnet-5-5[1m]");
+  });
+
+  it("keeps legacy payloads without runtime or cache fields on the existing usage path", () => {
+    const result = completedResult({
+      status: "completed",
+      output: "done",
+      model: "claude-opus-5-5",
+      usage: { input_tokens: 12, output_tokens: 4 },
+    });
+
+    expect(result.usage).toEqual({ inputTokens: 12, outputTokens: 4 });
+    expect(result.provider).toBe("hermes_gateway");
+    expect(result.biller).toBeUndefined();
+    expect(result.billingType).toBeUndefined();
+    expect(result.model).toBe("claude-opus-5-5");
+    expect(result.resultJson?.usage).toEqual({ inputTokens: 12, outputTokens: 4 });
+  });
+
+  it.each([
+    ["anthropic", "claude-opus-5-5[1m]", "claude-opus-5-5"],
+    ["openai", "gpt-6-sol", "gpt-6-sol"],
+  ])("maps direct metered provider %s to api billing", (runtimeProvider, rawModel, pricedModel) => {
+    const result = completedResult({
+      status: "completed",
+      output: "done",
+      usage: {
+        input_tokens: 1_000,
+        output_tokens: 100,
+        cache_read_tokens: 900,
+        cache_write_tokens: 80,
+      },
+      runtime: { provider: runtimeProvider, model: rawModel },
+    });
+
+    expect(result.provider).toBe(runtimeProvider);
+    expect(result.biller).toBe(runtimeProvider);
+    expect(result.billingType).toBe("api");
+    expect(result.model).toBe(pricedModel);
+    expect(result.usage).toEqual({
+      inputTokens: 100,
+      outputTokens: 100,
+      cachedInputTokens: 900,
+      cacheWriteTokens: 80,
+    });
+  });
+
+  it("accepts cache aliases, clamps negative input at zero, and keeps unknown routes unclassified", () => {
+    const aliased = completedResult({
+      status: "completed",
+      output: "done",
+      usage: {
+        input_tokens: 100,
+        output_tokens: 5,
+        cached_input_tokens: 150,
+        cache_write_tokens: 20,
+      },
+      runtime: { provider: "custom-subscriptionless-route", model: "custom-model" },
+    });
+    expect(aliased.usage).toEqual({
+      inputTokens: 0,
+      outputTokens: 5,
+      cachedInputTokens: 150,
+      cacheWriteTokens: 20,
+    });
+    expect(aliased.provider).toBe("hermes_gateway");
+    expect(aliased.biller).toBeUndefined();
+    expect(aliased.billingType).toBeUndefined();
+
+    const subscription = completedResult({
+      status: "completed",
+      output: "done",
+      usage: { input_tokens: 10, output_tokens: 1, cacheReadTokens: 2, cacheWriteTokens: 3 },
+      runtime: { provider: "anthropic-subscription-seat", model: "claude-opus-5-5" },
+    });
+    expect(subscription.usage?.inputTokens).toBe(8);
+    expect(subscription.provider).toBe("anthropic");
+    expect(subscription.biller).toBe("anthropic");
+    expect(subscription.billingType).toBe("subscription_included");
+  });
+
+  it.each(["anthropic-subscriptionless-route", "claude-subscriptionless-route"])(
+    "keeps non-subscription route %s unclassified",
+    (runtimeProvider) => {
+      const result = completedResult({
+        status: "completed",
+        output: "done",
+        cost_usd: 0.25,
+        usage: { input_tokens: 10, output_tokens: 1 },
+        runtime: { provider: runtimeProvider, model: "claude-opus-5-5" },
+      });
+
+      expect(result.provider).toBe("hermes_gateway");
+      expect(result.biller).toBeUndefined();
+      expect(result.billingType).toBeUndefined();
+      expect(result.costUsd).toBe(0.25);
+    },
+  );
+
   it("maps failed statuses into adapter errors", () => {
     const result = mapFinalResultForTest({
       terminal: {
@@ -1244,6 +2884,34 @@ describe("mapFinalResultForTest", () => {
     expect(result.errorMessage).toBe("You exceeded your current quota.");
     expect(typeof result.retryNotBefore).toBe("string");
     expect(Number.isFinite(Date.parse(result.retryNotBefore!))).toBe(true);
+  });
+
+  it("extracts provider_quota and stated reset retryNotBefore from verbatim weekly-limit 429 error without payload retry_not_before", () => {
+    const verbatimError =
+      "HTTP 429: Incomplete upstream response (first upstream attempt: status 429, capture incomplete, native retries denied: 0, upstream said: This request would exceed your account's rate limit. Please try again later.): You've hit your weekly limit · resets Dec 12, 4am (UTC) (request_id=req_0123456789)";
+    const nowMs = Date.parse("2026-12-09T14:19:47.000Z");
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(nowMs);
+      const result = mapFinalResultForTest({
+        terminal: {
+          runId: "run-weekly-limit",
+          status: "failed",
+          payload: {
+            status: "failed",
+            error: verbatimError,
+          },
+        },
+        outputChunks: [],
+        sessionKey: "session-key",
+        strategy: "issue",
+      });
+      expect(result.errorCode).toBe("hermes_gateway_run_failed");
+      expect(result.errorFamily).toBe("provider_quota");
+      expect(result.retryNotBefore).toBe("2026-12-12T04:00:00.000Z");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("maps gateway shutdown interruptions to retryable failed outcomes while keeping deliberate cancels unchanged", () => {
@@ -1336,6 +3004,23 @@ describe("mapFinalResultForTest", () => {
     expect(result.errorFamily ?? null).toBeNull();
   });
 
+  it("ignores Hermes message output when identifying operator Stops", () => {
+    const result = mapFinalResultForTest({
+      terminal: { runId: "run-message", status: "cancelled", payload: { message: "Stopped by user" } },
+      outputChunks: [], sessionKey: "session-key", strategy: "issue",
+    });
+    expect(result.resultJson?.status).toBe("cancelled");
+    expect(result.resultJson?.cancellation).toBeUndefined();
+  });
+
+  it("normalizes the Hermes canceled alias for cancellation provenance", () => {
+    const result = mapFinalResultForTest({
+      terminal: { runId: "run-canceled", status: "canceled", payload: { status: "canceled" } },
+      outputChunks: [], sessionKey: "session-key", strategy: "issue",
+    });
+    expect(result.resultJson?.status).toBe("cancelled");
+  });
+
   it("recognizes confirmed terminal stop proofs and fails closed on unconfirmed timeout or missing status", () => {
     expect(hasHermesGatewayTerminalStopProof({ status: "completed" })).toBe(true);
     expect(hasHermesGatewayTerminalStopProof({ status: "failed" })).toBe(true);
@@ -1349,6 +3034,9 @@ describe("mapFinalResultForTest", () => {
     })).toBe(false);
     expect(hasHermesGatewayTerminalStopProof({
       connectionFailure: { provider: "hermes_gateway", operation: "create_run", reason: "remote_unavailable" },
+    })).toBe(true);
+    expect(hasHermesGatewayTerminalStopProof({
+      connectionFailure: { provider: "other", operation: "create_run", reason: "remote_unavailable" },
     })).toBe(false);
     expect(hasHermesGatewayTerminalStopProof({
       connectionFailure: { provider: "hermes_gateway", operation: "create_run", reason: "connection_refused" },

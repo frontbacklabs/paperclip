@@ -20,6 +20,8 @@ import {
   issueComments,
   issueRelations,
   issues,
+  projects,
+  projectWorkspaces,
 } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { attentionService } from "../services/attention.js";
@@ -31,6 +33,7 @@ import type { AttentionArchiveManifestEntry, AttentionArchiveTargetSnapshot } fr
 
 import { resolveExternalTestDatabaseUrl } from "./helpers/external-test-database.js";
 import { decisionContinuationService } from "../services/decision-continuations.js";
+import { instanceSettingsService } from "../services/instance-settings.js";
 import { registerDecisionContinuationWork } from "../services/decision-continuation-work.js";
 import { writeDecisionChange } from "../services/decision-work-notifications.js";
 import { createDeliveryWorkCoordinator } from "../services/delivery-work-coordinator.js";
@@ -87,7 +90,7 @@ describePg("decisionService", () => {
     delete process.env.PAPERCLIP_DECISIONS_RECOVERY_GRACE_MS;
     delete process.env.PAPERCLIP_AGENT_JWT_SECRET;
     await db.delete(decisionEffectExecutions); await db.delete(decisionTargetIssues); await db.delete(decisions); await db.delete(decisionRetention); await db.delete(activityLog);
-    await db.delete(issueComments); await db.delete(issueRelations); await db.delete(heartbeatRuns); await db.delete(issues); await db.delete(agents); await db.delete(companyMemberships); await db.delete(authUsers); await db.delete(companies);
+    await db.delete(issueComments); await db.delete(issueRelations); await db.delete(heartbeatRuns); await db.delete(issues); await db.delete(projectWorkspaces); await db.delete(projects); await db.delete(agents); await db.delete(companyMemberships); await db.delete(authUsers); await db.delete(companies);
   });
   afterAll(async () => { await db?.$client.end({ timeout: 1 }); await tempDb?.cleanup(); });
 
@@ -387,6 +390,58 @@ describePg("decisionService", () => {
     const cancelResult = await service().decide({ id: cancelDecision.id, optionId: "yes", decidedByUserId, userActor: boardActor() });
     expect(cancelResult.executions[0]).toMatchObject({ status: "skipped", error: "target_changed" });
     expect((await db.select().from(issues).where(eq(issues.id, childId)))[0]?.status).toBe("todo");
+  });
+
+  it("executes a create_issue effect without re-entering the connection pool", async () => {
+    const isolatedDb = createDb(externalUrl ?? tempDb!.connectionString, { maxConnections: 1, idleTimeoutSeconds: 0, maxLifetimeSeconds: 0 });
+    const isolatedService = decisionService(isolatedDb, { wakeOriginAgent: async (input) => { wakes.push(input); } });
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const projectId = randomUUID();
+      await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: true });
+      await db.insert(projects).values({ id: projectId, companyId, name: "Workspace project" });
+      await db.insert(projectWorkspaces).values({
+        id: randomUUID(),
+        companyId,
+        projectId,
+        name: "Primary workspace",
+        repoUrl: "https://example.test/repo.git",
+        isPrimary: true,
+      });
+      const created = await service().create({
+        companyId,
+        actor: agentActor(),
+        agentId,
+        runId,
+        title: "Create follow-up?",
+        body: "Body",
+        options: [{
+          id: "yes",
+          label: "Yes",
+          effects: [{
+            type: "create_issue",
+            targetIssueId,
+            staleness: "lenient",
+            draft: { title: "Follow-up", projectId, assigneeAgentId: agentId },
+          }],
+        }],
+      });
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("create_issue decision execution did not settle")), 5_000);
+      });
+      const result = await Promise.race([
+        isolatedService.decide({ id: created.id, optionId: "yes", decidedByUserId, userActor: boardActor() }),
+        timeout,
+      ]);
+      expect(result.executionStatus).toBe("succeeded");
+      const followUp = await db.select().from(issues).where(eq(issues.parentId, targetIssueId));
+      expect(followUp).toHaveLength(1);
+      expect(followUp[0]).toMatchObject({ companyId, title: "Follow-up" });
+    } finally {
+      if (timer) clearTimeout(timer);
+      await isolatedDb.$client.end({ timeout: 0 });
+      await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: false });
+    }
   });
 
   it("never expands a lenient cancellation beyond the signed descendant scope", async () => {

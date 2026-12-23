@@ -334,6 +334,7 @@ import {
 } from "./execution-blocker.js";
 import {
   claimedAdapterType,
+  isRetryableHermesCancellation,
 } from "./conversation-continuation.js";
 
 import {
@@ -4442,7 +4443,9 @@ export function heartbeatService(
           eq(heartbeatRuns.controllerBootId, legacyControllerBootId),
           inArray(heartbeatRuns.status, ["succeeded", "failed", "cancelled", "timed_out", "interrupted"])));
 
-        latestRun = await getRun(run.id).catch(() => null);
+        latestRun = await getRun(run.id, {
+          includeExecutionEvidence: Boolean(run.contextSnapshot?.explicitUserContinuation && claimedAdapterType(run) === "hermes_gateway"),
+        }).catch(() => null);
         if (latestRun && isHeartbeatRunTerminalStatus(latestRun.status) && !isNativeRunnerOwnershipHeld(latestRun)) {
           await appendRunEvent(run, { eventType: "lifecycle", stream: "system", level: "info", message: "task.run.measured",
             payload: { phase: "task.run.measured", durationMs: Date.now() - (latestRun.startedAt ?? latestRun.createdAt).getTime(),
@@ -4489,7 +4492,8 @@ export function heartbeatService(
       }
       // Terminalization precedes lease and adapter cleanup. Only now is the
       // owner gone; retry pending input for ordinary completions as well as Stop.
-      if (latestRun?.runtimeMode === "legacy" && ["failed", "timed_out"].includes(latestRun.status) &&
+      if (latestRun?.runtimeMode === "legacy" &&
+          (["failed", "timed_out"].includes(latestRun.status) || isRetryableHermesCancellation(latestRun)) &&
           latestRun.contextSnapshot?.explicitUserContinuation) {
         // Re-run the same queue-first recovery decision after cleanup. Its
         // earlier retry request could not authorize work while this executor
