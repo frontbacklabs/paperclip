@@ -535,7 +535,9 @@ exponential backoff (`15m, 30m, 1h, 2h`, capped at `2h`) bounded by
 and resets on a successful run or human/agent task change.
 Scheduled retries can carry the original user authorization. Check
 `scheduledRetryReason` before treating that authorization as new input.
-Keep "counts scheduled retries of the same explicit continuation until the original user wake"
+A new task change can still join a retry and reset the delay.
+Keep "resets quota backoff when a new comment joins a scheduled retry" and
+"counts scheduled retries of the same explicit continuation until the original user wake"
 in `server/src/services/provider-quota-reset.test.ts`.
 `classifyAdapterFailureForRecovery`, `classifyContinuationFailure`, and
 `readProviderQuotaRetryAt` in `server/src/services/recovery/service.ts`,

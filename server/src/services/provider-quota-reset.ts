@@ -84,11 +84,11 @@ export function countConsecutiveProviderQuotaRuns(
     if (run.status === "cancelled" && !run.startedAt) continue;
     if (readHeartbeatRunErrorFamily(run) !== "provider_quota") break;
     count += 1;
-    // A scheduled successor can inherit the original user authorization and wake reason.
-    if (run.scheduledRetryReason) continue;
     const context = asRecord(run.contextSnapshot);
     const wakeReason = readNonEmptyString(context.wakeReason);
-    if (context.explicitUserContinuation || (wakeReason && HUMAN_OR_AGENT_CHANGE_WAKE_REASONS.has(wakeReason))) {
+    // A retry can inherit authorization, but a new comment can also join it.
+    const newContinuation = context.explicitUserContinuation && !run.scheduledRetryReason;
+    if (newContinuation || (wakeReason && HUMAN_OR_AGENT_CHANGE_WAKE_REASONS.has(wakeReason))) {
       break;
     }
   }

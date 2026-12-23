@@ -796,6 +796,7 @@
         "extracts provider_quota and stated reset retryNotBefore from verbatim weekly-limit 429 error without payload retry_not_before"
       ],
       "server/src/services/provider-quota-reset.test.ts": [
+        "resets quota backoff when a new comment joins a scheduled retry",
         "counts scheduled retries of the same explicit continuation until the original user wake",
         "classifies hermes_gateway_run_failed with resultJson.errorFamily provider_quota using min(reset, backoff)",
         "uses stated reset when sooner than backoff and never parks past the stated reset"
