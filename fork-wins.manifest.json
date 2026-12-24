@@ -599,7 +599,12 @@
     "id": "no-dependabot-config",
     "formerlyRule": 15,
     "title": "The fork has no Dependabot version-update config.",
-    "files": {},
+    "files": {
+      "scripts/application-node-policy.test.mjs": [
+        "ranges intact\", { skip }",
+        "copilot-* packages\", { skip }"
+      ]
+    },
     "tests": {},
     "absentFiles": [
       ".github/dependabot.yml"

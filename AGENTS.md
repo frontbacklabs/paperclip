@@ -549,8 +549,8 @@ _Formerly rule 15._
 `.github/dependabot.yml` stays deleted: the fork takes upstream dependency
 bumps through the upstream sync, and upstream's Dependabot config opened PRs
 for upstream dependencies on our fork. When an upstream sync brings a
-modify/delete conflict on this file, keep it deleted. Dependabot alerts
-remain on as a repo setting. This rule is specific to the fork and is not a
+modify/delete conflict on this file, keep it deleted. The Dependabot tests in
+the application Node policy suite skip while the file is absent; keep that skip. Dependabot alerts remain on as a repo setting. This rule is specific to the fork and is not a
 candidate for upstreaming.
 
 ### `oauth-reconsent-refresh`: OAuth reconsent resets the default organization grant's refresh lifecycle.
