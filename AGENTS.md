@@ -278,6 +278,18 @@ Taking upstream would strand pauses and terminations without diagnostics.
 Tightening the existing no-proof path would block historical cancellations.
 Candidate for upstreaming.
 
+### `chat-blocked-task-wakes`: Linked people's chat messages wake the assignee of a dependency-blocked task.
+`isVerifiedDependencyChatMessage` in `server/src/services/chat-dependency-wake.ts` admits a
+saved, processed inbound chat message from a linked person at each dependency gate: wake
+admission and queued-run claim in `server/src/services/heartbeat/queue.ts`, and the retry gate
+in `server/src/modules/run-dispatch/adapters/postgres.ts`. The run keeps
+`dependencyBlockedInteraction`, so the assignee can answer or triage while blocked work stays
+blocked. Do not add the chat wake reason to `ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS`:
+that set also lets a wake through a pause hold. Taking upstream's version saves the message
+as a comment but skips its wake, so the sender gets no reply. Regression in
+`server/src/__tests__/chat-channels/slack-blocked-task-wakes.integration.test.ts`.
+Candidate for upstreaming.
+
 ### `chat-presend-retry`: Chat publication pre-send failures retry instead of delivery_unknown.
 _Formerly rule 16._
 Under `server/src/services/chat-channels/`, `processSelectedPublication` in
