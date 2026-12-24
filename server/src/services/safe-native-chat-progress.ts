@@ -223,7 +223,8 @@ export function publicNativeChatProgressText(
   let note = "";
   for (const sentence of sentences.slice(0, 2)) {
     const next = [note, sentence.trim()].filter(Boolean).join(" ");
-    if (next.length > 400) break;
+    // Slack shows a mention as a short name, so its wire token must not drop a note that fits.
+    if (next.replace(/<@[UW][A-Z0-9]+>/g, "@").length > 400) break;
     note = next;
   }
   return note || null;

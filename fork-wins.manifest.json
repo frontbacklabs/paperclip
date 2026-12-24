@@ -874,8 +874,14 @@
       "server/src/services/chat-channels/slack/native-progress.ts": [
         "await resolveSlackMentions(db, scope, item.text)"
       ],
-      "patches/@chat-adapter__slack@4.39.0.patch": [
-        "/^[UW][A-Z0-9]{7,}$/.test(name) ? `<@${name}>` : mention"
+      "server/src/services/chat-channels/interactions/callbacks.ts": [
+        "title: cardTitleFor(record.endpoint.provider, question.prompt)"
+      ],
+      "server/src/services/chat-channels/interactions/confirmation-actions.ts": [
+        "await resolveSlackMentions(tx, destination, body)"
+      ],
+      "server/src/services/chat-channels/slack/adapter.ts": [
+        "protected override readonly formatConverter = new PaperclipSlackFormatConverter()"
       ]
     },
     "tests": {

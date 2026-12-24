@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { cardToBlockKit, SlackFormatConverter } from "@chat-adapter/slack";
+import { cardToBlockKit, type SlackFormatConverter } from "@chat-adapter/slack";
 import { ConsoleLogger, type ChatInstance } from "chat";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -8,6 +8,7 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
 import { chatReplyLineageFixture } from "../../../__tests__/helpers/chat-reply-lineage.js";
 import { projectSafeChatPublication, projectSafeChatPublicationText } from "../../chat-publication-projection.js";
 import { CHAT_RUN_PRESENTATION_AUTHORIZATION_REASON } from "../../heartbeat-run-summary.js";
+import { publicNativeChatProgressText } from "../../safe-native-chat-progress.js";
 import { PaperclipSlackAdapter } from "./adapter.js";
 import { slackPublicationCard } from "./cards.js";
 import { renderSlackMentions, resolveSlackMentions } from "./outgoing-mentions.js";
@@ -39,6 +40,7 @@ const cases: Array<[string, string, string]> = [
   ["agent with a two-word name", "Asked [@Backend Engineer](agent://agent-1?i=bot) today", "Asked Backend Engineer today"],
   ["existing Slack mention", "<@U0B8YBP1TAR> please look", "<@U0B8YBP1TAR> please look"],
   ["bare word", "ping @someone about @types/node", "ping @someone about @types/node"],
+  ["literal in code", "use `<@Ryan>` or `@Ryan`, mail a@example.com", "use `<@Ryan>` or `@Ryan`, mail a@example.com"],
   ["bare Slack id", "ping @U0B8YBP1TAR", "ping <@U0B8YBP1TAR>"],
   ["broadcast words", "@channel @here <!everyone>", "@\u200bchannel @\u200bhere @\u200beveryone"],
   ["inline code", "run `@Ryan` for [@Ryan](user://user-linked)", "run `@Ryan` for <@U0LINKED01>"],
@@ -55,8 +57,9 @@ describe("outgoing Slack mentions on the pinned adapter", () => {
   });
 
   it.each(cases)("never invents a mention for a %s on a response URL", (_name, input) => {
-    const text = new SlackFormatConverter().toResponseUrlText({ markdown: publish(input) });
-    for (const [mention] of text.matchAll(/<@[^>]*>/g)) expect(mention).toMatch(/^<@U[A-Z0-9]+>$/);
+    const { formatConverter } = wireAdapter().adapter as unknown as { formatConverter: SlackFormatConverter };
+    const text = formatConverter.toResponseUrlText({ markdown: publish(input) });
+    for (const [mention] of text.matchAll(/<@[^>]*>/g)) if (!input.includes(mention)) expect(mention).toMatch(/^<@U[A-Z0-9]+>$/);
     if (input.includes("user-linked")) expect(text).toContain("<@U0LINKED01>");
   });
 
@@ -69,12 +72,39 @@ describe("outgoing Slack mentions on the pinned adapter", () => {
     expect(JSON.stringify(cardToBlockKit(slackPublicationCard(payload)!))).toContain("<@U0LINKED01> and Backend Engineer");
   });
 
-  it("leaves links inside code alone and stays linear on unmatched backticks", () => {
-    for (const code of ["`[@Ryan](user://user-linked)`", "``a ` [@Ryan](user://user-linked)``", "~~~\n[@Ryan](user://user-linked)\n~~~", "```md\n[@Ryan](user://user-linked)\n"])
+  it("replaces only the link itself", () => {
+    expect(renderSlackMentions("Ask [the on-call lead: [@Ryan](user://user-linked)] to approve.", slackIds))
+      .toBe("Ask [the on-call lead: <@U0LINKED01>] to approve.");
+  });
+
+  it("keeps a mention whole at every card section boundary", () => {
+    const body = `${"a".repeat(1_995)}<@U0LINKED01>${"b".repeat(29_990)}<@U0LINKED01> end`;
+    const card = slackPublicationCard({ version: 1, text: body, interactionId: "interaction-1", card: { kind: "confirmation", title: "Approve?", body, actions: [] } } as never)!;
+    const sections = card.children.flatMap(child => "content" in child && typeof child.content === "string" ? [child.content] : []);
+    expect(sections.length).toBeGreaterThan(16);
+    for (const section of sections) expect(section.replaceAll("<@U0LINKED01>", "")).not.toMatch(/[<>]/);
+    expect(sections.join("").match(/<@U0LINKED01>/g)).toHaveLength(1);
+  });
+
+  it("does not drop a progress note because a mention token is longer than the name", () => {
+    const text = `${"a".repeat(390)} <@U0LINKED01>.`;
+    const payload = { prpEvent: { schema: "paperclip.prp.event.v1", eventType: "item.completed", runId: "run-1", payload: { kind: "agentMessage", channel: "progress", text } } };
+    expect(publicNativeChatProgressText("item.completed", payload, "run-1")).toBe(text);
+  });
+
+  it("resolves mentions in long text without parsing it in one piece", () => {
+    const text = ["plain words here\n\n".repeat(2_000), "[@Ryan](user://user-linked)\n\n", "more\n\n".repeat(3_000), "`[@Ryan](user://user-linked)`"].join("");
+    expect(renderSlackMentions(text, slackIds)).toBe(text.replace("[@Ryan](user://user-linked)", "<@U0LINKED01>"));
+  });
+
+  it("leaves links inside code alone and stays bounded on hostile text", () => {
+    for (const code of ["`[@Ryan](user://user-linked)`", "``a ` [@Ryan](user://user-linked)``", "~~~\n[@Ryan](user://user-linked)\n~~~", "```md\n[@Ryan](user://user-linked)\n",
+      "Syntax:\n\n    [@Ryan](user://user-linked)", "- item\n\n  ```\n\n  [@Ryan](user://user-linked)\n  ```"])
       expect(renderSlackMentions(code, slackIds)).toBe(code);
     expect(renderSlackMentions("a ` stray\n\n[@Ryan](user://user-linked) ` end", slackIds)).toContain("<@U0LINKED01>");
     const started = performance.now();
-    renderSlackMentions(Array.from({ length: 1_200 }, (_, index) => "`".repeat(index + 1)).join(" "), slackIds);
+const runs = Array.from({ length: 1_200 }, (_, index) => "`".repeat(index + 1)).join(" ");
+    renderSlackMentions("[@Ryan](user://user-linked) " + runs, slackIds);
     expect(performance.now() - started).toBeLessThan(2_000);
   });
 });

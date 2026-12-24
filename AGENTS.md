@@ -738,8 +738,8 @@ agent- or person-authored text calls `resolveSlackMentions` in
 `server/src/services/chat-channels/slack/outgoing-mentions.ts`. It turns
 `[@Name](user://<id>)` into `<@SLACK_ID>` only through one confirmed identity
 link in the same company and Slack workspace. Unlinked people, agents and card
-titles get the plain name. The `linkBareMentionNames` hunk in
-`patches/@chat-adapter__slack@4.39.0.patch` keeps any other `@word` as written.
+titles get the plain name. `PaperclipSlackFormatConverter` in
+`server/src/services/chat-channels/slack/adapter.ts` keeps any other `@word` as written.
 Taking upstream sends the literal `<@Ryan>`, which notifies nobody. Regression
 tests in `server/src/services/chat-channels/slack/outgoing-mentions.test.ts`:
 "sends a %s in posts and edits",

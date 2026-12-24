@@ -21,7 +21,7 @@ import { slackBoardAuthor } from "./slack-board-authority.js";
 import { preparedStatement } from "./prepared-statements.js";
 import { forbidden } from "../errors.js";
 
-type Executor = Pick<Db, "select" | "selectDistinct" | "insert">;
+type Executor = Pick<Db, "select" | "insert">;
 
 const slackBoardReplyBindingsSingleCommentStatement = preparedStatement<
   ReturnType<ReturnType<Db["select"]>["from"]> extends never ? never : any,
