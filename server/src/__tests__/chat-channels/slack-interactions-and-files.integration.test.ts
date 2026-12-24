@@ -1960,6 +1960,51 @@ describeEmbeddedPostgres("chat channels: slack interactions and files", () => {
     }
   });
 
+  it("answers a Slack confirmation click with a real mention and a plain title", async () => {
+    const fixture = await seedCompany();
+    const { callbacks, endpoint, service } = await configuredSlackEndpoint(fixture);
+    try {
+      const externalUserId = `U0${randomUUID().replaceAll("-", "").slice(0, 10).toUpperCase()}`;
+      const channel = makeThread({ channelId: "C-MENTION", id: "slack:C-MENTION:4600.1", name: "mentions" });
+      await deliverMessage({ callbacks, endpointId: endpoint.id, thread: channel.thread, message: makeMessage({ id: "4600.1", text: "@maya ask me", mentioned: true, userId: externalUserId }), trigger: "mention" });
+      await qualifySetupRoundTrip(service, endpoint.id);
+      await service.test(endpoint.id);
+      const [conversation] = await readChatConversationsByEndpointId(endpoint.id);
+      const userId = `mention-user-${randomUUID()}`;
+      const now = new Date();
+      await db.insert(authUsers).values({ id: userId, name: "Ryan", email: `${userId}@example.com`, emailVerified: true, createdAt: now, updatedAt: now });
+      await db.insert(companyMemberships).values({ companyId: fixture.companyId, principalType: "user", principalId: userId, status: "active", membershipRole: "operator" });
+      const [principal] = await db.select().from(chatExternalPrincipals).where(eq(chatExternalPrincipals.externalId, externalUserId));
+      const intent = await service.createLinkIntent(endpoint.id, principal.id, 1_800);
+      await service.confirmIdentityLink(new URL(intent.confirmationUrl).searchParams.get("token")!, userId);
+      const sourceRunId = randomUUID();
+      await db.insert(heartbeatRuns).values({ id: sourceRunId, companyId: fixture.companyId, agentId: fixture.assignedAgentId, status: "succeeded", contextSnapshot: { issueId: conversation.issueId, taskId: conversation.issueId, source: "automation" } });
+      const interaction = await issueThreadInteractionService(db).create(
+        { id: conversation.issueId, companyId: fixture.companyId },
+        { kind: "request_confirmation", sourceRunId, payload: { version: 1, prompt: `Can [@Ryan](user://${userId}) approve?` } },
+        { agentId: fixture.assignedAgentId, runId: sourceRunId },
+      );
+      await service.processPendingPublications();
+      const rows = () => db.select().from(chatPublications).where(and(eq(chatPublications.endpointId, endpoint.id), eq(sql<string>`${chatPublications.payload}->>'interactionId'`, interaction.id)));
+      const [original] = await rows();
+      expect(original.payload.text).toContain(`Can <@${externalUserId}> approve?`);
+      const accept = (await db.select().from(chatActions).where(and(eq(chatActions.endpointId, endpoint.id), eq(chatActions.kind, "confirmation_response"))))
+        .find(action => action.payload.decision === "accept")!;
+      await callbacks.onAction!({
+        endpointId: endpoint.id, provider: "slack",
+        event: {
+          actionId: accept.providerActionId, adapter: {} as never, messageId: original.providerMessageId!, openModal: async () => undefined,
+          raw: { type: "block_actions" }, thread: channel.thread, threadId: `slack:C-MENTION:${original.providerMessageId}`,
+          user: { userId: externalUserId, userName: "ryan", fullName: "Ryan", isBot: false, isMe: false, isSystem: false }, value: interaction.id,
+        },
+      } as unknown as Parameters<NonNullable<typeof callbacks.onAction>>[0]);
+      const terminal = (await rows()).find(row => row.id !== original.id);
+      expect(terminal?.payload).toMatchObject({ card: { title: "Can Ryan approve?", body: "Accepted" } });
+    } finally {
+      await service.shutdown();
+    }
+  });
+
   it("publishes a closed-choice question, settles its Slack card, and delivers its exact continuation response", async ({ onTestFinished }) => {
     let receiptWakeObserved = false;
     const fixture = await seedCompany();
@@ -2049,7 +2094,7 @@ describeEmbeddedPostgres("chat channels: slack interactions and files", () => {
           questions: [
             {
               id: "priority",
-              prompt: "Which priority should we use?",
+              prompt: "Which priority should [@Ryan](user://unlinked-user) use?",
               selectionMode: "single",
               required: true,
               allowOther: false,
@@ -2085,7 +2130,7 @@ describeEmbeddedPostgres("chat channels: slack interactions and files", () => {
         progressState: "waiting_for_input",
         card: {
           kind: "question",
-          title: "Which priority should we use?",
+          title: "Which priority should Ryan use?",
         },
       },
     });
@@ -2362,7 +2407,7 @@ describeEmbeddedPostgres("chat channels: slack interactions and files", () => {
         text: "Answered: High.",
         card: {
           kind: "question",
-          title: "Which priority should we use?",
+          title: "Which priority should Ryan use?",
           body: "Answered: High.",
         },
       },

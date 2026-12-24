@@ -11,7 +11,7 @@ export function isNativePublicProgressKey(idempotencyKey: string | null | undefi
 export type NativeProgressBase = { createdAt: Date; state: string; redactedError: string | null };
 export type NativeProgressHistory = { createdAt: Date; publishedAt: Date | null; state: string; idempotencyKey?: string };
 export type NativeProgressPolicy = {
-  latestPublicNote?: (db: Pick<Db, "select" | "selectDistinct">, scope: { companyId: string; endpointId: string; runId: string }, signal?: AbortSignal) => Promise<{ seq: number; text: string } | null>;
+  latestPublicNote?: (db: Pick<Db, "select">, scope: { companyId: string; endpointId: string; runId: string }, signal?: AbortSignal) => Promise<{ seq: number; text: string } | null>;
   acceptsBase: (base: NativeProgressBase, hasPublicNote: boolean) => boolean;
   nextDelivery: (input: { base: NativeProgressBase; previous: NativeProgressHistory[]; eventCreatedAt: Date; now: number; hasPublicNote: boolean }) => { ready: boolean; dueAt?: number };
 };

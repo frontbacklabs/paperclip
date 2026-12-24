@@ -20,7 +20,7 @@ import { instanceSettingsService } from "./instance-settings.js";
 import { slackBoardAuthor } from "./slack-board-authority.js";
 import { forbidden } from "../errors.js";
 
-type Executor = Pick<Db, "select" | "selectDistinct" | "insert">;
+type Executor = Pick<Db, "select" | "insert">;
 
 /** Called only for an authenticated Board comment, in its insert transaction.
  * Provider ingress and agent-authored comments never enter this path. */

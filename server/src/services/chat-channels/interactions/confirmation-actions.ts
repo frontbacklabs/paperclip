@@ -48,6 +48,7 @@ import {
 } from "../../activity-log.js";
 
 import { projectSafeChatPublication } from "../../chat-publication-projection.js";
+import { cardTitleFor, resolveSlackMentions } from "../slack/outgoing-mentions.js";
 
 import { issueThreadInteractionService } from "../../issue-thread-interactions.js";
 
@@ -567,37 +568,39 @@ export function createChatConfirmationActions(db: Db, options: ChatConfirmationO
           ),
         );
       await notifyChatPublicationWork(tx);
+      const destination = { companyId: issue.companyId, endpointId: action.endpointId };
+      const { title } = chatInteractionPresentation(interaction);
+      const body = interaction.kind === "request_checkbox_confirmation" && interaction.status === "accepted"
+        ? `Saved checks: ${interaction.payload.options.filter(option => interaction.result?.selectedOptionIds?.includes(option.id)).map(option => option.label).join("; ") || "none selected"}`
+        : interaction.kind === "suggest_tasks"
+          ? (interaction.status === "rejected"
+              ? "Dismissed — no tasks created."
+              : (interaction.result?.createdTasks ?? []).map((task) => {
+                  const url = publicChatInteractionTaskUrl(task.issueId);
+                  return `Created: ${task.identifier ?? "Task"} — ${task.title}${url ? `\n${url}` : ""}`;
+                }).join("\n\n") || resolutionLabel)
+          : interaction.kind === "connection_intent"
+            ? (interaction.status === "accepted"
+                ? `Connected: ${interaction.payload.serviceName}`
+                : `Declined: ${interaction.payload.serviceName}. No access was granted.`)
+            : resolutionLabel;
       await tx
         .insert(chatPublications)
         .values({
-          companyId: issue.companyId,
-          endpointId: action.endpointId,
+          ...destination,
           conversationId: conversation.id,
           issueId: issue.id,
           idempotencyKey: `interaction-resolution:${interaction.id}:${action.endpointId}`,
           payload: projectSafeChatPublication({
             classification: "external",
             source: "issue_interaction",
-            text: `${resolutionLabel}: ${chatInteractionPresentation(interaction).title}`,
+            text: await resolveSlackMentions(tx, destination, `${resolutionLabel}: ${title}`),
             interaction: {
               id: interaction.id,
               card: {
                 kind: "confirmation",
-                title: chatInteractionPresentation(interaction).title,
-                body: interaction.kind === "request_checkbox_confirmation" && interaction.status === "accepted"
-                  ? `Saved checks: ${interaction.payload.options.filter(option => interaction.result?.selectedOptionIds?.includes(option.id)).map(option => option.label).join("; ") || "none selected"}`
-                  : interaction.kind === "suggest_tasks"
-                    ? (interaction.status === "rejected"
-                        ? "Dismissed — no tasks created."
-                        : (interaction.result?.createdTasks ?? []).map((task) => {
-                            const url = publicChatInteractionTaskUrl(task.issueId);
-                            return `Created: ${task.identifier ?? "Task"} — ${task.title}${url ? `\n${url}` : ""}`;
-                          }).join("\n\n") || resolutionLabel)
-                    : interaction.kind === "connection_intent"
-                      ? (interaction.status === "accepted"
-                          ? `Connected: ${interaction.payload.serviceName}`
-                          : `Declined: ${interaction.payload.serviceName}. No access was granted.`)
-                      : resolutionLabel,
+                title: cardTitleFor(endpoint.provider, title),
+                body: await resolveSlackMentions(tx, destination, body),
                 actions: [],
               },
             },

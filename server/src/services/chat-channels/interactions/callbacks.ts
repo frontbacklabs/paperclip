@@ -77,6 +77,7 @@ import {
 } from "../../activity-log.js";
 
 import { projectSafeChatPublication } from "../../chat-publication-projection.js";
+import { cardTitleFor, resolveSlackMentions } from "../slack/outgoing-mentions.js";
 
 import {
   discordQuestionFormCorrectionModal,
@@ -1385,6 +1386,9 @@ export function createChatInteractionCallbacks(db: Db, options: InteractionCallb
               },
             });
             await notifyChatPublicationWork(tx);
+            const answerText = await resolveSlackMentions(
+              tx, { companyId: issue.companyId, endpointId: record.endpoint.id }, `Answered: ${answerLabel}.`,
+            );
             await tx
               .insert(chatPublications)
               .values({
@@ -1396,13 +1400,13 @@ export function createChatInteractionCallbacks(db: Db, options: InteractionCallb
                 payload: projectSafeChatPublication({
                   classification: "external",
                   source: "issue_interaction",
-                  text: `Answered: ${answerLabel}.`,
+                  text: answerText,
                   interaction: {
                     id: resolved.id,
                     card: {
                       kind: "question",
-                      title: question.prompt,
-                      body: `Answered: ${answerLabel}.`,
+                      title: cardTitleFor(record.endpoint.provider, question.prompt),
+                      body: answerText,
                       actions: [],
                     },
                   },

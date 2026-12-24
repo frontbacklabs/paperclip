@@ -16,7 +16,7 @@ export function publicProgressEvent(event: { eventType: SQLWrapper; payload: SQL
     and jsonb_typeof(${event.payload}->'prpEvent'->'payload'->'text') = 'string'), false)`;
 }
 
-async function latestPublicProgress(db: Pick<Db, "select" | "selectDistinct">, scope: { companyId: string; endpointId: string; runId: string }, signal?: AbortSignal) {
+async function latestPublicProgress(db: Pick<Db, "select">, scope: { companyId: string; endpointId: string; runId: string }, signal?: AbortSignal) {
   const redact = await createRunSecretRedactionRegistry(db as Db).redactorForRun(scope.companyId, scope.runId);
   let beforeSeq: number | undefined;
   for (;;) {
