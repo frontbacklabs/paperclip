@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { chatActions, chatDeliveries, issueComments, type Db } from "@paperclipai/db";
-import { deriveCommentId, extractWakeCommentIds } from "../modules/run-dispatch/domain/wake-context.js";
+import { deriveCommentId, extractWakeCommentIds } from "../modules/run-dispatch/index.js";
 import { boundExternalChatProvider } from "./native-runtime/external-chat-provider.js";
 
 /**
