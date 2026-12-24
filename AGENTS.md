@@ -273,6 +273,18 @@ Taking upstream would strand pauses and terminations without diagnostics.
 Tightening the existing no-proof path would block historical cancellations.
 Candidate for upstreaming.
 
+### `chat-blocked-task-wakes`: Linked people's chat messages wake the assignee of a dependency-blocked task.
+`isVerifiedDependencyChatMessage` in `server/src/services/chat-dependency-wake.ts` admits a
+saved, processed inbound chat message from a linked person at each dependency gate: wake
+admission and queued-run claim in `server/src/services/heartbeat/queue.ts`, and the retry gate
+in `server/src/modules/run-dispatch/adapters/postgres.ts`. The run keeps
+`dependencyBlockedInteraction`, so the assignee can answer or triage while blocked work stays
+blocked. Do not add the chat wake reason to `ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS`:
+that set also lets a wake through a pause hold. Taking upstream's version saves the message
+as a comment but skips its wake, so the sender gets no reply. Regression in
+`server/src/__tests__/chat-channels/slack-blocked-task-wakes.integration.test.ts`.
+Candidate for upstreaming.
+
 ### `chat-postsend-lock-order`: Chat publication commits lock endpoint before conversation and retry transient post-send conflicts.
 _Formerly rule 10._
 In `server/src/services/chat-channels/publications/worker.ts`, the provider-accepted publication commit must update `chatEndpoints.lastPublicationAt` before inserting the outbound `chatMessageLinks` row; `stageSlackFilePublicationSuccess` in `server/src/services/chat-channels/slack/file-receipts.ts` must keep the same endpoint-before-conversation lock order. The post-send commit in `worker.ts` must retry only PostgreSQL deadlock (`40P01`) and serialization (`40001`) failures, at most four total attempts with backoff, while other database errors still settle as `delivery_unknown`. Upstream PRs #17714 and #20249 are still unmerged in the v2026.1214.0 line. Without the lock order, inbound wakeup authorization and publication commits can deadlock after the provider accepts the message; without the bounded retry, one transient commit conflict leaves the accepted publication `delivery_unknown`, and that uncertainty blocks later Slack thread replies in the conversation. Regression coverage: `server/src/__tests__/chat-channels/slack-interactions-and-files.integration.test.ts` — "commits a run progress message while inbound wakeup authorization holds the endpoint", "commits a Slack file while inbound wakeup authorization holds the endpoint", and the three "retries the post-send commit of a provider-accepted publication" cases. Drop this rule once upstream merges and releases both fixes.
