@@ -1,6 +1,15 @@
 diff --git a/dist/index.js b/dist/index.js
 --- a/dist/index.js
 +++ b/dist/index.js
+@@ -639,7 +639,7 @@
+   }
+ };
+ function linkBareMentionNames(text) {
+-  return replaceBareMentions(text, (_mention, name) => `<@${name}>`);
++  return replaceBareMentions(text, (mention, name) => /^[UW][A-Z0-9]{7,}$/.test(name) ? `<@${name}>` : mention);
+ }
+ 
+ // src/modals.ts
 @@ -2154,6 +2154,7 @@
      const command = params.get("command") || "";
      const text = params.get("text") || "";

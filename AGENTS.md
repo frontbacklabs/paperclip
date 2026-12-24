@@ -645,6 +645,21 @@ In the same service, `materializeRuntimeSkillFiles` must publish complete fallba
 In `skill-package-cache.ts`, `trimSkillPackageCache` must handle a burst within its time budget because other readers can skip eviction.
 Candidates for upstreaming. Drop each override when upstream provides equivalent coverage and behavior.
 
+### `slack-person-mentions`: Paperclip person links reach Slack as real mentions.
+Before `projectSafeChatPublication` drops non-HTTPS links, every Slack writer of
+agent- or person-authored text calls `resolveSlackMentions` in
+`server/src/services/chat-channels/slack/outgoing-mentions.ts`. It turns
+`[@Name](user://<id>)` into `<@SLACK_ID>` only through one confirmed identity
+link in the same company and Slack workspace. Unlinked people, agents and card
+titles get the plain name. The `linkBareMentionNames` hunk in
+`patches/@chat-adapter__slack@4.39.0.patch` keeps any other `@word` as written.
+Taking upstream sends the literal `<@Ryan>`, which notifies nobody. Regression
+tests in `server/src/services/chat-channels/slack/outgoing-mentions.test.ts`:
+"sends a %s in posts and edits",
+"uses only one confirmed link from the same company and workspace",
+"stores a real mention when an agent replies on a Slack task".
+Candidate for upstreaming.
+
 ### `stale-run-cancel`: RunId-less preservation evidence cannot crash the stale-queued-run cancel.
 _Formerly rule 3._
 `deferUnstartedUserComment` in `server/src/modules/run-dispatch/adapters/postgres.ts` resolves the run-scoped `heartbeatRuns` arm from `issueRecoveryActions.evidence` through `readNonEmptyString(evidence.runId) ?? readNonEmptyString(evidence.sourceRunId)` and passes `undefined` to `and()` when neither key holds a non-empty string, so the arm is skipped instead of interpolating `id::text = ` with an empty parameter (a `= )` syntax error that aborted the whole cancel transaction). With the arm skipped the candidate scan can match several stopped native runs, so it orders by `finished_at desc nulls last` and takes the most recently finished one — the active hold tracks the latest interruption and its stop boundary is the strictest. `evidence` is free-form JSONB defaulting to `{}`, so a preservation action can legitimately carry no run id. The v2026.1214.0 tag still interpolates `evidence.runId` unguarded. Candidate for upstreaming; if upstream ships an equivalent guard, take upstream's version and drop this rule.

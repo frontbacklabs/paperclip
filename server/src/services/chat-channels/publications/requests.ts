@@ -12,6 +12,7 @@ import { badRequest, HttpError, conflict, notFound } from "../../../errors.js";
 import { logActivity } from "../../activity-log.js";
 import { issueService } from "../../issues.js";
 import { projectSafeChatPublication } from "../../chat-publication-projection.js";
+import { resolveSlackMentions } from "../slack/outgoing-mentions.js";
 import type { EndpointRecord } from "../runtime-types.js";
 import type { createTeamsFileAuthority } from "../microsoft-teams/file-transfer-authority.js";
 import type { createChatPublicationQueue } from "./queue.js";
@@ -142,7 +143,7 @@ export function createChatPublicationRequests(db: Db, options: RequestOptions) {
           payload: projectSafeChatPublication({
             classification: "external",
             source: "explicit_board_send",
-            text: comment.body,
+            text: await resolveSlackMentions(tx, { companyId: conversation.companyId, endpointId }, comment.body),
           }),
           state: "pending",
         })
@@ -371,7 +372,7 @@ export function createChatPublicationRequests(db: Db, options: RequestOptions) {
           payload: projectSafeChatPublication({
             classification: "external",
             source: "explicit_board_send",
-            text: comment.body,
+            text: await resolveSlackMentions(tx, { companyId: conversation.companyId, endpointId }, comment.body),
           }),
           state: "pending",
           createdAt: publicationCreatedAt,
