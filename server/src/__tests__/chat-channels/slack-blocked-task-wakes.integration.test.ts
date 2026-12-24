@@ -129,6 +129,46 @@ describeEmbeddedPostgres("chat channels: Slack messages on blocked tasks", () =>
     expect(await f.task()).toMatchObject({ status: "blocked", checkoutRunId: null });
   });
 
+  it("limits a queued Slack message run when the blocker arrives before a slot is free", async () => {
+    const f = await blockedTaskFixture();
+    await db.delete(issueRelations).where(eq(issueRelations.relatedIssueId, f.issueId));
+    await db.update(issues).set({ status: "todo" }).where(eq(issues.id, f.issueId));
+    const [other] = await db.insert(issues).values({ companyId: f.companyId, title: "Other work", status: "todo",
+      assigneeAgentId: f.assignedAgentId }).returning();
+    let finishOther!: () => void;
+    let otherStarted!: () => void;
+    const finish = new Promise<void>(resolve => { finishOther = resolve; });
+    const started = new Promise<void>(resolve => { otherStarted = resolve; });
+    f.execute.mockImplementationOnce(async () => {
+      otherStarted();
+      await finish;
+      return { exitCode: 0, signal: null, timedOut: false, errorMessage: null, summary: "Other work done." };
+    });
+    let commentId: string | null;
+    try {
+      await f.heartbeat.wakeup(f.assignedAgentId, { source: "assignment", triggerDetail: "system", reason: "issue_assigned",
+        payload: { issueId: other.id }, contextSnapshot: { issueId: other.id, wakeReason: "issue_assigned" } });
+      await started;
+      commentId = await f.send("Can you start this?");
+      const queued = (await f.runs()).find(run => run.contextSnapshot?.issueId === f.issueId);
+      expect(queued).toMatchObject({ status: "queued" });
+      expect(queued?.contextSnapshot?.dependencyBlockedInteraction).not.toBe(true);
+      await db.insert(issueRelations).values({ companyId: f.companyId, issueId: f.blockerId, relatedIssueId: f.issueId, type: "blocks" });
+    } finally {
+      finishOther();
+    }
+    const slackRun = () => f.execute.mock.calls.map(([input]) => input.context).find(context => context.issueId === f.issueId);
+    await vi.waitFor(async () => {
+      await f.heartbeat.drainActiveRunExecutions();
+      expect(slackRun()).toBeDefined();
+    }, { timeout: 10_000 });
+    expect(extractWakeCommentIds(slackRun()!)).toEqual([commentId]);
+    expect(slackRun()).toMatchObject({ dependencyBlockedInteraction: true, unresolvedBlockerCount: 1,
+      unresolvedBlockerIssueIds: [f.blockerId], unresolvedBlockerSummaries: [{ id: f.blockerId }] });
+    expect(slackRun()!.paperclipHarnessCheckedOut).not.toBe(true);
+    expect((await f.task()).checkoutRunId).toBeNull();
+  });
+
   it("keeps a paused blocked task paused when a linked person writes in Slack", async () => {
     const f = await blockedTaskFixture();
     await db.insert(issueTreeHolds).values({ companyId: f.companyId, rootIssueId: f.issueId, mode: "pause", status: "active" });

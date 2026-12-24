@@ -47,7 +47,8 @@
       ],
       "server/src/services/heartbeat/queue.ts": [
         "Boolean(durableRequest) && await isVerifiedDependencyChatMessage(tx",
-        "await isVerifiedDependencyChatMessage(db"
+        "await isVerifiedDependencyChatMessage(db",
+        "Object.assign(context, limitedMode)"
       ],
       "server/src/modules/run-dispatch/adapters/postgres.ts": [
         "&& await isVerifiedDependencyChatMessage(dbOrTx",
@@ -61,6 +62,7 @@
       "server/src/__tests__/chat-channels/slack-blocked-task-wakes.integration.test.ts": [
         "wakes the assignee in the limited dependency mode for a linked person's Slack message",
         "delivers two Slack messages sent close together on a blocked task",
+        "limits a queued Slack message run when the blocker arrives before a slot is free",
         "keeps a paused blocked task paused when a linked person writes in Slack",
         "does not wake a blocked task for an unlinked Slack sender"
       ]
