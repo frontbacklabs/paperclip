@@ -130,7 +130,8 @@ import {
   notifyDeliveryWork,
   DELIVERY_QUEUES,
 } from "./delivery-work-notifications.js";
-import { projectSafeChatPublication } from "./chat-publication-projection.js";
+import { projectSafeChatPublication, projectSafeChatPublicationText } from "./chat-publication-projection.js";
+import { resolveSlackMentions } from "./chat-channels/slack/outgoing-mentions.js";
 import { isCopiedFastResponse } from "./fast-response-guardrails.js";
 import {
   fastResponsePrompt,
@@ -1799,7 +1800,12 @@ export function fastResponseService(
               conversationId: request.conversationId,
               commentId: comment.id,
               idempotencyKey: `fast-response:${request.id}`,
-              payload: safe,
+              payload: {
+                ...safe,
+                text: projectSafeChatPublicationText(await resolveSlackMentions(
+                  tx, { companyId: request.companyId, endpointId: request.endpointId }, text,
+                )),
+              },
             });
           if (request.deliveryId) await notifyChatResponseAvailability(tx, { companyId: request.companyId, deliveryId: request.deliveryId });
           await tx

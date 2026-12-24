@@ -858,6 +858,35 @@
     }
   },
   {
+    "id": "slack-person-mentions",
+    "title": "Paperclip person links reach Slack as real mentions.",
+    "files": {
+      "server/src/services/chat-channels/slack/outgoing-mentions.ts": [
+        "eq(chatIdentityLinks.status, \"linked\")",
+        "eq(chatExternalPrincipals.providerAccountId, endpoint.workspaceId)"
+      ],
+      "server/src/services/issues.ts": [
+        "await resolveSlackMentions(tx, binding, redactedBody)"
+      ],
+      "server/src/services/chat-interaction-publications.ts": [
+        "await resolveSlackMentions(db, mentionDestination, presentation.body)"
+      ],
+      "server/src/services/chat-channels/slack/native-progress.ts": [
+        "await resolveSlackMentions(db, scope, item.text)"
+      ],
+      "patches/@chat-adapter__slack@4.39.0.patch": [
+        "/^[UW][A-Z0-9]{7,}$/.test(name) ? `<@${name}>` : mention"
+      ]
+    },
+    "tests": {
+      "server/src/services/chat-channels/slack/outgoing-mentions.test.ts": [
+        "sends a %s in posts and edits",
+        "uses only one confirmed link from the same company and workspace",
+        "stores a real mention when an agent replies on a Slack task"
+      ]
+    }
+  },
+  {
     "id": "stale-run-cancel",
     "formerlyRule": 3,
     "title": "RunId-less preservation evidence cannot crash the stale-queued-run cancel.",

@@ -318,7 +318,7 @@ export async function reconcileNativeChatProgress(db: Db, options: NativeProgres
           return 0;
         }
         const policy = nativeChatProgressPolicy(row.provider);
-        const noteKey = `${row.companyId}:${row.runId}:${currentEvent.seq}:${currentRun.redactionVersion}`;
+        const noteKey = `${row.companyId}:${row.endpointId}:${row.runId}:${currentEvent.seq}:${currentRun.redactionVersion}`;
         if (policy.latestPublicNote && !publicNotes.has(noteKey)) {
           publicNotes.set(noteKey, await policy.latestPublicNote(tx, row, options.signal));
         }
