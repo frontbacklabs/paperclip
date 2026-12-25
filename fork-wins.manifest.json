@@ -38,6 +38,37 @@
     }
   },
   {
+    "id": "chat-blocked-task-wakes",
+    "title": "Linked people's chat messages wake the assignee of a dependency-blocked task.",
+    "files": {
+      "server/src/services/chat-dependency-wake.ts": [
+        "export async function isVerifiedDependencyChatMessage(",
+        "payload}->>'requestedByActorType' = 'user'"
+      ],
+      "server/src/services/heartbeat/queue.ts": [
+        "Boolean(durableRequest) && await isVerifiedDependencyChatMessage(tx",
+        "await isVerifiedDependencyChatMessage(db",
+        "Object.assign(context, limitedMode)"
+      ],
+      "server/src/modules/run-dispatch/adapters/postgres.ts": [
+        "&& await isVerifiedDependencyChatMessage(dbOrTx",
+        "!chatAdmitted"
+      ],
+      "server/src/modules/run-dispatch/domain/wake-context.ts": [
+        "verifiedChatMessage = false"
+      ]
+    },
+    "tests": {
+      "server/src/__tests__/chat-channels/slack-blocked-task-wakes.integration.test.ts": [
+        "wakes the assignee in the limited dependency mode for a linked person's Slack message",
+        "delivers two Slack messages sent close together on a blocked task",
+        "limits a queued Slack message run when the blocker arrives before a slot is free",
+        "keeps a paused blocked task paused when a linked person writes in Slack",
+        "does not wake a blocked task for an unlinked Slack sender"
+      ]
+    }
+  },
+  {
     "id": "chat-postsend-lock-order",
     "formerlyRule": 10,
     "title": "Chat publication commits lock endpoint before conversation and retry transient post-send conflicts.",
