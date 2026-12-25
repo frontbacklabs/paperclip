@@ -10,14 +10,26 @@ export function slackInteractionRequiresBoard(body: string): boolean {
   return Array.from(body).length > MAX_CARD_BODY_LENGTH;
 }
 
+/** Moves a cut that would land inside a `<@U…>` mention to just before it. */
+function cutBeforeMention(body: string[], end: number): number {
+  if (end >= body.length) return body.length;
+  const start = Math.max(0, end - 40);
+  const open = body.slice(start, end).lastIndexOf("<");
+  if (open === -1) return end;
+  const token = /^<@[UW][A-Z0-9]+>/.exec(body.slice(start + open, end + 40).join(""));
+  return token && start + open + token[0].length > end ? start + open : end;
+}
+
 export function slackPublicationCard(payload: SafeChatPublicationPayload): CardElement | null {
   const card = payload.card;
   if (!card) return null;
   const children: CardElement["children"] = [];
   const body = Array.from((card.body ?? "").split("\n\n").filter(paragraph => paragraph.trim() !== card.title.trim()).join("\n\n"));
-  const visibleBody = body.slice(0, MAX_CARD_BODY_LENGTH);
-  for (let offset = 0; offset < visibleBody.length; offset += 2000) {
-    children.push(CardText(visibleBody.slice(offset, offset + 2000).join("")));
+  const visibleBody = body.slice(0, cutBeforeMention(body, MAX_CARD_BODY_LENGTH));
+  for (let offset = 0; offset < visibleBody.length;) {
+    const end = cutBeforeMention(visibleBody, offset + 2000);
+    children.push(CardText(visibleBody.slice(offset, end).join("")));
+    offset = end;
   }
   if (body.length > MAX_CARD_BODY_LENGTH) children.push(CardText("This request is too long for Slack. Open it in Paperclip to read the complete request and respond."));
   const actions = (card.actions ?? []).map(action => {

@@ -315,6 +315,7 @@ import {
 import { buildIssueChanges } from "./issue-change-receipt.js";
 import { ensurePersonalPrivateProject } from "./projects.js";
 import { projectSafeChatPublication } from "./chat-publication-projection.js";
+import { resolveSlackMentions } from "./chat-channels/slack/outgoing-mentions.js";
 import {
   listIssueReviewAttentionMap,
   reviewAttentionNone,
@@ -15329,7 +15330,7 @@ export function issueService(db: Db) {
                 payload: projectSafeChatPublication({
                   classification: "external",
                   source: "agent_comment",
-                  text: redactedBody,
+                  text: await resolveSlackMentions(tx, binding, redactedBody),
                 }),
                 state: "pending",
                 createdAt: publicationCreatedAt,

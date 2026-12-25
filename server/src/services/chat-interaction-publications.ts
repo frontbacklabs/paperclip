@@ -36,6 +36,7 @@ import type {
   SafeExternalChatCardAction,
 } from "@paperclipai/shared";
 import { projectSafeChatPublication } from "./chat-publication-projection.js";
+import { cardTitleFor, resolveSlackMentions } from "./chat-channels/slack/outgoing-mentions.js";
 import { publicChatTaskUrl } from "./chat-task-url.js";
 import {
   chatQuestionFormActionRecords,
@@ -331,7 +332,8 @@ export async function enqueueIssueInteractionChatPublications(
       (telegramPlan !== null && Boolean(question && (multipleQuestion !== null || question.options.length > telegramPlan.inlineSelectionThreshold)));
     const multipleActionId = multipleQuestion ? createChatQuestionOptionActionToken() : null;
     const presentation = chatInteractionPresentation(interaction, { compactChoices: Boolean(inlineSelection || checklist || suggestedOptions.length > 1), nativeCustomAnswer: Boolean(customQuestion) });
-    const presentationBody = telegramPlan ? telegramPlan.formatBody(presentation.body) : presentation.body;
+    const mentionDestination = { companyId: interaction.companyId, endpointId: endpoint.id };
+    const presentationBody = telegramPlan ? telegramPlan.formatBody(presentation.body) : await resolveSlackMentions(db, mentionDestination, presentation.body);
     const requiresBoard = endpoint.provider === "slack" && slackInteractionRequiresBoard(presentationBody);
     if (requiresBoard) {
       connectionDecline = null;
@@ -447,7 +449,8 @@ export async function enqueueIssueInteractionChatPublications(
             : [];
     if (connectionDecline && taskUrl) actions.unshift({ type: "link", label: "Review connection", url: taskUrl });
     if (suggestions && taskUrl) actions.push({ type: "link", label: "Revise in Paperclip", url: taskUrl });
-    const text = [presentation.title, presentationBody, taskUrl ? `Open the task in Paperclip to respond: ${taskUrl}` : "Open the task in Paperclip to respond."].join("\n\n");
+    const cardTitle = interaction.kind === "ask_user_questions" && (question ?? telegramPlan?.textQuestion) ? (question ?? telegramPlan?.textQuestion)!.prompt : presentation.title;
+    const text = [await resolveSlackMentions(db, mentionDestination, presentation.title), presentationBody, taskUrl ? `Open the task in Paperclip to respond: ${taskUrl}` : "Open the task in Paperclip to respond."].join("\n\n");
     const payload = projectSafeChatPublication({
       classification: "external",
       source: "issue_interaction",
@@ -462,7 +465,7 @@ export async function enqueueIssueInteractionChatPublications(
               : interaction.kind === "request_confirmation"
                 ? "confirmation"
                 : "status",
-          title: interaction.kind === "ask_user_questions" && (question ?? telegramPlan?.textQuestion) ? (question ?? telegramPlan?.textQuestion)!.prompt : presentation.title,
+          title: cardTitleFor(endpoint.provider, cardTitle),
           body: presentationBody,
           actions,
           ...(suggestions && suggestedOptions.length > 1 ? { selection: {
@@ -842,24 +845,24 @@ export async function enqueueTerminalIssueInteractionChatPublications(
     if (!card) continue;
     const rows = await db.transaction(async (tx) => {
       await notifyChatPublicationWork(tx);
+      const destination = { companyId: interaction.companyId, endpointId: original.endpointId };
       return tx
         .insert(chatPublications)
         .values({
-          companyId: interaction.companyId,
-          endpointId: original.endpointId,
+          ...destination,
           conversationId: original.conversationId,
           issueId: interaction.issueId,
           idempotencyKey: `interaction-resolution:${interaction.id}:${original.endpointId}`,
           payload: projectSafeChatPublication({
             classification: "external",
             source: "issue_interaction",
-            text: copy.text,
+            text: await resolveSlackMentions(tx, destination, copy.text),
             interaction: {
               id: interaction.id,
               card: {
                 kind: card.kind,
                 title: card.title,
-                body: copy.body,
+                body: await resolveSlackMentions(tx, destination, copy.body),
                 actions: [],
               },
             },

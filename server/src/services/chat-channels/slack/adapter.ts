@@ -12,6 +12,7 @@ import { slackFormOpenContext } from "./cloud-forms.js";
 import { SlackCloudReceiptError } from "./cloud-event.js";
 import { SlackAdapter, type SlackEvent } from "@chat-adapter/slack";
 import { slackSelectionMessage } from "./cards.js";
+import { PaperclipSlackFormatConverter } from "./format-converter.js";
 import {
   collectSlackForwardedOnlyFiles,
   extractSlackForwardedMessages,
@@ -35,6 +36,8 @@ function forwardedAttachmentType(mimetype?: string): Attachment["type"] {
 }
 
 export class PaperclipSlackAdapter extends SlackAdapter {
+  protected override readonly formatConverter = new PaperclipSlackFormatConverter();
+
   private splitForwardedEvent(event: SlackEvent): {
     forwardedMessages: SlackForwardedMessage[];
     omittedForwardedMessages: number;
