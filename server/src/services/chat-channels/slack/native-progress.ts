@@ -3,6 +3,7 @@ import { heartbeatRunEvents, type Db } from "@paperclipai/db";
 import { publicNativeChatProgressText } from "../../safe-native-chat-progress.js";
 import { createRunSecretRedactionRegistry } from "../../run-secret-redaction.js";
 import { isNativePublicProgressKey, type NativeProgressPolicy } from "../../chat-native-progress-policy.js";
+import { resolveSlackMentions } from "./outgoing-mentions.js";
 import { CONTEXTUAL_FAST_RESPONSE_ACKNOWLEDGEMENT } from "../progress-reasons.js";
 
 export function publicProgressEvent(event: { eventType: SQLWrapper; payload: SQLWrapper; runId: SQLWrapper }) {
@@ -15,7 +16,7 @@ export function publicProgressEvent(event: { eventType: SQLWrapper; payload: SQL
     and jsonb_typeof(${event.payload}->'prpEvent'->'payload'->'text') = 'string'), false)`;
 }
 
-async function latestPublicProgress(db: Pick<Db, "select">, scope: { companyId: string; runId: string }, signal?: AbortSignal) {
+async function latestPublicProgress(db: Pick<Db, "select">, scope: { companyId: string; endpointId: string; runId: string }, signal?: AbortSignal) {
   const redact = await createRunSecretRedactionRegistry(db as Db).redactorForRun(scope.companyId, scope.runId);
   let beforeSeq: number | undefined;
   for (;;) {
@@ -26,7 +27,11 @@ async function latestPublicProgress(db: Pick<Db, "select">, scope: { companyId: 
         publicProgressEvent(heartbeatRunEvents), beforeSeq === undefined ? undefined : lt(heartbeatRunEvents.seq, beforeSeq)))
       .orderBy(desc(heartbeatRunEvents.seq)).limit(50);
     for (const event of events) {
-      const text = publicNativeChatProgressText("item.completed", redact(event.payload), scope.runId);
+      const payload = redact(event.payload);
+      // publicProgressEvent already requires this exact text field.
+      const item = (payload as { prpEvent?: { payload?: { text?: unknown } } } | null)?.prpEvent?.payload;
+      if (item && typeof item.text === "string" && item.text.length <= 16_000) item.text = await resolveSlackMentions(db, scope, item.text);
+      const text = publicNativeChatProgressText("item.completed", payload, scope.runId);
       if (text) return { seq: event.seq, text };
     }
     if (events.length < 50) return null;

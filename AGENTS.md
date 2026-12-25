@@ -744,6 +744,21 @@ Regression coverage:
 `ui/src/context/LiveUpdatesProvider.fanout.test.ts`
 "refreshes ambient lists after one normal batch when the company is quiet".
 
+### `slack-person-mentions`: Paperclip person links reach Slack as real mentions.
+Before `projectSafeChatPublication` drops non-HTTPS links, every Slack writer of
+agent- or person-authored text calls `resolveSlackMentions` in
+`server/src/services/chat-channels/slack/outgoing-mentions.ts`. It turns
+`[@Name](user://<id>)` into `<@SLACK_ID>` only through one confirmed identity
+link in the same company and Slack workspace. Unlinked people, agents and card
+titles get the plain name. `PaperclipSlackFormatConverter` in
+`server/src/services/chat-channels/slack/format-converter.ts` keeps any other `@word` as written.
+Taking upstream sends the literal `<@Ryan>`, which notifies nobody. Regression
+tests in `server/src/services/chat-channels/slack/outgoing-mentions.test.ts`:
+"sends a %s in posts and edits",
+"uses only one confirmed link from the same company and workspace",
+"stores a real mention when an agent replies on a Slack task".
+Candidate for upstreaming.
+
 ### `stale-run-cancel`: RunId-less preservation evidence cannot crash the stale-queued-run cancel.
 _Formerly rule 3._
 `deferUnstartedUserComment` in

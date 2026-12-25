@@ -14,6 +14,7 @@ import {
   type Db,
 } from "@paperclipai/db";
 import { projectSafeChatPublication } from "./chat-publication-projection.js";
+import { resolveSlackMentions } from "./chat-channels/slack/outgoing-mentions.js";
 import { logActivity } from "./activity-log.js";
 import { instanceSettingsService } from "./instance-settings.js";
 import { slackBoardAuthor } from "./slack-board-authority.js";
@@ -213,7 +214,7 @@ export async function mirrorSlackBoardComment(
         payload: projectSafeChatPublication({
           classification: "external",
           source: "explicit_board_send",
-          text: `**${author} (via Paperclip)**\n\n${comment.body}`,
+          text: `**${author} (via Paperclip)**\n\n${await resolveSlackMentions(db, { companyId: comment.companyId, endpointId: endpoint.id }, comment.body)}`,
         }),
         state: "pending",
       })
