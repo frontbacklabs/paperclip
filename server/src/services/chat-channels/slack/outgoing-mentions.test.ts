@@ -95,6 +95,7 @@ describe("outgoing Slack mentions on the pinned adapter", () => {
 
   it.each([
     ["a large code block", "```\n" + "log line\n\n".repeat(1_000) + "```"],
+    ["an indented code block", "  ```\n" + "  log line\n\n".repeat(900) + "  ```"],
     ["another large paragraph", "b".repeat(10_000) + "\n\nDone."],
     ["a block too long to parse", "c".repeat(20_000)],
   ])("keeps a mention in a block that sits before %s", (_name, next) => {
@@ -103,9 +104,14 @@ describe("outgoing Slack mentions on the pinned adapter", () => {
   });
 
   it("does not split long text inside a list item's code", () => {
-    const code = "- item\n\n  - nested\n\n        ```\n\n        [@Ryan](user://user-linked)\n        ```\n";
-    const text = "a".repeat(7_990) + "\n\n" + code + "\n" + "b".repeat(9_000);
-    expect(renderSlackMentions(text, slackIds)).toBe(text);
+    const nested = "- item\n\n  - nested\n\n        ```\n\n        [@Ryan](user://user-linked)\n        ```\n";
+    const indented = "- item\n\n  more\n\n      [@Ryan](user://user-linked)\n";
+    for (const code of [nested, indented]) {
+      for (const length of [7_990, 15_960]) {
+        const text = "a".repeat(length) + "\n\n" + code + "\n" + "b".repeat(9_000);
+        expect(renderSlackMentions(text, slackIds)).toBe(text);
+      }
+    }
   });
 
   it("measures a reply the way it is sent, so bare words do not force a split", () => {

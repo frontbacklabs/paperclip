@@ -13,12 +13,17 @@ type MentionLink = { start: number; end: number; name: string; userId?: string }
 /** Splits long text between top-level blocks, each part as long as the parse limit allows. */
 function parseableChunks(text: string): Array<{ start: number; text: string }> {
   if (text.length <= MAX_PARSE_LENGTH) return [{ start: 0, text }];
-  // An unindented line after a blank line, outside a fence, starts a new block.
+  // Outside a fence, a line after a blank line starts a new block, unless its indent may continue a list item.
   const boundaries: number[] = [];
   let fence: string | null = null;
   let afterBlank = false;
+  let inList = false;
   for (const { 0: line, index } of text.matchAll(/[^\n]*\n|[^\n]+$/g)) {
-    if (fence === null && afterBlank && /^\S/.test(line)) boundaries.push(index);
+    if (fence === null) {
+      if (afterBlank && /^\S/.test(line)) inList = false;
+      if (afterBlank && !inList && /^ {0,3}\S/.test(line)) boundaries.push(index);
+      if (/^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:\s|$)/.test(line)) inList = true;
+    }
     afterBlank = !line.trim();
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.trimEnd());
     if (!marker) continue;
