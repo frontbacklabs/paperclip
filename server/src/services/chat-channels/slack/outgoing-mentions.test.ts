@@ -96,22 +96,30 @@ describe("outgoing Slack mentions on the pinned adapter", () => {
   it.each([
     ["a large code block", "```\n" + "log line\n\n".repeat(1_000) + "```"],
     ["an indented code block", "  ```\n" + "  log line\n\n".repeat(900) + "  ```"],
-    ["another large paragraph", "b".repeat(10_000) + "\n\nDone."],
-    ["a block too long to parse", "c".repeat(20_000)],
-  ])("keeps a mention in a block that sits before %s", (_name, next) => {
-    const opening = "[@Ryan](user://user-linked) " + "a".repeat(7_000) + "\n\n";
-    expect(renderSlackMentions(opening + next, slackIds)).toBe(opening.replace("[@Ryan](user://user-linked)", "<@U0LINKED01>") + next);
+    ["another large paragraph", "b".repeat(12_000) + "\n\nDone."],
+  ])("keeps a mention in a long reply with %s", (_name, block) => {
+    const text = "[@Ryan](user://user-linked) " + "a".repeat(7_000) + "\n\n" + block + "\n\n[@Ryan](user://user-linked)";
+    expect(renderSlackMentions(text, slackIds)).toBe(text.replaceAll("[@Ryan](user://user-linked)", "<@U0LINKED01>"));
   });
 
-  it("does not split long text inside a list item's code", () => {
-    const nested = "- item\n\n  - nested\n\n        ```\n\n        [@Ryan](user://user-linked)\n        ```\n";
-    const indented = "- item\n\n  more\n\n      [@Ryan](user://user-linked)\n";
-    for (const code of [nested, indented]) {
-      for (const length of [7_990, 15_960]) {
-        const text = "a".repeat(length) + "\n\n" + code + "\n" + "b".repeat(9_000);
-        expect(renderSlackMentions(text, slackIds)).toBe(text);
-      }
-    }
+  it.each([
+    ["a nested list", "- item\n\n  - nested\n\n        ```\n\n        [@Ryan](user://user-linked)\n        ```\n"],
+    ["a list item", "- item\n\n  more\n\n      [@Ryan](user://user-linked)\n"],
+    ["a pre block", "<pre>\n  first line\n\n  [@Ryan](user://user-linked)\n  </pre>\n"],
+  ])("leaves a code sample in %s alone in a long reply", (_name, sample) => {
+    const text = "a".repeat(15_960) + "\n\n" + sample + "\n" + "b".repeat(4_000);
+    expect(renderSlackMentions(text, slackIds)).toBe(text);
+  });
+
+  it("keeps a mention after an HTML comment that holds a fence in a long reply", () => {
+    const text = "a".repeat(15_300) + "\n\n<!--\nnote\n\n  ```\n-->\n\n[@Ryan](user://user-linked) " + "b".repeat(2_000);
+    expect(renderSlackMentions(text, slackIds)).toBe(text.replace("[@Ryan](user://user-linked)", "<@U0LINKED01>"));
+  });
+
+  it("sends plain names in text longer than any agent reply", () => {
+    const published = publish("[@Ryan](user://user-linked) " + "a ".repeat(12_000));
+    expect(published).toContain("Ryan");
+    expect(published).not.toMatch(/<@|user:/);
   });
 
   it("measures a reply the way it is sent, so bare words do not force a split", () => {
@@ -121,18 +129,13 @@ describe("outgoing Slack mentions on the pinned adapter", () => {
     expect(nativePublicationTextFits("slack", text + "a")).toBe(false);
   });
 
-  it("resolves mentions in long text without parsing it in one piece", () => {
-    const text = ["plain words here\n\n".repeat(2_000), "[@Ryan](user://user-linked)\n\n", "more\n\n".repeat(3_000), "`[@Ryan](user://user-linked)`"].join("");
-    expect(renderSlackMentions(text, slackIds)).toBe(text.replace("[@Ryan](user://user-linked)", "<@U0LINKED01>"));
-  });
-
   it("leaves links inside code alone and stays bounded on hostile text", () => {
     for (const code of ["`[@Ryan](user://user-linked)`", "``a ` [@Ryan](user://user-linked)``", "~~~\n[@Ryan](user://user-linked)\n~~~", "```md\n[@Ryan](user://user-linked)\n",
       "Syntax:\n\n    [@Ryan](user://user-linked)", "- item\n\n  ```\n\n  [@Ryan](user://user-linked)\n  ```"])
       expect(renderSlackMentions(code, slackIds)).toBe(code);
     expect(renderSlackMentions("a ` stray\n\n[@Ryan](user://user-linked) ` end", slackIds)).toContain("<@U0LINKED01>");
     const started = performance.now();
-const runs = Array.from({ length: 1_200 }, (_, index) => "`".repeat(index + 1)).join(" ");
+    const runs = Array.from({ length: 1_200 }, (_, index) => "`".repeat(index + 1)).join(" ");
     renderSlackMentions("[@Ryan](user://user-linked) " + runs, slackIds);
     expect(performance.now() - started).toBeLessThan(2_000);
   });
