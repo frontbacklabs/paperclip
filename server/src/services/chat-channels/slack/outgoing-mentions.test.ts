@@ -7,6 +7,7 @@ import { chatEndpoints, chatExternalPrincipals, chatIdentityLinks, createDb, hea
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "../../../__tests__/helpers/embedded-postgres.js";
 import { chatReplyLineageFixture } from "../../../__tests__/helpers/chat-reply-lineage.js";
 import { projectSafeChatPublication, projectSafeChatPublicationText } from "../../chat-publication-projection.js";
+import { nativePublicationTextFits } from "../../chat-publication-text-parts.js";
 import { CHAT_RUN_PRESENTATION_AUTHORIZATION_REASON } from "../../heartbeat-run-summary.js";
 import { publicNativeChatProgressText } from "../../safe-native-chat-progress.js";
 import { PaperclipSlackAdapter } from "./adapter.js";
@@ -90,6 +91,28 @@ describe("outgoing Slack mentions on the pinned adapter", () => {
     const text = `${"a".repeat(390)} <@U0LINKED01>.`;
     const payload = { prpEvent: { schema: "paperclip.prp.event.v1", eventType: "item.completed", runId: "run-1", payload: { kind: "agentMessage", channel: "progress", text } } };
     expect(publicNativeChatProgressText("item.completed", payload, "run-1")).toBe(text);
+  });
+
+  it.each([
+    ["a large code block", "```\n" + "log line\n\n".repeat(1_000) + "```"],
+    ["another large paragraph", "b".repeat(10_000) + "\n\nDone."],
+    ["a block too long to parse", "c".repeat(20_000)],
+  ])("keeps a mention in a block that sits before %s", (_name, next) => {
+    const opening = "[@Ryan](user://user-linked) " + "a".repeat(7_000) + "\n\n";
+    expect(renderSlackMentions(opening + next, slackIds)).toBe(opening.replace("[@Ryan](user://user-linked)", "<@U0LINKED01>") + next);
+  });
+
+  it("does not split long text inside a list item's code", () => {
+    const code = "- item\n\n  - nested\n\n        ```\n\n        [@Ryan](user://user-linked)\n        ```\n";
+    const text = "a".repeat(7_990) + "\n\n" + code + "\n" + "b".repeat(9_000);
+    expect(renderSlackMentions(text, slackIds)).toBe(text);
+  });
+
+  it("measures a reply the way it is sent, so bare words do not force a split", () => {
+    const handles = "@types/node ".repeat(200);
+    const text = handles + "a".repeat(12_000 - handles.length);
+    expect(nativePublicationTextFits("slack", text)).toBe(true);
+    expect(nativePublicationTextFits("slack", text + "a")).toBe(false);
   });
 
   it("resolves mentions in long text without parsing it in one piece", () => {

@@ -10,25 +10,34 @@ const MAX_PARSE_LENGTH = 16_000;
 
 type MentionLink = { start: number; end: number; name: string; userId?: string };
 
-/** Splits long text on blank lines outside fenced code. */
+/** Splits long text between top-level blocks, each part as long as the parse limit allows. */
 function parseableChunks(text: string): Array<{ start: number; text: string }> {
   if (text.length <= MAX_PARSE_LENGTH) return [{ start: 0, text }];
+  // An unindented line after a blank line, outside a fence, starts a new block.
+  const boundaries: number[] = [];
+  let fence: string | null = null;
+  let afterBlank = false;
+  for (const { 0: line, index } of text.matchAll(/[^\n]*\n|[^\n]+$/g)) {
+    if (fence === null && afterBlank && /^\S/.test(line)) boundaries.push(index);
+    afterBlank = !line.trim();
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.trimEnd());
+    if (!marker) continue;
+    if (fence === null) fence = marker[1]!;
+    else if (marker[1]![0] === fence[0] && marker[1]!.length >= fence.length && !marker[2]) fence = null;
+  }
+  boundaries.push(text.length);
   const chunks: Array<{ start: number; text: string }> = [];
   let start = 0;
-  let fence: string | null = null;
-  for (const { 0: line, index } of text.matchAll(/[^\n]*\n|[^\n]+$/g)) {
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.trimEnd());
-    if (fence !== null) {
-      if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length && !marker[2]) fence = null;
-    } else if (marker) {
-      fence = marker[1]!;
-    } else if (!line.trim() && index + line.length - start >= MAX_PARSE_LENGTH / 2) {
-      chunks.push({ start, text: text.slice(start, index + line.length) });
-      start = index + line.length;
+  let end = 0;
+  for (const boundary of boundaries) {
+    if (boundary - start > MAX_PARSE_LENGTH && end > start) {
+      chunks.push({ start, text: text.slice(start, end) });
+      start = end;
     }
+    end = boundary;
   }
   chunks.push({ start, text: text.slice(start) });
-  // A block too long to parse keeps its links, and the projection reduces them to labels.
+  // A single block too long to parse keeps its links, and the projection reduces them to labels.
   return chunks.filter(chunk => chunk.text.length <= MAX_PARSE_LENGTH);
 }
 

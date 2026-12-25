@@ -68,6 +68,7 @@ vi.mock("@chat-adapter/slack", () => ({
     name = "slack";
     constructor(config: Record<string, unknown>) { captures.slackConfigs.push(config); }
   },
+  SlackFormatConverter: class {},
 }));
 
 vi.mock("@chat-adapter/github", () => ({

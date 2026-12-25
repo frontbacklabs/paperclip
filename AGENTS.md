@@ -652,7 +652,7 @@ agent- or person-authored text calls `resolveSlackMentions` in
 `[@Name](user://<id>)` into `<@SLACK_ID>` only through one confirmed identity
 link in the same company and Slack workspace. Unlinked people, agents and card
 titles get the plain name. `PaperclipSlackFormatConverter` in
-`server/src/services/chat-channels/slack/adapter.ts` keeps any other `@word` as written.
+`server/src/services/chat-channels/slack/format-converter.ts` keeps any other `@word` as written.
 Taking upstream sends the literal `<@Ryan>`, which notifies nobody. Regression
 tests in `server/src/services/chat-channels/slack/outgoing-mentions.test.ts`:
 "sends a %s in posts and edits",
