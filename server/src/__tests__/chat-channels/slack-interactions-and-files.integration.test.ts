@@ -1730,8 +1730,8 @@ describeEmbeddedPostgres("chat channels: slack interactions and files", () => {
       await db.insert(authUsers).values({ id: userId, name: "Ryan", email: `${userId}@example.com`, emailVerified: true, createdAt: now, updatedAt: now });
       await db.insert(companyMemberships).values({ companyId: fixture.companyId, principalType: "user", principalId: userId, status: "active", membershipRole: "operator" });
       const [principal] = await db.select().from(chatExternalPrincipals).where(eq(chatExternalPrincipals.externalId, externalUserId));
-      const intent = await service.createLinkIntent(endpoint.id, principal.id, 1_800);
-      await service.confirmIdentityLink(new URL(intent.confirmationUrl).searchParams.get("token")!, userId);
+      const intent = await service.createLinkIntent(endpoint.id, principal.id, 1_800, null);
+      await service.confirmIdentityLink(new URL(intent.confirmationUrl).searchParams.get("token")!, userId, null);
       const sourceRunId = randomUUID();
       await db.insert(heartbeatRuns).values({ id: sourceRunId, companyId: fixture.companyId, agentId: fixture.assignedAgentId, status: "succeeded", contextSnapshot: { issueId: conversation.issueId, taskId: conversation.issueId, source: "automation" } });
       const interaction = await issueThreadInteractionService(db).create(
