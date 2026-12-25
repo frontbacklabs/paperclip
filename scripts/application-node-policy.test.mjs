@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -89,7 +89,10 @@ test("aliases, flow steps and ambiguous version fields cannot bypass the bootstr
   ]) assert.ok(applicationNodePolicy({ ...fixture(), workflows: { fixture: source } }).length > 0);
 });
 
-test("sandbox-provider Dependabot config keeps compatible @types/node ranges intact", () => {
+// The fork deletes this config (AGENTS.md, `no-dependabot-config`), so there is nothing to check.
+const skip = existsSync(new URL("../.github/dependabot.yml", import.meta.url)) ? false : "no Dependabot config";
+
+test("sandbox-provider Dependabot config keeps compatible @types/node ranges intact", { skip }, () => {
   const source = readFileSync(new URL("../.github/dependabot.yml", import.meta.url), "utf8");
   const withoutComments = source.replace(/^\s*#.*$/gm, "");
   const entries = withoutComments.split(/^(?=\s*-\s+package-ecosystem:)/m);
@@ -104,7 +107,7 @@ test("sandbox-provider Dependabot config keeps compatible @types/node ranges int
   );
 });
 
-test("root npm Dependabot config ignores pinned @github/copilot-* packages", () => {
+test("root npm Dependabot config ignores pinned @github/copilot-* packages", { skip }, () => {
   const source = readFileSync(new URL("../.github/dependabot.yml", import.meta.url), "utf8");
   const normalized = source.split(/\r?\n/).filter((line) => !/^\s*(?:#.*)?$/.test(line)).join("\n");
   const entries = normalized.split(/^(?=\s*-\s+package-ecosystem:)/m);

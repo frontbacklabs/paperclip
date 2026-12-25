@@ -175,7 +175,8 @@ export function allowsIssueInteractionWake(
 
 /**
  * Whether a wake may run while its issue still has unresolved blockers: a
- * verified comment or human-response interaction, or a stalled child or blocker
+ * verified comment, linked person's chat message or human-response interaction,
+ * or a stalled child or blocker
  * (`issue_blocker_stalled`, once per stall), which the assignee must be able
  * to re-delegate, escalate or block on while that dependency is stuck. The
  * caller verifies the stall against server state (`verifyBlockerStallWake`);
@@ -188,12 +189,14 @@ export function allowsDependencyBlockedWake(
   verifiedBlockerStall: boolean,
   verifiedInteractionResponse = false,
   verifiedIssueMonitor = false,
+  verifiedChatMessage = false,
 ): boolean {
   return (
     allowsIssueInteractionWake(contextSnapshot, interactionWakeReasons) ||
     verifiedBlockerStall ||
     verifiedInteractionResponse ||
-    verifiedIssueMonitor
+    verifiedIssueMonitor ||
+    verifiedChatMessage
   );
 }
 

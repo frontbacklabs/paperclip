@@ -59,6 +59,7 @@ import {
   isCompletedOnboardingHandoffWake,
 } from "../chat-completion-delivery.js";
 import { hasWorkspaceRestoreFailure } from "@paperclipai/shared";
+import { isVerifiedDependencyChatMessage } from "../chat-dependency-wake.js";
 import { isVerifiedDependencyInteractionResponse, readQueuedInteractionResponse } from "../queued-interaction-response.js";
 import {
   isConversation,
@@ -2050,6 +2051,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           contextSnapshot: context,
           wakeupRequestId: run.wakeupRequestId,
         });
+        const chatMessageVerified = unresolvedBlockerCount > 0 && await isVerifiedDependencyChatMessage(db, {
+          companyId: run.companyId, issueId, agentId: run.agentId, context });
         if (
           unresolvedBlockerCount > 0 &&
           !allowsDependencyBlockedWake(
@@ -2059,6 +2062,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             await isVerifiedDependencyInteractionResponse(db, { companyId: run.companyId,
               issueId, agentId: run.agentId, context }),
             monitorWakeVerified,
+            chatMessageVerified,
           )
         ) {
           await cancelQueuedRunForBlockedDependencies(
@@ -2071,6 +2075,21 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             "claimQueuedRun: cancelled blocked queued run",
           );
           return null;
+        }
+        if (chatMessageVerified && readiness && context.dependencyBlockedInteraction !== true) {
+          // The blocker arrived after admission. Save the limited mode before the
+          // claim, which starts the run from its stored context.
+          const limitedMode = {
+            dependencyBlockedInteraction: true,
+            unresolvedBlockerIssueIds: readiness.unresolvedBlockerIssueIds,
+            unresolvedBlockerCount,
+            unresolvedBlockerSummaries: await listUnresolvedBlockerSummaries(
+              db, run.companyId, issueId, readiness.unresolvedBlockerIssueIds),
+          };
+          Object.assign(context, limitedMode);
+          await db.update(heartbeatRuns)
+            .set({ contextSnapshot: sql`coalesce(${heartbeatRuns.contextSnapshot}, '{}'::jsonb) || ${JSON.stringify(limitedMode)}::jsonb` })
+            .where(and(eq(heartbeatRuns.companyId, run.companyId), eq(heartbeatRuns.id, run.id), eq(heartbeatRuns.status, "queued")));
         }
       }
 
@@ -5777,6 +5796,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
               await verifyBlockerStallWake(tx as unknown as Db, { companyId: issue.companyId, issueId: issue.id,
                 contextSnapshot: enrichedContextSnapshot, requestedByActorType: opts.requestedByActorType }),
               await isVerifiedDependencyInteractionResponse(tx, { companyId: issue.companyId,
+                issueId: issue.id, agentId, context: enrichedContextSnapshot }),
+              false,
+              // Only the chat service's own durable request reaches this rule.
+              Boolean(durableRequest) && await isVerifiedDependencyChatMessage(tx, { companyId: issue.companyId,
                 issueId: issue.id, agentId, context: enrichedContextSnapshot }),
             );
 

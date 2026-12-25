@@ -278,6 +278,18 @@ Taking upstream would strand pauses and terminations without diagnostics.
 Tightening the existing no-proof path would block historical cancellations.
 Candidate for upstreaming.
 
+### `chat-blocked-task-wakes`: Linked people's chat messages wake the assignee of a dependency-blocked task.
+`isVerifiedDependencyChatMessage` in `server/src/services/chat-dependency-wake.ts` admits a
+saved, processed inbound chat message from a linked person at each dependency gate: wake
+admission and queued-run claim in `server/src/services/heartbeat/queue.ts`, and the retry gate
+in `server/src/modules/run-dispatch/adapters/postgres.ts`. The run keeps
+`dependencyBlockedInteraction`, so the assignee can answer or triage while blocked work stays
+blocked. Do not add the chat wake reason to `ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS`:
+that set also lets a wake through a pause hold. Taking upstream's version saves the message
+as a comment but skips its wake, so the sender gets no reply. Regression in
+`server/src/__tests__/chat-channels/slack-blocked-task-wakes.integration.test.ts`.
+Candidate for upstreaming.
+
 ### `chat-presend-retry`: Chat publication pre-send failures retry instead of delivery_unknown.
 _Formerly rule 16._
 Under `server/src/services/chat-channels/`, `processSelectedPublication` in
@@ -537,8 +549,8 @@ _Formerly rule 15._
 `.github/dependabot.yml` stays deleted: the fork takes upstream dependency
 bumps through the upstream sync, and upstream's Dependabot config opened PRs
 for upstream dependencies on our fork. When an upstream sync brings a
-modify/delete conflict on this file, keep it deleted. Dependabot alerts
-remain on as a repo setting. This rule is specific to the fork and is not a
+modify/delete conflict on this file, keep it deleted. The Dependabot tests in
+the application Node policy suite skip while the file is absent; keep that skip. Dependabot alerts remain on as a repo setting. This rule is specific to the fork and is not a
 candidate for upstreaming.
 
 ### `oauth-reconsent-refresh`: OAuth reconsent resets the default organization grant's refresh lifecycle.
