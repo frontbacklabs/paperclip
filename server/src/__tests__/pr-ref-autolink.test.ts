@@ -200,13 +200,20 @@ describe("autolinkPrRefs", () => {
       expect(autolinkPrRefs(mixedCase)).toBe(`[Ren-Web#7](${mixedCase})`);
     });
 
+    it("rewrites a pasted URL inside bracketed prose", () => {
+      expect(autolinkPrRefs(`See [the PR at ${url} for details].`)).toBe(
+        `See [the PR at ${link} for details].`,
+      );
+      expect(autolinkPrRefs(`[${url}]`)).toBe(`[${link}]`);
+    });
+
     it("rewrites pasted URLs and short refs in the same text", () => {
       expect(autolinkPrRefs(`${url} and paperclip#24, then ${url}`)).toBe(
         `${link} and ${linked("paperclip#24", "paperclip", 24)}, then ${link}`,
       );
     });
 
-    it.each([".", ",", ")", ":", ";", "!", "?", "\"", "'", "**", ").", "—merged", "’s", "…"])(
+    it.each([".", ",", ")", ":", ";", "!", "?", "\"", "'", "**", ").", "—merged", "’s", "…", "。", "）", "、次へ"])(
       "keeps trailing punctuation %s outside the pasted URL link",
       (punctuation) => {
         expect(autolinkPrRefs(`see ${url}${punctuation}`)).toBe(`see ${link}${punctuation}`);
@@ -245,11 +252,16 @@ describe("autolinkPrRefs", () => {
       "https://github.com/frontbacklabs/ren-web/issues/7",
       "http://github.com/frontbacklabs/ren-web/pull/7",
       `https://example.com/?next=${url}`,
+      `mailto:dev@example.com?body=${url}`,
+      `ftp://example.com/?next=${url}`,
+      `slack://open?url=${url}`,
+      `${url}.diff`,
+      `${url}\`code\``,
     ])("leaves %s untouched", (input) => {
       expect(autolinkPrRefs(`see ${input} here`)).toBe(`see ${input} here`);
     });
 
-    it.each(["\\", "!", "[", "\\[x]("])("does not create a link directly after %s", (prefix) => {
+    it.each(["\\", "!", "\\[x]("])("does not create a link directly after %s", (prefix) => {
       expect(autolinkPrRefs(`${prefix}${url} x`)).toBe(`${prefix}${url} x`);
     });
 
