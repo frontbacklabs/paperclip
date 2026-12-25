@@ -207,6 +207,14 @@ describe("autolinkPrRefs", () => {
       expect(autolinkPrRefs(`[${url}]`)).toBe(`[${link}]`);
     });
 
+    it("rewrites a pasted URL directly after a markdown link or code span", () => {
+      expect(autolinkPrRefs(`[build logs](https://example.com),${url}`)).toBe(
+        `[build logs](https://example.com),${link}`,
+      );
+      expect(autolinkPrRefs(`<https://example.com>,${url}`)).toBe(`<https://example.com>,${link}`);
+      expect(autolinkPrRefs(`\`npm test\`,${url}`)).toBe(`\`npm test\`,${link}`);
+    });
+
     it("rewrites pasted URLs and short refs in the same text", () => {
       expect(autolinkPrRefs(`${url} and paperclip#24, then ${url}`)).toBe(
         `${link} and ${linked("paperclip#24", "paperclip", 24)}, then ${link}`,

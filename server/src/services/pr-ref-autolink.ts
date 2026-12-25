@@ -138,9 +138,15 @@ function collectBarePrUrlLinks(text: string, root: MarkdownNode) {
   const explicitRanges: TextRange[] = [];
   collectExplicitMarkdownRanges(text, root, explicitRanges);
   const explicit = mergeRanges(explicitRanges);
-  const bareUrls: TextRange[] = [];
-  collectBareUrlRanges(text, bareUrls);
-  const bareUrlStarts = new Set(bareUrls.map((range) => range.start));
+  // Scan only between explicit ranges, so a link target cannot swallow the URL after it.
+  const bareUrlStarts = new Set<number>();
+  let gapStart = 0;
+  for (const { start, end } of [...explicit, { start: text.length, end: text.length }]) {
+    const bareUrls: TextRange[] = [];
+    collectBareUrlRanges(text.slice(gapStart, start), bareUrls);
+    for (const range of bareUrls) bareUrlStarts.add(gapStart + range.start);
+    gapStart = end;
+  }
   let explicitIndex = 0;
   for (const match of text.matchAll(PR_URL_PATTERN)) {
     const [url, repo, number] = match;
