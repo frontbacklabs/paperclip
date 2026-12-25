@@ -1,4 +1,4 @@
-import { SlackFormatConverter } from "@chat-adapter/slack";
+import { PaperclipSlackFormatConverter } from "./chat-channels/slack/format-converter.js";
 import { TeamsFormatConverter } from "@chat-adapter/teams";
 import {
   convertEmojiPlaceholders,
@@ -13,7 +13,7 @@ export interface NativePublicationTextPart {
   prefix?: string;
   suffix?: string;
 }
-const slack = new SlackFormatConverter();
+const slack = new PaperclipSlackFormatConverter();
 const teams = new TeamsFormatConverter();
 const MAX_WRAPPER_LENGTH = 292;
 const PREFIX = /^(`{3,256}|~{3,256})([A-Za-z0-9_+.-]{0,32})\n$/;
