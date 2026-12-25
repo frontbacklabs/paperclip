@@ -5,6 +5,10 @@ type TextRange = {
   end: number;
 };
 
+type TextReplacement = TextRange & {
+  value: string;
+};
+
 type MarkdownNode = {
   type: string;
   children?: MarkdownNode[];
@@ -27,6 +31,13 @@ const POSSIBLE_PR_REF_PATTERN = new RegExp(
   String.raw`(?:frontbacklabs\/)?${PR_REF_REPO_PATTERN}#\d`,
   "i",
 );
+const POSSIBLE_PR_URL_PATTERN = /https:\/\/github\.com\/frontbacklabs\/[\w.-]+\/pull\/\d/i;
+// The markdown parser keeps typographic punctuation in a bare URL ("/pull/7—merged"),
+// so the last group accepts it. A slash, "?", or "#" there means a different target.
+const BARE_PR_URL_PATTERN =
+  /^(https:\/\/github\.com\/frontbacklabs\/([\w.-]+)\/pull\/(\d+))(?:[\u2013\u2014\u2018\u2019\u201c\u201d\u2026][^/?#]*)?$/i;
+// A link placed directly after one of these would become an escape, image, or nested link.
+const UNSAFE_LINK_PREFIX_PATTERN = /(?:[\\![\]]|\]\()$/;
 const PROTECTED_MARKDOWN_NODE_TYPES = new Set([
   "code",
   "definition",
@@ -102,6 +113,33 @@ function collectProtectedMarkdownRanges(node: MarkdownNode, ranges: TextRange[])
   for (const child of node.children ?? []) collectProtectedMarkdownRanges(child, ranges);
 }
 
+function collectBarePrUrlLinks(text: string, node: MarkdownNode, links: TextReplacement[]) {
+  if (node.type !== "link") {
+    for (const child of node.children ?? []) collectBarePrUrlLinks(text, child, links);
+    return;
+  }
+  const start = node.position?.start?.offset;
+  const end = node.position?.end?.offset;
+  if (start === undefined || end === undefined) return;
+  if (UNSAFE_LINK_PREFIX_PATTERN.test(text.slice(Math.max(0, start - 2), start))) return;
+  // Only a bare URL has source text that starts with the URL itself.
+  const match = BARE_PR_URL_PATTERN.exec(text.slice(start, end));
+  if (!match) return;
+  const [, url, repo, number] = match;
+  links.push({ start, end: start + url.length, value: `[${repo}#${number}](${url})` });
+}
+
+function applyReplacements(text: string, range: TextRange, replacements: TextReplacement[]) {
+  let result = "";
+  let cursor = range.start;
+  for (const replacement of replacements) {
+    if (replacement.start < cursor || replacement.end > range.end) continue;
+    result += text.slice(cursor, replacement.start) + replacement.value;
+    cursor = replacement.end;
+  }
+  return result + text.slice(cursor, range.end);
+}
+
 function mergeRanges(ranges: TextRange[]) {
   const sorted = ranges
     .filter((range) => range.end > range.start)
@@ -173,24 +211,28 @@ function collectBareUrlRanges(text: string, ranges: TextRange[]) {
   }
 }
 
-function protectedMarkdownRanges(text: string) {
+function protectedMarkdownRanges(text: string, root: MarkdownNode) {
   const ranges: TextRange[] = [];
-  collectProtectedMarkdownRanges(parseMarkdown(text) as unknown as MarkdownNode, ranges);
+  collectProtectedMarkdownRanges(root, ranges);
   collectBareUrlRanges(text, ranges);
   return mergeRanges(ranges);
 }
 
 export function autolinkPrRefs(text: string): string {
   try {
-    if (!text || !POSSIBLE_PR_REF_PATTERN.test(text)) return text;
-    const ranges = protectedMarkdownRanges(text);
+    if (!text) return text;
+    if (!POSSIBLE_PR_REF_PATTERN.test(text) && !POSSIBLE_PR_URL_PATTERN.test(text)) return text;
+    const root = parseMarkdown(text) as unknown as MarkdownNode;
+    const ranges = protectedMarkdownRanges(text, root);
     if (ranges.length === 0) return rewriteBarePrRefs(text);
 
+    const prUrlLinks: TextReplacement[] = [];
+    collectBarePrUrlLinks(text, root, prUrlLinks);
     let rewritten = "";
     let cursor = 0;
     for (const range of ranges) {
       rewritten += rewriteBarePrRefs(text.slice(cursor, range.start));
-      rewritten += text.slice(range.start, range.end);
+      rewritten += applyReplacements(text, range, prUrlLinks);
       cursor = range.end;
     }
     rewritten += rewriteBarePrRefs(text.slice(cursor));

@@ -653,6 +653,7 @@
       "server/src/services/pr-ref-autolink.ts": [
         "autolinkPrRefs(",
         "autolinkPrRefsForAgent",
+        "collectBarePrUrlLinks(",
         "sliceUtf16WholeCharacters"
       ],
       "server/src/services/issue-comment-writes.ts": [
@@ -709,6 +710,7 @@
       "server/src/__tests__/pr-ref-autolink.test.ts": [
         "rewrites a plain bare ref",
         "leaves refs inside bare URLs and autolinks untouched",
+        "rewrites a bare pull request URL to a short link",
         "does not split a surrogate pair at the UTF-16 cutoff"
       ],
       "server/src/__tests__/canonical-issue-structured-parity.test.ts": [
