@@ -1,5 +1,5 @@
-import { and, eq, isNull } from "drizzle-orm";
-import { issueThreadInteractions, type Db } from "@paperclipai/db";
+import { and, eq, isNull, sql } from "drizzle-orm";
+import { heartbeatRuns, issueThreadInteractions, type Db } from "@paperclipai/db";
 import { isUuidLike } from "@paperclipai/shared";
 import { issueThreadInteractionAttentionAgentAllowed } from "./issue-thread-interaction-resolution.js";
 
@@ -15,6 +15,19 @@ function record(value: unknown): Record<string, unknown> {
 export function isPendingAddresseeWakeContext(context: Record<string, unknown>): boolean {
   return context.wakeReason === "interaction_pending" || context.interactionPendingWake === true
     || context.source === "issue.interaction.created";
+}
+
+/**
+ * SQL filter that leaves out card runs of agents that do not own the issue.
+ * Such a run may answer its card, but it must never become the issue's
+ * execution lock holder or be cancelled as a former owner's retry.
+ */
+export function excludesNonOwnerCardRuns(issueAssigneeAgentId: string | null) {
+  const context = heartbeatRuns.contextSnapshot;
+  return sql`not (${heartbeatRuns.agentId} is distinct from ${issueAssigneeAgentId}::uuid and (
+    coalesce(${context} ->> 'wakeReason', '') = 'interaction_pending'
+    or coalesce(${context} ->> 'interactionPendingWake', '') = 'true'
+    or coalesce(${context} ->> 'source', '') = 'issue.interaction.created'))`;
 }
 
 /**

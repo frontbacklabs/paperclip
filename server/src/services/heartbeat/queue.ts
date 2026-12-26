@@ -61,7 +61,7 @@ import {
 import { hasWorkspaceRestoreFailure } from "@paperclipai/shared";
 import { isVerifiedDependencyChatMessage } from "../chat-dependency-wake.js";
 import { isVerifiedDependencyInteractionResponse, readQueuedInteractionResponse } from "../queued-interaction-response.js";
-import { isVerifiedPendingAddresseeInteraction } from "../pending-addressee-interaction.js";
+import { excludesNonOwnerCardRuns, isVerifiedPendingAddresseeInteraction } from "../pending-addressee-interaction.js";
 import {
   isConversation,
   isWaitingConversation,
@@ -5713,6 +5713,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                     ...EXECUTION_PATH_HEARTBEAT_RUN_STATUSES,
                   ]),
                   sql`${heartbeatRuns.contextSnapshot} ->> 'issueId' = ${issue.id}`,
+                  excludesNonOwnerCardRuns(issue.assigneeAgentId),
                 ),
               )
               .orderBy(

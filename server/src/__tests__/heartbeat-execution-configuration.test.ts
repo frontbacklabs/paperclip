@@ -1248,11 +1248,13 @@ describePostgres("heartbeat execution configuration through adapter dispatch", (
   describe("addressed interaction wake whose shared AI credentials are busy", () => {
     // The addressee (the managed-account agent) is neither the assignee nor the
     // review participant; its pending request_confirmation is its only authority.
-    async function deferAddresseeWake(f: Awaited<ReturnType<typeof seed>>) {
+    async function deferAddresseeWake(f: Awaited<ReturnType<typeof seed>>, inReview = true) {
       const assigneeId = randomUUID();
       await db.insert(agents).values({ id: assigneeId, companyId: f.companyId, name: "Assignee", adapterType, status: "idle", adapterConfig: {}, runtimeConfig: {} });
       // Another agent is the current review participant, so only the pending interaction authorizes the addressee.
-      await db.update(issues).set({ assigneeAgentId: assigneeId, status: "in_review", executionState: {
+      if (!inReview) {
+        await db.update(issues).set({ assigneeAgentId: assigneeId, status: "in_progress" }).where(eq(issues.id, f.issueId));
+      } else await db.update(issues).set({ assigneeAgentId: assigneeId, status: "in_review", executionState: {
         status: "pending", currentStageId: randomUUID(), currentStageIndex: 0, currentStageType: "review",
         currentParticipant: { type: "agent", agentId: assigneeId, userId: null }, returnAssignee: { type: "agent", agentId: assigneeId, userId: null },
         reviewRequest: null, completedStageIds: [], lastDecisionId: null, lastDecisionOutcome: null,
@@ -1297,6 +1299,20 @@ describePostgres("heartbeat execution configuration through adapter dispatch", (
       const { interaction, retry } = await deferAddresseeWake(f);
       expect(retry.contextSnapshot).toMatchObject({ interactionPendingWake: true });
       await db.update(issueThreadInteractions).set({ status: "accepted", resolvedAt: new Date() }).where(eq(issueThreadInteractions.id, interaction.id));
+      await heartbeat.promoteDueScheduledRetries(retry.scheduledRetryAt!);
+      await heartbeat.resumeQueuedRuns();
+      await heartbeat.drainActiveRunExecutions();
+      const [after] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, retry.id));
+      expect(after).toMatchObject({ status: "cancelled", startedAt: null });
+      expect(captured.get(retry.id)).toBeUndefined();
+    });
+
+    it.each(["accepted", "withdrawn"] as const)("does not start the retry on an in-progress task once the card is %s", async (status) => {
+      const f = await seed(true);
+      const { interaction, retry } = await deferAddresseeWake(f, false);
+      expect(retry).toMatchObject({ status: "scheduled_retry",
+        contextSnapshot: { interactionPendingWake: true, aiConnectionBusyDeferredWhileAssignee: false } });
+      await db.update(issueThreadInteractions).set({ status, resolvedAt: new Date() }).where(eq(issueThreadInteractions.id, interaction.id));
       await heartbeat.promoteDueScheduledRetries(retry.scheduledRetryAt!);
       await heartbeat.resumeQueuedRuns();
       await heartbeat.drainActiveRunExecutions();
