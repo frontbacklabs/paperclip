@@ -263,9 +263,12 @@ that task and addressed to that agent. The ownership gate and the retry dependen
 in `server/src/services/heartbeat/queue.ts`, all use it. `server/src/services/heartbeat/retries.ts`
 keeps `interactionPendingWake` when a retry replaces the wake reason, and
 `readAddressedInteractionWake` in `server/src/services/heartbeat/run-preparation.ts` reads it, so
-the retry still says the task is someone else's. The run never becomes the task's owner. Taking
+the retry still says the task is someone else's. `cardAuthorityEnded` ends a saved resource-wait
+exception with its card. The run never becomes the task's owner: `excludesNonOwnerCardRuns` keeps
+it out of the fallback that picks an execution lock holder or cancels a former owner's retry. Taking
 upstream's version cancels these runs before they start, so cards addressed to an agent sit
-unanswered. Regressions in `server/src/__tests__/heartbeat-dependency-scheduling.test.ts` and
+unanswered. Regressions in `server/src/__tests__/heartbeat-dependency-scheduling.test.ts`,
+`server/src/__tests__/heartbeat-execution-configuration.test.ts` and
 `server/src/__tests__/heartbeat-addressed-interaction-wake.test.ts`. Candidate for upstreaming.
 
 ### `agent-lifecycle-stop-proof`: Release stopped legacy runs and identify pending operations.

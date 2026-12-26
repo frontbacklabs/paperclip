@@ -338,7 +338,10 @@ describeEmbeddedPostgres("heartbeat dependency-aware queued run selection", () =
         reason: "interaction_pending", payload: { issueId, interactionId: card!.id, mutation: "interaction" },
         idempotencyKey: `interaction-pending:${card!.id}`, contextSnapshot: context,
         requestedByActorType: "agent", requestedByActorId: ownerId });
-      return { ownerId, addresseeId, blockerId, addBlocker, changeCard, queueRun, readIssue, readRun, wake };
+      const wakeOwner = () => heartbeat.wakeup(ownerId, { source: "automation", triggerDetail: "system",
+        reason: "issue_commented", payload: { issueId }, contextSnapshot: { issueId, taskId: issueId, wakeReason: "issue_commented" },
+        requestedByActorType: "user", requestedByActorId: "responsible-user" });
+      return { wakeOwner, ownerId, addresseeId, blockerId, addBlocker, changeCard, queueRun, readIssue, readRun, wake };
     }
 
     it.each([{ blocked: false }, { blocked: true }])(
@@ -373,6 +376,37 @@ describeEmbeddedPostgres("heartbeat dependency-aware queued run selection", () =
       const run = await f.readRun(queued.id);
       expect({ status: run.status, errorCode: run.errorCode }).toEqual({ status: "succeeded", errorCode: null });
       expect(run.contextSnapshot).toMatchObject({ dependencyBlockedInteraction: true, unresolvedBlockerIssueIds: [f.blockerId] });
+    });
+
+    it("does not give the task's execution lock to a running card run when the owner is woken", async () => {
+      const f = await seedNonOwnerCard(false);
+      let cardRunId: string | null = null;
+      let lockAfterOwnerWake: string | null | undefined;
+      let ownerRun: Awaited<ReturnType<typeof heartbeat.wakeup>> = null;
+      mockAdapterExecute.mockImplementationOnce(async () => {
+        ownerRun = await f.wakeOwner();
+        lockAfterOwnerWake = (await f.readIssue()).executionRunId;
+        return { exitCode: 0, signal: null, timedOut: false, errorMessage: null, summary: "Answered.",
+          provider: "test", model: "test-model" };
+      });
+      cardRunId = (await f.wake())!.id;
+      await heartbeat.drainActiveRunExecutions();
+      expect(lockAfterOwnerWake).not.toBe(cardRunId);
+      expect(ownerRun).not.toBeNull();
+      expect((await f.readRun(cardRunId)).status).toBe("succeeded");
+    });
+
+    it("keeps a waiting card retry when a comment wakes the owner", async () => {
+      const f = await seedNonOwnerCard(false);
+      const queued = await f.queueRun();
+      await db.update(heartbeatRuns).set({ status: "scheduled_retry", scheduledRetryAt: new Date(Date.now() + 3_600_000),
+        scheduledRetryAttempt: 1, scheduledRetryReason: "ai_connection_busy",
+        contextSnapshot: { ...queued.contextSnapshot, wakeReason: "ai_connection_busy_retry", retryReason: "ai_connection_busy",
+          interactionPendingWake: true, aiConnectionBusyDeferredWhileAssignee: false } }).where(eq(heartbeatRuns.id, queued.id));
+      expect(await f.wakeOwner()).not.toBeNull();
+      expect((await f.readIssue()).executionRunId).not.toBe(queued.id);
+      expect(await f.readRun(queued.id)).toMatchObject({ status: "scheduled_retry", errorCode: null });
+      await heartbeat.drainActiveRunExecutions();
     });
 
     it.each((["answered", "withdrawn", "dismissed", "readdressed"] as const)

@@ -47,7 +47,7 @@ import { isCompletedOnboardingHandoffWake } from "../../../services/chat-complet
 import { isUnstartedTaskQuestionAnswer } from "../../../services/unstarted-task-question-answer.js";
 import { isVerifiedDependencyChatMessage } from "../../../services/chat-dependency-wake.js";
 import { isVerifiedDependencyInteractionResponse } from "../../../services/queued-interaction-response.js";
-import { isVerifiedPendingAddresseeInteraction } from "../../../services/pending-addressee-interaction.js";
+import { isPendingAddresseeWakeContext, isVerifiedPendingAddresseeInteraction } from "../../../services/pending-addressee-interaction.js";
 import { agentBlockingQuestionState } from "../../../services/blocked-question-answer.js";
 import { isHeartbeatWakeOnDemandEnabled } from "../../../services/heartbeat-policy.js";
 import { notifyChatRunMilestones } from "../../../services/chat-run-milestone-notifications.js";
@@ -237,6 +237,14 @@ function statusEffect(run: HeartbeatRun, previousStatus: string | null): PostCom
     issueId: readNonEmptyString(parseObject(run.contextSnapshot).issueId),
     previousStatus,
   };
+}
+
+/**
+ * True when a card was the run's only authority and it no longer applies. A
+ * run that also carries comments keeps the authority those comments give it.
+ */
+function cardAuthorityEnded(context: Record<string, unknown>, cardStillPending: boolean | undefined): boolean {
+  return isPendingAddresseeWakeContext(context) && !deriveCommentId(context) && !cardStillPending;
 }
 
 export function createPostgresRunDispatchAdapter(
@@ -461,6 +469,10 @@ export function createPostgresRunDispatchAdapter(
     facts.isPendingAddresseeWake = await isVerifiedPendingAddresseeInteraction(dbOrTx, {
       companyId: input.companyId, issueId, agentId: input.agentId, context: input.contextSnapshot,
     });
+    // A saved resource-wait exception ends with the card that granted it.
+    if (cardAuthorityEnded(input.contextSnapshot, facts.isPendingAddresseeWake)) {
+      facts.isNonAssigneeWorkspaceBusyRetry = false;
+    }
     if (input.conversationContinuation || retryReason === "interrupted_preparation") {
       facts.pendingResponse = await connectionContinuationPendingResponse(dbOrTx as unknown as Db,
         issue, input.responsibleUserId, input.runId);
@@ -771,7 +783,8 @@ export function createPostgresRunDispatchAdapter(
         || context.source === "connection_tools.refreshed",
       isInteractionWake,
       isAuthorizedSourceScopedRecovery,
-      isNonAssigneeWorkspaceBusyRetry: isNonAssigneeWorkspaceBusyRetry(retryReason, context),
+      isNonAssigneeWorkspaceBusyRetry: isNonAssigneeWorkspaceBusyRetry(retryReason, context)
+        && !cardAuthorityEnded(context, pendingAddresseeWake),
       resumeIntent,
       wakeCommentIdPresent: Boolean(wakeCommentId),
       isCompletedOnboardingHandoffWake: await isCompletedOnboardingHandoffWake(dbOrTx, {
