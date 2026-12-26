@@ -180,6 +180,108 @@ describe("autolinkPrRefs", () => {
     );
   });
 
+  describe("pasted pull request URLs", () => {
+    const url = "https://github.com/frontbacklabs/ren-web/pull/7";
+    const link = linked("ren-web#7", "ren-web", 7);
+
+    it("rewrites a bare pull request URL to a short link", () => {
+      expect(autolinkPrRefs(`See ${url} for details`)).toBe(`See ${link} for details`);
+      expect(autolinkPrRefs(url)).toBe(link);
+      expect(autolinkPrRefs(`😀 ${url}\n\n- ${url}\n\n| PR |\n|---|\n| ${url} |`)).toBe(
+        `😀 ${link}\n\n- ${link}\n\n| PR |\n|---|\n| ${link} |`,
+      );
+      expect(autolinkPrRefs("https://github.com/frontbacklabs/open_wearables_ios_sdk/pull/12")).toBe(
+        linked("open_wearables_ios_sdk#12", "open_wearables_ios_sdk", 12),
+      );
+    });
+
+    it("keeps the pasted URL as the link target", () => {
+      const mixedCase = "https://github.com/FrontBackLabs/Ren-Web/pull/7";
+      expect(autolinkPrRefs(mixedCase)).toBe(`[Ren-Web#7](${mixedCase})`);
+    });
+
+    it("rewrites a pasted URL inside bracketed prose", () => {
+      expect(autolinkPrRefs(`See [the PR at ${url} for details].`)).toBe(
+        `See [the PR at ${link} for details].`,
+      );
+      expect(autolinkPrRefs(`[${url}]`)).toBe(`[${link}]`);
+    });
+
+    it("rewrites a pasted URL directly after a markdown link or code span", () => {
+      expect(autolinkPrRefs(`[build logs](https://example.com),${url}`)).toBe(
+        `[build logs](https://example.com),${link}`,
+      );
+      expect(autolinkPrRefs(`<https://example.com>,${url}`)).toBe(`<https://example.com>,${link}`);
+      expect(autolinkPrRefs(`\`npm test\`,${url}`)).toBe(`\`npm test\`,${link}`);
+    });
+
+    it("rewrites pasted URLs and short refs in the same text", () => {
+      expect(autolinkPrRefs(`${url} and paperclip#24, then ${url}`)).toBe(
+        `${link} and ${linked("paperclip#24", "paperclip", 24)}, then ${link}`,
+      );
+    });
+
+    it.each([".", ",", ")", ":", ";", "!", "?", "\"", "'", "**", ").", "—merged", "’s", "…", "。", "）", "、次へ"])(
+      "keeps trailing punctuation %s outside the pasted URL link",
+      (punctuation) => {
+        expect(autolinkPrRefs(`see ${url}${punctuation}`)).toBe(`see ${link}${punctuation}`);
+      },
+    );
+
+    it.each([
+      ["a markdown link target", `[the change](${url})`],
+      ["markdown link text", `[${url}](${url})`],
+      ["a titled link", `[x](${url} "title")`],
+      ["an autolink", `<${url}>`],
+      ["a Slack link", `<${url}|ren-web#7>`],
+      ["an image", `![x](${url})`],
+      ["a reference definition", `[x]: ${url}\n\n[x]`],
+      ["an HTML attribute", `<a href="${url}">x</a>`],
+      ["inline code", `use \`${url}\` here`],
+      ["a backtick fence", `\`\`\`\n${url}\n\`\`\``],
+      ["an unclosed fence", `~~~\n${url}`],
+      ["indented code", `text\n\n    ${url}`],
+    ])("leaves a pull request URL in %s untouched", (_name, input) => {
+      expect(autolinkPrRefs(input)).toBe(input);
+    });
+
+    it.each([
+      "https://github.com/other/ren-web/pull/7",
+      "https://github.com/frontbacklabs-fork/ren-web/pull/7",
+      `${url}/`,
+      `${url}/files`,
+      `${url}#discussion_r123`,
+      `${url}#issuecomment-123`,
+      `${url}?w=1`,
+      `${url}abc`,
+      `${url}-x`,
+      `${url}—https://github.com/frontbacklabs/ren-web/pull/8`,
+      `${url},https://github.com/frontbacklabs/ren-web/pull/8`,
+      "https://github.com/frontbacklabs/ren-web/issues/7",
+      "http://github.com/frontbacklabs/ren-web/pull/7",
+      `https://example.com/?next=${url}`,
+      `mailto:dev@example.com?body=${url}`,
+      `ftp://example.com/?next=${url}`,
+      `slack://open?url=${url}`,
+      `${url}.diff`,
+      `${url}\`code\``,
+    ])("leaves %s untouched", (input) => {
+      expect(autolinkPrRefs(`see ${input} here`)).toBe(`see ${input} here`);
+    });
+
+    it.each(["\\", "!", "\\[x]("])("does not create a link directly after %s", (prefix) => {
+      expect(autolinkPrRefs(`${prefix}${url} x`)).toBe(`${prefix}${url} x`);
+    });
+
+    it("rewrites agent text only and respects the length limit", () => {
+      expect(autolinkPrRefsForAgent(url, "agent-1", null)).toBe(link);
+      expect(autolinkPrRefsForAgent(url, "agent-1", "user-1")).toBe(url);
+      expect(autolinkPrRefsForAgent(url, null, "user-1")).toBe(url);
+      expect(autolinkPrRefsForAgent(url, "agent-1", null, link.length - 1)).toBe(url);
+      expect(autolinkPrRefsWithinLimit(url, link.length)).toBe(link);
+    });
+  });
+
   it("returns the original text when markdown parsing throws", () => {
     vi.mocked(chat.parseMarkdown).mockImplementationOnce(() => {
       throw new Error("parser failed");
@@ -233,6 +335,11 @@ describe("autolinkPrRefs", () => {
       ")",
       "https://example.com/a#b",
       "<https://example.com/a#b>",
+      "https://github.com/frontbacklabs/ren-web/pull/7",
+      "https://github.com/frontbacklabs/paperclip/pull/24/files",
+      "—",
+      "!",
+      "|",
       " ",
       "\n",
       "x",
@@ -250,7 +357,7 @@ describe("autolinkPrRefs", () => {
       seed = (seed * 1103515245 + 12345) >>> 0;
       return seed / 0x100000000;
     };
-    for (let index = 0; index < 250; index += 1) {
+    for (let index = 0; index < 1_000; index += 1) {
       const count = 1 + Math.floor(random() * 18);
       let input = "";
       for (let tokenIndex = 0; tokenIndex < count; tokenIndex += 1) {

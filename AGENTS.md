@@ -579,7 +579,10 @@ refresh state on reconsent, take upstream's version and drop this rule.
 _Formerly rule 9._
 `autolinkPrRefs` and `autolinkPrRefsForAgent` in
 `server/src/services/pr-ref-autolink.ts` are the fork-owned markdown-aware,
-idempotent rewrite for bare `<repo>#<n>` references. The shared comment
+idempotent rewrite for bare `<repo>#<n>` references and for pasted
+`https://github.com/frontbacklabs/<repo>/pull/<n>` URLs. A URL with anything
+after the number, another owner's URL, and a URL already in a link or in code
+stay as written. The shared comment
 writer `insertIssueComment` in `server/src/services/issue-comment-writes.ts`
 must apply it whenever `authorAgentId` is set and `authorUserId` is empty;
 direct headless comment writers that bypass that writer in

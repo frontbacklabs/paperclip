@@ -5,6 +5,10 @@ type TextRange = {
   end: number;
 };
 
+type TextReplacement = TextRange & {
+  value: string;
+};
+
 type MarkdownNode = {
   type: string;
   children?: MarkdownNode[];
@@ -27,6 +31,16 @@ const POSSIBLE_PR_REF_PATTERN = new RegExp(
   String.raw`(?:frontbacklabs\/)?${PR_REF_REPO_PATTERN}#\d`,
   "i",
 );
+const POSSIBLE_PR_URL_PATTERN = /https:\/\/github\.com\/frontbacklabs\/[\w.-]+\/pull\/\d/i;
+const PR_URL_PATTERN = /https:\/\/github\.com\/frontbacklabs\/([\w.-]+)\/pull\/(\d+)/gi;
+// What may follow the number before the next space: only closing punctuation, or a dash,
+// curly quote, ellipsis, or CJK mark with more prose. A path, query, fragment, or code
+// span may not.
+const PR_URL_TAIL_PATTERN = new RegExp(
+  String.raw`^(?:[.,:;!?'"*_~)\]}]*(?:[\u2013\u2014\u2018\u2019\u201c\u201d\u2026\u3001-\u3003\u3008-\u3011\u3014-\u301f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65][^/?#\x60]*)?)$`,
+);
+// After one of these, a link would become an escape, an image, or part of another link.
+const UNSAFE_PR_URL_PREFIX_PATTERN = /(?:[\\!\]<]|\]\()$/;
 const PROTECTED_MARKDOWN_NODE_TYPES = new Set([
   "code",
   "definition",
@@ -100,6 +114,70 @@ function collectProtectedMarkdownRanges(node: MarkdownNode, ranges: TextRange[])
     return;
   }
   for (const child of node.children ?? []) collectProtectedMarkdownRanges(child, ranges);
+}
+
+// Explicit links, code, and HTML own their text. A link node whose source starts with the
+// URL itself is only the parser's view of a bare URL, so it does not count.
+function collectExplicitMarkdownRanges(text: string, node: MarkdownNode, ranges: TextRange[]) {
+  const start = node.position?.start?.offset;
+  const end = node.position?.end?.offset;
+  if (start !== undefined && end !== undefined) {
+    const isExplicit = node.type === "link"
+      ? text[start] === "[" || text[start] === "<"
+      : node.type === "html" || PROTECTED_MARKDOWN_NODE_TYPES.has(node.type);
+    if (isExplicit) {
+      pushRange(ranges, start, end);
+      return;
+    }
+  }
+  for (const child of node.children ?? []) collectExplicitMarkdownRanges(text, child, ranges);
+}
+
+function collectBarePrUrlLinks(text: string, root: MarkdownNode) {
+  const links: TextReplacement[] = [];
+  const explicitRanges: TextRange[] = [];
+  collectExplicitMarkdownRanges(text, root, explicitRanges);
+  const explicit = mergeRanges(explicitRanges);
+  // Scan only between explicit ranges, so a link target cannot swallow the URL after it.
+  const bareUrlStarts = new Set<number>();
+  let gapStart = 0;
+  for (const { start, end } of [...explicit, { start: text.length, end: text.length }]) {
+    const bareUrls: TextRange[] = [];
+    collectBareUrlRanges(text.slice(gapStart, start), bareUrls);
+    for (const range of bareUrls) bareUrlStarts.add(gapStart + range.start);
+    gapStart = end;
+  }
+  let explicitIndex = 0;
+  for (const match of text.matchAll(PR_URL_PATTERN)) {
+    const [url, repo, number] = match;
+    const start = match.index;
+    const end = start + url.length;
+    while (explicitIndex < explicit.length && explicit[explicitIndex].end <= start) explicitIndex += 1;
+    if (explicitIndex < explicit.length && explicit[explicitIndex].start < end) continue;
+    // A URL that starts inside another bare URL is part of that URL, such as a query value.
+    if (!bareUrlStarts.has(start)) continue;
+    if (UNSAFE_PR_URL_PREFIX_PATTERN.test(text.slice(Math.max(0, start - 2), start))) continue;
+    if (!PR_URL_TAIL_PATTERN.test(text.slice(end, bareUrlTailEnd(text, end)))) continue;
+    links.push({ start, end, value: `[${repo}#${number}](${url})` });
+  }
+  return links;
+}
+
+function bareUrlTailEnd(text: string, start: number) {
+  let position = start;
+  while (position < text.length && !/[\s<|]/.test(text[position])) position += 1;
+  return position;
+}
+
+function rewriteBarePrUrls(text: string) {
+  if (!POSSIBLE_PR_URL_PATTERN.test(text)) return text;
+  let rewritten = "";
+  let cursor = 0;
+  for (const link of collectBarePrUrlLinks(text, parseMarkdown(text) as unknown as MarkdownNode)) {
+    rewritten += text.slice(cursor, link.start) + link.value;
+    cursor = link.end;
+  }
+  return rewritten + text.slice(cursor);
 }
 
 function mergeRanges(ranges: TextRange[]) {
@@ -180,9 +258,12 @@ function protectedMarkdownRanges(text: string) {
   return mergeRanges(ranges);
 }
 
-export function autolinkPrRefs(text: string): string {
+export function autolinkPrRefs(original: string): string {
   try {
-    if (!text || !POSSIBLE_PR_REF_PATTERN.test(text)) return text;
+    if (!original) return original;
+    // Link pasted URLs first, so the reference pass sees them as links and a second run changes nothing.
+    const text = rewriteBarePrUrls(original);
+    if (!POSSIBLE_PR_REF_PATTERN.test(text)) return text;
     const ranges = protectedMarkdownRanges(text);
     if (ranges.length === 0) return rewriteBarePrRefs(text);
 
@@ -196,7 +277,7 @@ export function autolinkPrRefs(text: string): string {
     rewritten += rewriteBarePrRefs(text.slice(cursor));
     return rewritten;
   } catch {
-    return text;
+    return original;
   }
 }
 

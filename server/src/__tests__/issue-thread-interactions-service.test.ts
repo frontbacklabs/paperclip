@@ -442,7 +442,7 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
       payload: {
         version: 1 as const,
         prompt: "Apply the change?",
-        detailsMarkdown: "See ren-web#7.",
+        detailsMarkdown: "See ren-web#7 and https://github.com/frontbacklabs/ren-web/pull/7.",
       },
     };
     const [legacyRow] = await db.insert(issueThreadInteractions).values({
