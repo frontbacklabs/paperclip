@@ -61,6 +61,7 @@ import { isCompletedOnboardingHandoffWake } from "../../../services/chat-complet
 import { isUnstartedTaskQuestionAnswer } from "../../../services/unstarted-task-question-answer.js";
 import { isVerifiedDependencyChatMessage } from "../../../services/chat-dependency-wake.js";
 import { isVerifiedDependencyInteractionResponse } from "../../../services/queued-interaction-response.js";
+import { isVerifiedPendingAddresseeInteraction } from "../../../services/pending-addressee-interaction.js";
 import { agentBlockingQuestionState } from "../../../services/blocked-question-answer.js";
 import { isHeartbeatWakeOnDemandEnabled } from "../../../services/heartbeat-policy.js";
 import { notifyChatRunMilestones } from "../../../services/chat-run-milestone-notifications.js";
@@ -565,6 +566,9 @@ export function createPostgresRunDispatchAdapter(
     facts.issueAssigneeAgentId = issue.assigneeAgentId;
     facts.issueExecutionRunId = issue.executionRunId;
     facts.issueCheckoutRunId = issue.checkoutRunId;
+    facts.isPendingAddresseeWake = await isVerifiedPendingAddresseeInteraction(dbOrTx, {
+      companyId: input.companyId, issueId, agentId: input.agentId, context: input.contextSnapshot,
+    });
     if (input.conversationContinuation || retryReason === "interrupted_preparation") {
       facts.pendingResponse = await connectionContinuationPendingResponse(dbOrTx as unknown as Db,
         issue, input.responsibleUserId, input.runId);
@@ -643,6 +647,8 @@ export function createPostgresRunDispatchAdapter(
       && input.contextSnapshot.dependencyBlockedInteraction === true
       && await isVerifiedDependencyChatMessage(dbOrTx, { companyId: input.companyId,
         issueId, agentId: input.agentId, context: input.contextSnapshot });
+    const addresseeAdmitted = facts.isPendingAddresseeWake === true
+      && input.contextSnapshot.dependencyBlockedInteraction === true;
     const preparationWait = input.contextSnapshot.preparationWait;
     const preparationWaitAdmitted = Boolean(readiness && !readiness.isDependencyReady
       && input.contextSnapshot.dependencyBlockedInteraction === true
@@ -658,7 +664,7 @@ export function createPostgresRunDispatchAdapter(
         })
       : false;
     facts.dependenciesBlocked =
-      readiness && !readiness.isDependencyReady && !stallAdmitted && !responseAdmitted && !chatAdmitted && !preparationWaitAdmitted
+      readiness && !readiness.isDependencyReady && !stallAdmitted && !responseAdmitted && !chatAdmitted && !addresseeAdmitted && !preparationWaitAdmitted
         && !monitorAdmitted && !facts.continuesNoWorkRunOnBlockedTask
         ? {
             unresolvedBlockerIssueIds: readiness.unresolvedBlockerIssueIds,
@@ -789,12 +795,16 @@ export function createPostgresRunDispatchAdapter(
           })().then((rows) => rows[0] ?? null);
 
     const wakeCommentId = deriveCommentId(context);
-    const isInteractionWake = allowsIssueInteractionWake(
-      context,
-      ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS,
-    );
-    const resumeIntent = context.resumeIntent === true || context.followUpRequested === true;
     const wakeReason = readNonEmptyString(context.wakeReason);
+    const pendingAddresseeWake = issue
+      ? await isVerifiedPendingAddresseeInteraction(dbOrTx, {
+          companyId: input.companyId, issueId: issue.id, agentId: input.agentId, context,
+        })
+      : false;
+    const isInteractionWake =
+      allowsIssueInteractionWake(context, ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS) ||
+      pendingAddresseeWake;
+    const resumeIntent = context.resumeIntent === true || context.followUpRequested === true;
     const retryReason =
       readNonEmptyString(context.retryReason) ?? input.scheduledRetryReason ?? null;
     const interactionResolvedAt = readNonEmptyString(context.interactionResolvedAt);

@@ -1,0 +1,58 @@
+import { and, eq, isNull } from "drizzle-orm";
+import { issueThreadInteractions, type Db } from "@paperclipai/db";
+import { isUuidLike } from "@paperclipai/shared";
+import { issueThreadInteractionAttentionAgentAllowed } from "./issue-thread-interaction-resolution.js";
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+/**
+ * Whether a wake was sent because a card was addressed to this agent. A retry
+ * replaces `wakeReason`, so it is recognized by `interactionPendingWake` or by
+ * the `source` it keeps from the first wake.
+ */
+export function isPendingAddresseeWakeContext(context: Record<string, unknown>): boolean {
+  return context.wakeReason === "interaction_pending" || context.interactionPendingWake === true
+    || context.source === "issue.interaction.created";
+}
+
+/**
+ * True only while the card that caused the wake is still pending, not
+ * dismissed, on this issue, and addressed to an agent that may answer it. The
+ * ownership and dependency gates share this check. It lets the run start; it
+ * does not make the agent the issue's owner.
+ */
+export async function isVerifiedPendingAddresseeInteraction(db: Pick<Db, "select">, input: {
+  companyId: string; issueId: string; agentId: string; context: unknown;
+}): Promise<boolean> {
+  const context = record(input.context);
+  const id = typeof context.interactionId === "string" && isUuidLike(context.interactionId) ? context.interactionId : null;
+  if (!id) return false;
+  if (!isPendingAddresseeWakeContext(context)) return false;
+  const [interaction] = await db.select({
+    kind: issueThreadInteractions.kind,
+    payload: issueThreadInteractions.payload,
+    createdByAgentId: issueThreadInteractions.createdByAgentId,
+    createdByUserId: issueThreadInteractions.createdByUserId,
+    sourceRunId: issueThreadInteractions.sourceRunId,
+    addresseeAgentId: issueThreadInteractions.addresseeAgentId,
+    addresseeUserId: issueThreadInteractions.addresseeUserId,
+    effectiveResolverPolicy: issueThreadInteractions.effectiveResolverPolicy,
+    resolverPolicyProvenance: issueThreadInteractions.resolverPolicyProvenance,
+  }).from(issueThreadInteractions).where(and(
+    eq(issueThreadInteractions.id, id),
+    eq(issueThreadInteractions.companyId, input.companyId),
+    eq(issueThreadInteractions.issueId, input.issueId),
+    eq(issueThreadInteractions.status, "pending"),
+    isNull(issueThreadInteractions.dismissedAt),
+    eq(issueThreadInteractions.addresseeAgentId, input.agentId),
+  )).limit(1);
+  if (!interaction) return false;
+  const payload = record(interaction.payload);
+  return issueThreadInteractionAttentionAgentAllowed({
+    agentId: input.agentId,
+    interaction,
+    governedAction: interaction.kind === "request_confirmation" && payload.toolAction !== undefined,
+  });
+}
