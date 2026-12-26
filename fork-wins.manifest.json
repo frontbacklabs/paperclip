@@ -1,5 +1,40 @@
 [
   {
+    "id": "addressed-card-wakes",
+    "title": "A pending card starts its addressee's run, whoever owns the task and even while it is blocked.",
+    "files": {
+      "server/src/services/pending-addressee-interaction.ts": [
+        "export function isPendingAddresseeWakeContext(",
+        "export async function isVerifiedPendingAddresseeInteraction("
+      ],
+      "server/src/modules/run-dispatch/adapters/postgres.ts": [
+        "facts.isPendingAddresseeWake = await isVerifiedPendingAddresseeInteraction(dbOrTx",
+        "!addresseeAdmitted"
+      ],
+      "server/src/services/heartbeat/queue.ts": [
+        "await isVerifiedPendingAddresseeInteraction(tx",
+        "await isVerifiedPendingAddresseeInteraction(db",
+        "(chatMessageVerified || pendingAddresseeVerified)"
+      ],
+      "server/src/services/heartbeat/retries.ts": [
+        "interactionPendingWake: true"
+      ],
+      "server/src/services/heartbeat/run-preparation.ts": [
+        "!isPendingAddresseeWakeContext(input.contextSnapshot)"
+      ]
+    },
+    "tests": {
+      "server/src/__tests__/heartbeat-dependency-scheduling.test.ts": [
+        "starts the addressee's run without taking the issue (open blocker: $blocked)",
+        "limits a queued card run when the blocker arrives before it starts",
+        "does not start the run when the card is $change before the claim (open blocker: $blocked)"
+      ],
+      "server/src/__tests__/heartbeat-addressed-interaction-wake.test.ts": [
+        "keeps describing the card when a retry replaced the wake reason"
+      ]
+    }
+  },
+  {
     "id": "agent-lifecycle-stop-proof",
     "title": "Release stopped legacy runs and identify pending operations.",
     "files": {

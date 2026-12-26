@@ -255,6 +255,19 @@ behavior only while upstream lacks an equivalent implementation. When upstream
 ships its own implementation for the same issue, take upstream's version and
 delete the rule instead of carrying a parallel fork divergence.
 
+### `addressed-card-wakes`: A pending card starts its addressee's run, whoever owns the task and even while it is blocked.
+`isVerifiedPendingAddresseeInteraction` in `server/src/services/pending-addressee-interaction.ts`
+rereads the stored card and admits the run only while the card is pending, not dismissed, on
+that task and addressed to that agent. The ownership gate and the retry dependency gate in
+`server/src/modules/run-dispatch/adapters/postgres.ts`, and wake admission and queued-run claim
+in `server/src/services/heartbeat/queue.ts`, all use it. `server/src/services/heartbeat/retries.ts`
+keeps `interactionPendingWake` when a retry replaces the wake reason, and
+`readAddressedInteractionWake` in `server/src/services/heartbeat/run-preparation.ts` reads it, so
+the retry still says the task is someone else's. The run never becomes the task's owner. Taking
+upstream's version cancels these runs before they start, so cards addressed to an agent sit
+unanswered. Regressions in `server/src/__tests__/heartbeat-dependency-scheduling.test.ts` and
+`server/src/__tests__/heartbeat-addressed-interaction-wake.test.ts`. Candidate for upstreaming.
+
 ### `agent-lifecycle-stop-proof`: Release stopped legacy runs and identify pending operations.
 In `server/src/services/agent-execution-stop.ts`, keep lease, controller, process and
 remote receipt checks before the historical Hermes terminal proof. Preserve
