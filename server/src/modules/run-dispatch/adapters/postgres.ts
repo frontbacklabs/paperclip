@@ -47,6 +47,7 @@ import { isCompletedOnboardingHandoffWake } from "../../../services/chat-complet
 import { isUnstartedTaskQuestionAnswer } from "../../../services/unstarted-task-question-answer.js";
 import { isVerifiedDependencyChatMessage } from "../../../services/chat-dependency-wake.js";
 import { isVerifiedDependencyInteractionResponse } from "../../../services/queued-interaction-response.js";
+import { isPendingAddresseeWakeContext, isVerifiedPendingAddresseeInteraction } from "../../../services/pending-addressee-interaction.js";
 import { agentBlockingQuestionState } from "../../../services/blocked-question-answer.js";
 import { isHeartbeatWakeOnDemandEnabled } from "../../../services/heartbeat-policy.js";
 import { notifyChatRunMilestones } from "../../../services/chat-run-milestone-notifications.js";
@@ -238,6 +239,19 @@ function statusEffect(run: HeartbeatRun, previousStatus: string | null): PostCom
   };
 }
 
+/**
+ * True when a card was the run's only authority and it no longer applies. A
+ * run that also carries comments keeps the authority those comments give it.
+ */
+function cardAuthorityEnded(context: Record<string, unknown>, cardStillPending: boolean | undefined): boolean {
+  return isPendingAddresseeWakeContext(context) && !deriveCommentId(context) && !cardStillPending;
+}
+
+/** Dispatch checks that read issue authority take the issue lock before the run lock. */
+function locksIssueForDispatch(input: { enforceContinuationOwnership?: boolean; recheckPendingCard?: boolean }): boolean {
+  return input.enforceContinuationOwnership !== false || input.recheckPendingCard === true;
+}
+
 export function createPostgresRunDispatchAdapter(
   db: Db,
 ): ScheduledRetryReader & RunDispatchWriter {
@@ -246,7 +260,7 @@ export function createPostgresRunDispatchAdapter(
   const issuesSvc = issueService(db);
 
   async function withRunOwnershipLocks<T>(
-    input: { runId: string; companyId: string; recoveryLeaseOwner?: string; enforceContinuationOwnership?: boolean },
+    input: { runId: string; companyId: string; recoveryLeaseOwner?: string; enforceContinuationOwnership?: boolean; recheckPendingCard?: boolean },
     onMissing: () => T,
     operation: (tx: Db, run: HeartbeatRun, publications: ActivityPublication[]) => Promise<T>,
     mode: "accounting" | "ownership",
@@ -267,7 +281,7 @@ export function createPostgresRunDispatchAdapter(
       // Already-admitted ordinary work owes the budget/run gate, not another
       // continuation or chat-control issue lock. Its authority is captured on
       // the run and reservation; protected recovery retains its admission.
-      const hintedIssueId = input.enforceContinuationOwnership === false ? null
+      const hintedIssueId = !locksIssueForDispatch(input) ? null
         : readNonEmptyString(parseObject(hint.contextSnapshot).issueId);
 
       const locked = async (typedTx: Db, publications: ActivityPublication[]) => {
@@ -300,7 +314,7 @@ export function createPostgresRunDispatchAdapter(
           .then((rows) => rows[0] ?? null);
         if (!run) return { kind: "missing" as const };
 
-        const lockedIssueId = input.enforceContinuationOwnership === false ? null
+        const lockedIssueId = !locksIssueForDispatch(input) ? null
           : readNonEmptyString(parseObject(run.contextSnapshot).issueId);
         if (lockedIssueId !== hintedIssueId) return { kind: "retry" as const };
         return { kind: "value" as const, value: await operation(typedTx, run, publications) };
@@ -328,7 +342,7 @@ export function createPostgresRunDispatchAdapter(
    * issue/run locks, budget exposure is one statement, and its ownership phase
    * re-reads the staleness facts at READ COMMITTED under the same locks. */
   function withIssueThenRunLocks<T>(
-    input: { runId: string; companyId: string; recoveryLeaseOwner?: string; enforceContinuationOwnership?: boolean },
+    input: { runId: string; companyId: string; recoveryLeaseOwner?: string; enforceContinuationOwnership?: boolean; recheckPendingCard?: boolean },
     onMissing: () => T,
     operation: (tx: Db, run: HeartbeatRun, publications: ActivityPublication[]) => Promise<T>,
     isolation: "snapshot" | "read committed" = "snapshot",
@@ -457,6 +471,13 @@ export function createPostgresRunDispatchAdapter(
     facts.issueAssigneeAgentId = issue.assigneeAgentId;
     facts.issueExecutionRunId = issue.executionRunId;
     facts.issueCheckoutRunId = issue.checkoutRunId;
+    facts.isPendingAddresseeWake = await isVerifiedPendingAddresseeInteraction(dbOrTx, {
+      companyId: input.companyId, issueId, agentId: input.agentId, context: input.contextSnapshot,
+    });
+    // A saved resource-wait exception ends with the card that granted it.
+    if (cardAuthorityEnded(input.contextSnapshot, facts.isPendingAddresseeWake)) {
+      facts.isNonAssigneeWorkspaceBusyRetry = false;
+    }
     if (input.conversationContinuation || retryReason === "interrupted_preparation") {
       facts.pendingResponse = await connectionContinuationPendingResponse(dbOrTx as unknown as Db,
         issue, input.responsibleUserId, input.runId);
@@ -535,6 +556,8 @@ export function createPostgresRunDispatchAdapter(
       && input.contextSnapshot.dependencyBlockedInteraction === true
       && await isVerifiedDependencyChatMessage(dbOrTx, { companyId: input.companyId,
         issueId, agentId: input.agentId, context: input.contextSnapshot });
+    const addresseeAdmitted = facts.isPendingAddresseeWake === true
+      && input.contextSnapshot.dependencyBlockedInteraction === true;
     const preparationWait = input.contextSnapshot.preparationWait;
     const preparationWaitAdmitted = Boolean(readiness && !readiness.isDependencyReady
       && input.contextSnapshot.dependencyBlockedInteraction === true
@@ -550,7 +573,7 @@ export function createPostgresRunDispatchAdapter(
         })
       : false;
     facts.dependenciesBlocked =
-      readiness && !readiness.isDependencyReady && !stallAdmitted && !responseAdmitted && !chatAdmitted && !preparationWaitAdmitted
+      readiness && !readiness.isDependencyReady && !stallAdmitted && !responseAdmitted && !chatAdmitted && !addresseeAdmitted && !preparationWaitAdmitted
         && !monitorAdmitted && !facts.continuesNoWorkRunOnBlockedTask
         ? {
             unresolvedBlockerIssueIds: readiness.unresolvedBlockerIssueIds,
@@ -662,12 +685,16 @@ export function createPostgresRunDispatchAdapter(
     );
 
     const wakeCommentId = deriveCommentId(context);
-    const isInteractionWake = allowsIssueInteractionWake(
-      context,
-      ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS,
-    );
-    const resumeIntent = context.resumeIntent === true || context.followUpRequested === true;
     const wakeReason = readNonEmptyString(context.wakeReason);
+    const pendingAddresseeWake = issue
+      ? await isVerifiedPendingAddresseeInteraction(dbOrTx, {
+          companyId: input.companyId, issueId: issue.id, agentId: input.agentId, context,
+        })
+      : false;
+    const isInteractionWake =
+      allowsIssueInteractionWake(context, ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS) ||
+      pendingAddresseeWake;
+    const resumeIntent = context.resumeIntent === true || context.followUpRequested === true;
     const retryReason =
       readNonEmptyString(context.retryReason) ?? input.scheduledRetryReason ?? null;
     const interactionResolvedAt = readNonEmptyString(context.interactionResolvedAt);
@@ -761,7 +788,8 @@ export function createPostgresRunDispatchAdapter(
         || context.source === "connection_tools.refreshed",
       isInteractionWake,
       isAuthorizedSourceScopedRecovery,
-      isNonAssigneeWorkspaceBusyRetry: isNonAssigneeWorkspaceBusyRetry(retryReason, context),
+      isNonAssigneeWorkspaceBusyRetry: isNonAssigneeWorkspaceBusyRetry(retryReason, context)
+        && !cardAuthorityEnded(context, pendingAddresseeWake),
       resumeIntent,
       wakeCommentIdPresent: Boolean(wakeCommentId),
       isCompletedOnboardingHandoffWake: await isCompletedOnboardingHandoffWake(dbOrTx, {
@@ -1691,6 +1719,20 @@ export function createPostgresRunDispatchAdapter(
           };
           if (decision.stale) return { dispatched: false as const,
             cancellation: await cancelStaleRunInTx(tx, run, issueId, decision, input.expectedStatus, input.now, true) };
+        }
+      }
+      if (!stopRecovery && input.recheckPendingCard) {
+        // The card can close while the run prepares. It is this run's only
+        // authority, so read it again before the provider starts.
+        const context = parseObject(run.contextSnapshot);
+        const issueId = readNonEmptyString(context.issueId);
+        if (issueId && context.cardRunClaimedByNonOwner === true && cardAuthorityEnded(context,
+          await isVerifiedPendingAddresseeInteraction(tx, { companyId: run.companyId, issueId, agentId: run.agentId, context }))) {
+          return { dispatched: false as const, cancellation: await cancelStaleRunInTx(tx, run, issueId, {
+            stale: true, errorCode: "issue_assignee_changed",
+            reason: "Cancelled because the card that started this run is no longer pending for this agent",
+            details: { issueId, interactionId: context.interactionId },
+          }, input.expectedStatus, input.now, true) };
         }
       }
       const budgetBlock = stopRecovery ? null : await recheckAdmittedRunBudgetReadOnly(tx, { companyId: run.companyId, agentId: run.agentId,

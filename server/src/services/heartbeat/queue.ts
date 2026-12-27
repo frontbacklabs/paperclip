@@ -56,6 +56,7 @@ import {
 import { hasWorkspaceRestoreFailure } from "@paperclipai/shared";
 import { isVerifiedDependencyChatMessage } from "../chat-dependency-wake.js";
 import { isVerifiedDependencyInteractionResponse, readQueuedInteractionResponse } from "../queued-interaction-response.js";
+import { excludesNonOwnerCardRuns, isPendingAddresseeWakeContext, isVerifiedPendingAddresseeInteraction } from "../pending-addressee-interaction.js";
 import {
   isConversation,
   isWaitingConversation,
@@ -1352,6 +1353,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       });
       const chatMessageVerified = unresolvedBlockerCount > 0 && await isVerifiedDependencyChatMessage(db, {
         companyId: run.companyId, issueId, agentId: run.agentId, context });
+      const pendingAddresseeVerified = unresolvedBlockerCount > 0 && await isVerifiedPendingAddresseeInteraction(db, {
+        companyId: run.companyId, issueId, agentId: run.agentId, context });
       if (
         unresolvedBlockerCount > 0 &&
         !allowsDependencyBlockedWake(
@@ -1359,7 +1362,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS,
           blockerStallVerified,
           await isVerifiedDependencyInteractionResponse(db, { companyId: run.companyId,
-            issueId, agentId: run.agentId, context }),
+            issueId, agentId: run.agentId, context }) || pendingAddresseeVerified,
           monitorWakeVerified,
           chatMessageVerified,
         )
@@ -1375,7 +1378,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         );
         return null;
       }
-      if (chatMessageVerified && readiness && context.dependencyBlockedInteraction !== true) {
+      if ((chatMessageVerified || pendingAddresseeVerified) && readiness && context.dependencyBlockedInteraction !== true) {
         // The blocker arrived after admission. Save the limited mode before the
         // claim, which starts the run from its stored context.
         const limitedMode = {
@@ -1488,7 +1491,18 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       }
       return { ownsIssue, blocked: false };
     }
+    // Later lock recovery must know whether a card run's agent owned the issue at
+    // this claim. The assignee can change while the run is active.
+    async function recordCardClaimOwnership(tx: Db, ownsIssue: boolean, claimedRun: typeof heartbeatRuns.$inferSelect | null | undefined) {
+      if (!claimedRun || !issueId || !isPendingAddresseeWakeContext(context)) return;
+      const claimRecord = { cardRunClaimedByNonOwner: !ownsIssue };
+      await tx.update(heartbeatRuns)
+        .set({ contextSnapshot: sql`coalesce(${heartbeatRuns.contextSnapshot}, '{}'::jsonb) || ${JSON.stringify(claimRecord)}::jsonb` })
+        .where(and(eq(heartbeatRuns.id, claimedRun.id), eq(heartbeatRuns.companyId, run.companyId)));
+      claimedRun.contextSnapshot = { ...parseObject(claimedRun.contextSnapshot), ...claimRecord };
+    }
     async function bindClaimedIssueExecution(tx: Db, ownsIssue: boolean, claimedRun: typeof heartbeatRuns.$inferSelect | null | undefined) {
+      await recordCardClaimOwnership(tx, ownsIssue, claimedRun);
       if (!claimedRun || !issueId || !ownsIssue) return;
       await notifyStatusCardIssueChange(tx, run.companyId);
       await tx.update(issues).set({
@@ -4392,6 +4406,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                     ...EXECUTION_PATH_HEARTBEAT_RUN_STATUSES,
                   ]),
                   sql`${heartbeatRuns.contextSnapshot} ->> 'issueId' = ${issue.id}`,
+                  excludesNonOwnerCardRuns(issue.assigneeAgentId),
                 ),
               )
               .orderBy(
@@ -4479,7 +4494,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
               await verifyBlockerStallWake(tx as unknown as Db, { companyId: issue.companyId, issueId: issue.id,
                 contextSnapshot: enrichedContextSnapshot, requestedByActorType: opts.requestedByActorType }),
               await isVerifiedDependencyInteractionResponse(tx, { companyId: issue.companyId,
-                issueId: issue.id, agentId, context: enrichedContextSnapshot }),
+                issueId: issue.id, agentId, context: enrichedContextSnapshot })
+                || await isVerifiedPendingAddresseeInteraction(tx, { companyId: issue.companyId,
+                  issueId: issue.id, agentId, context: enrichedContextSnapshot }),
               false,
               // Only the chat service's own durable request reaches this rule.
               Boolean(durableRequest) && await isVerifiedDependencyChatMessage(tx, { companyId: issue.companyId,

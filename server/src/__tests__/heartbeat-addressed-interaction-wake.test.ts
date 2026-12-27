@@ -82,6 +82,13 @@ describeEmbeddedPostgres("addressed interaction wake context", () => {
     expect(payload?.addressedInteraction).toEqual(addressed);
   });
 
+  it("keeps describing the card when a retry replaced the wake reason", async () => {
+    const { companyId, manager, issueId, interactionId, context } = await seed();
+    const addressed = await readAddressedInteractionWake({ db, companyId, agentId: manager.id, issueId,
+      contextSnapshot: { ...context, wakeReason: "transient_failure_retry", interactionPendingWake: true } });
+    expect(addressed?.id).toBe(interactionId);
+  });
+
   it("offers accept and reject for a confirmation card", async () => {
     const { companyId, manager, issueId, interactionId, context } = await seed({ kind: "request_confirmation" });
     const addressed = await readAddressedInteractionWake({ db, companyId, agentId: manager.id, issueId, contextSnapshot: context });

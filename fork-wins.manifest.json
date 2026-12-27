@@ -1,5 +1,55 @@
 [
   {
+    "id": "addressed-card-wakes",
+    "title": "A pending card starts its addressee's run, whoever owns the task and even while it is blocked.",
+    "files": {
+      "server/src/services/pending-addressee-interaction.ts": [
+        "export function isPendingAddresseeWakeContext(",
+        "export async function isVerifiedPendingAddresseeInteraction(",
+        "export function excludesNonOwnerCardRuns("
+      ],
+      "server/src/modules/run-dispatch/adapters/postgres.ts": [
+        "facts.isPendingAddresseeWake = await isVerifiedPendingAddresseeInteraction(dbOrTx",
+        "!addresseeAdmitted",
+        "cardAuthorityEnded(input.contextSnapshot, facts.isPendingAddresseeWake)",
+        "context.cardRunClaimedByNonOwner === true && cardAuthorityEnded(context,",
+        "!cardAuthorityEnded(context, pendingAddresseeWake)"
+      ],
+      "server/src/services/heartbeat/queue.ts": [
+        "await isVerifiedPendingAddresseeInteraction(tx",
+        "await isVerifiedPendingAddresseeInteraction(db",
+        "(chatMessageVerified || pendingAddresseeVerified)",
+        "excludesNonOwnerCardRuns(issue.assigneeAgentId)",
+        "cardRunClaimedByNonOwner: !ownsIssue",
+        "await recordCardClaimOwnership(tx, ownsIssue, claimedRun)"
+      ],
+      "server/src/services/heartbeat/retries.ts": [
+        "interactionPendingWake: true"
+      ],
+      "server/src/services/heartbeat/run-preparation.ts": [
+        "!isPendingAddresseeWakeContext(input.contextSnapshot)"
+      ]
+    },
+    "tests": {
+      "server/src/__tests__/heartbeat-dependency-scheduling.test.ts": [
+        "starts the addressee's run without taking the issue (open blocker: $blocked)",
+        "limits a queued card run when the blocker arrives before it starts",
+        "does not give the task's execution lock to a running card run when the owner is woken",
+        "makes a new owner wait for the former owner's running card run",
+        "does not make a running card run the task run when its agent becomes the owner",
+        "does not start the provider when the card is %s while the run prepares",
+        "keeps a waiting card retry when a comment wakes the owner",
+        "does not start the run when the card is $change before the claim (open blocker: $blocked)"
+      ],
+      "server/src/__tests__/heartbeat-addressed-interaction-wake.test.ts": [
+        "keeps describing the card when a retry replaced the wake reason"
+      ],
+      "server/src/__tests__/heartbeat-execution-configuration.test.ts": [
+        "does not start the retry on an in-progress task once the card is %s"
+      ]
+    }
+  },
+  {
     "id": "agent-lifecycle-stop-proof",
     "title": "Release stopped legacy runs and identify pending operations.",
     "files": {

@@ -65,6 +65,7 @@ export function createDispatchResolvedInteractionIfCurrent(deps: { writer: RunDi
     reservationId: string;
     recoveryLeaseOwner?: string;
     enforceContinuationOwnership?: boolean;
+    recheckPendingCard?: boolean;
     dispatch: (markDispatchStarted: () => void) => Promise<T>;
     now?: Date;
   }) => deps.writer.dispatchResolvedInteractionIfCurrent({

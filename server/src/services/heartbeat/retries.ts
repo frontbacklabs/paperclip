@@ -1,3 +1,4 @@
+import { isPendingAddresseeWakeContext } from "../pending-addressee-interaction.js";
 import { hasPendingRunCleanup } from "../execution-blocker.js";
 import { failedRunWorkspaceHoldRefusesStart, REMOTE_WORKSPACE_WRITER_PENDING_CODE, REMOTE_WORKSPACE_WRITER_PENDING_MESSAGE,
   runOwnerFenceHeldSql } from "../remote-workspace-writer-hold.js";
@@ -825,6 +826,10 @@ export function createHeartbeatRetries(db: Db, dependencies: HeartbeatRetryDepen
           ? { preparationWait: { kind: retryReason, attempt: schedule.attempt, nextAttemptAt: schedule.dueAt.toISOString() } }
           : { wakeReason, retryReason }),
         ...(opts?.forceFreshSession ? { forceFreshSession: true } : {}),
+        // wakeReason is replaced above; keep the addressee authority for the retry gate.
+        ...(isPendingAddresseeWakeContext(contextSnapshot)
+          ? { interactionPendingWake: true }
+          : {}),
         ...(interactionRunnerWait ? { mutation: "interaction" } : {}),
         ...(retryReason === ENVIRONMENT_PROVIDER_WAIT_RETRY_REASON
           ? { [ENVIRONMENT_PROVIDER_WAIT_KEY]: environmentProviderWaitFor(run, now) }
