@@ -47,6 +47,8 @@ export type DispatchResolvedInteractionInput<T> = CancelStaleQueuedRunInput & {
   reservationId: string;
   recoveryLeaseOwner?: string;
   enforceContinuationOwnership?: boolean;
+  /** Re-read the card that is a non-owner run's only authority, under the issue lock. */
+  recheckPendingCard?: boolean;
   dispatch: (markDispatchStarted: () => void) => Promise<T>;
 };
 

@@ -1,3 +1,4 @@
+import { isPendingAddresseeWakeContext } from "../pending-addressee-interaction.js";
 import { ConfigurationIncompleteFailure } from "../configuration-incomplete.js";
 import { isUniqueViolation } from "../../db-errors.js";
 import { skillPackageStore, skillVersionMetadataColumns } from "../skill-package-store.js";
@@ -2436,6 +2437,7 @@ const ADDRESSED_INTERACTION_ANSWER_ROUTES: Readonly<Record<string, readonly stri
   request_confirmation: ["accept", "reject"],
   request_checkbox_confirmation: ["accept", "reject"],
   request_item_verdicts: ["verdicts"],
+  request_decision_view: ["decision"],
   suggest_tasks: ["accept", "reject"],
 };
 const MAX_ADDRESSED_INTERACTION_PROMPT_CHARS = 1_000;
@@ -2478,7 +2480,7 @@ export async function readAddressedInteractionWake(input: {
   issueId: string | null;
   contextSnapshot: Record<string, unknown>;
 }): Promise<AddressedInteractionWake | null> {
-  if (readNonEmptyString(input.contextSnapshot.wakeReason) !== "interaction_pending") return null;
+  if (!isPendingAddresseeWakeContext(input.contextSnapshot)) return null;
   const interactionId = readNonEmptyString(input.contextSnapshot.interactionId);
   if (!input.agentId || !input.issueId || !interactionId || !isUuidLike(interactionId)) return null;
   const row = await input.db
