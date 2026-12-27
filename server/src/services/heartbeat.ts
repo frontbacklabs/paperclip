@@ -3202,7 +3202,10 @@ export function heartbeatService(
           typeof context.workspaceReconstructionActionId === "string" ||
           ["native_safe_replacement", "native_provider_overloaded", "native_environment_blocker", "native_agent_blocker_continuation",
             "native_resume_refused_continuation"].includes(run.scheduledRetryReason ?? "")));
-        if (issueId && enforceContinuationOwnership) {
+        // A restarted run may have answered its own card already.
+        const recheckPendingCard = Boolean(issueId && !enforceContinuationOwnership && context.cardRunClaimedByNonOwner === true &&
+          !runOptions.nativeLeaseOwner && !runOptions.nativeRestartRecovery);
+        if (issueId && (enforceContinuationOwnership || recheckPendingCard)) {
           await options.beforeResolvedInteractionContinuationDispatchCheck?.({ runId: run.id, issueId });
           await options.afterResolvedInteractionContinuationDispatchCheck?.({ runId: run.id, issueId });
         }
@@ -3212,6 +3215,7 @@ export function heartbeatService(
           expectedStatus: "running",
           reservationId: reservation.id,
           enforceContinuationOwnership,
+          recheckPendingCard,
           ...(runOptions.nativeLeaseOwner ? { recoveryLeaseOwner: runOptions.nativeLeaseOwner } : {}),
           // The gate persists admission under the ownership lock, then invokes
           // this callback after commit so provider I/O holds no accounting lock.

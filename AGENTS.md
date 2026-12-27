@@ -267,7 +267,8 @@ the retry still says the task is someone else's. `cardAuthorityEnded` ends a sav
 exception with its card. The run never becomes the task's owner: `excludesNonOwnerCardRuns` keeps
 it out of the fallback that picks an execution lock holder or cancels a former owner's retry. A
 running run counts as a non-owner's only by its claim-time record (`cardRunClaimedByNonOwner`), so
-a new owner still waits for the former owner's run. Taking
+a new owner still waits for the former owner's run. The final dispatch gate reads the card again
+(`recheckPendingCard`), so a card that closes during preparation starts no provider turn. Taking
 upstream's version cancels these runs before they start, so cards addressed to an agent sit
 unanswered. Regressions in `server/src/__tests__/heartbeat-dependency-scheduling.test.ts`,
 `server/src/__tests__/heartbeat-execution-configuration.test.ts` and
