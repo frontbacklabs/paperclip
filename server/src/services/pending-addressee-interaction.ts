@@ -25,17 +25,16 @@ export function isPendingAddresseeWakeContext(context: Record<string, unknown>):
  * A run that has not started counts only while its card is pending. After that
  * it can no longer start, and the usual cleanup of withdrawn runs applies.
  *
- * A running run counts only when its claim recorded, in
- * `cardRunClaimedByNonOwner`, that the agent did not own the issue. The current
- * assignee cannot tell: after a reassignment, the former owner's run looks the
- * same, and the new owner must still wait for it to stop.
+ * A running run counts when its claim recorded, in `cardRunClaimedByNonOwner`,
+ * that the agent did not own the issue. The current assignee cannot tell: after
+ * a reassignment, a new owner must still wait for the former owner's run, and a
+ * run that only answers a card does not become the task run of its agent.
  */
 export function excludesNonOwnerCardRuns(issueAssigneeAgentId: string | null) {
   const context = heartbeatRuns.contextSnapshot;
-  return sql`not (${heartbeatRuns.agentId} is distinct from ${issueAssigneeAgentId}::uuid
-    and case when ${heartbeatRuns.status} = 'running'
+  return sql`not (case when ${heartbeatRuns.status} = 'running'
       then coalesce(${context} ->> 'cardRunClaimedByNonOwner', '') = 'true'
-      else exists (select 1 from ${issueThreadInteractions}
+      else ${heartbeatRuns.agentId} is distinct from ${issueAssigneeAgentId}::uuid and exists (select 1 from ${issueThreadInteractions}
         where ${issueThreadInteractions.id}::text = ${context} ->> 'interactionId'
           and ${issueThreadInteractions.companyId} = ${heartbeatRuns.companyId}
           and ${issueThreadInteractions.issueId}::text = ${context} ->> 'issueId'

@@ -12,6 +12,7 @@
         "facts.isPendingAddresseeWake = await isVerifiedPendingAddresseeInteraction(dbOrTx",
         "!addresseeAdmitted",
         "cardAuthorityEnded(input.contextSnapshot, facts.isPendingAddresseeWake)",
+        "context.cardRunClaimedByNonOwner === true && cardAuthorityEnded(context,",
         "!cardAuthorityEnded(context, pendingAddresseeWake)"
       ],
       "server/src/services/heartbeat/queue.ts": [
@@ -37,6 +38,8 @@
         "limits a queued card run when the blocker arrives before it starts",
         "does not give the task's execution lock to a running card run when the owner is woken",
         "makes a new owner wait for the former owner's running card run",
+        "does not make a running card run the task run when its agent becomes the owner",
+        "does not start the provider when the card is %s while the run prepares",
         "keeps a waiting card retry when a comment wakes the owner",
         "does not start the run when the card is $change before the claim (open blocker: $blocked)"
       ],

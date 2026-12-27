@@ -2437,6 +2437,7 @@ const ADDRESSED_INTERACTION_ANSWER_ROUTES: Readonly<Record<string, readonly stri
   request_confirmation: ["accept", "reject"],
   request_checkbox_confirmation: ["accept", "reject"],
   request_item_verdicts: ["verdicts"],
+  request_decision_view: ["decision"],
   suggest_tasks: ["accept", "reject"],
 };
 const MAX_ADDRESSED_INTERACTION_PROMPT_CHARS = 1_000;

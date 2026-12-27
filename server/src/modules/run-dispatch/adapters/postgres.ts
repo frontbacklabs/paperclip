@@ -262,6 +262,11 @@ function cardAuthorityEnded(context: Record<string, unknown>, cardStillPending: 
   return isPendingAddresseeWakeContext(context) && !deriveCommentId(context) && !cardStillPending;
 }
 
+/** Dispatch checks that read issue authority take the issue lock before the run lock. */
+function locksIssueForDispatch(input: { enforceContinuationOwnership?: boolean; recheckPendingCard?: boolean }): boolean {
+  return input.enforceContinuationOwnership !== false || input.recheckPendingCard === true;
+}
+
 export function createPostgresRunDispatchAdapter(
   db: Db,
 ): ScheduledRetryReader & RunDispatchWriter {
@@ -270,7 +275,7 @@ export function createPostgresRunDispatchAdapter(
   const issuesSvc = issueService(db);
 
   async function withRunOwnershipLocks<T>(
-    input: { runId: string; companyId: string; recoveryLeaseOwner?: string; enforceContinuationOwnership?: boolean },
+    input: { runId: string; companyId: string; recoveryLeaseOwner?: string; enforceContinuationOwnership?: boolean; recheckPendingCard?: boolean },
     onMissing: () => T,
     operation: (
       tx: Db,
@@ -285,7 +290,7 @@ export function createPostgresRunDispatchAdapter(
     // immutable issue reference without a lock first, then acquire issue ->
     // run here as well. Locking the run first can deadlock with a claimant
     // that owns the issue lock and is waiting for the run.
-    const skipPreTxHint = mode === "ownership" && input.enforceContinuationOwnership === false;
+    const skipPreTxHint = mode === "ownership" && !locksIssueForDispatch(input);
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const hint = skipPreTxHint
         ? null
@@ -299,7 +304,7 @@ export function createPostgresRunDispatchAdapter(
       // Already-admitted ordinary work owes the budget/run gate, not another
       // continuation or chat-control issue lock. Its authority is captured on
       // the run and reservation; protected recovery retains its admission.
-      const hintedIssueId = input.enforceContinuationOwnership === false ? null
+      const hintedIssueId = !locksIssueForDispatch(input) ? null
         : readNonEmptyString(parseObject(hint!.contextSnapshot).issueId);
 
       const finishLocked = async (
@@ -310,7 +315,7 @@ export function createPostgresRunDispatchAdapter(
       ) => {
         if (!run) return { kind: "missing" as const };
 
-        const lockedIssueId = input.enforceContinuationOwnership === false ? null
+        const lockedIssueId = !locksIssueForDispatch(input) ? null
           : readNonEmptyString(parseObject(run.contextSnapshot).issueId);
         if (lockedIssueId !== hintedIssueId) return { kind: "retry" as const };
         return { kind: "value" as const, value: await operation(typedTx, run, publications, retainedScopeRows) };
@@ -440,7 +445,7 @@ export function createPostgresRunDispatchAdapter(
    * issue/run locks, budget exposure is one statement, and its ownership phase
    * re-reads the staleness facts at READ COMMITTED under the same locks. */
   function withIssueThenRunLocks<T>(
-    input: { runId: string; companyId: string; recoveryLeaseOwner?: string; enforceContinuationOwnership?: boolean },
+    input: { runId: string; companyId: string; recoveryLeaseOwner?: string; enforceContinuationOwnership?: boolean; recheckPendingCard?: boolean },
     onMissing: () => T,
     operation: (
       tx: Db,
@@ -1969,6 +1974,20 @@ export function createPostgresRunDispatchAdapter(
         };
         if (decision.stale) return { dispatched: false as const,
           cancellation: await cancelStaleRunInTx(tx, run, continuationIssueId, decision, input.expectedStatus, input.now, true) };
+      }
+      if (!stopRecovery && input.recheckPendingCard) {
+        // The card can close while the run prepares. It is this run's only
+        // authority, so read it again before the provider starts.
+        const context = parseObject(run.contextSnapshot);
+        const issueId = readNonEmptyString(context.issueId);
+        if (issueId && context.cardRunClaimedByNonOwner === true && cardAuthorityEnded(context,
+          await isVerifiedPendingAddresseeInteraction(tx, { companyId: run.companyId, issueId, agentId: run.agentId, context }))) {
+          return { dispatched: false as const, cancellation: await cancelStaleRunInTx(tx, run, issueId, {
+            stale: true, errorCode: "issue_assignee_changed",
+            reason: "Cancelled because the card that started this run is no longer pending for this agent",
+            details: { issueId, interactionId: context.interactionId },
+          }, input.expectedStatus, input.now, true) };
+        }
       }
       const budgetBlock = stopRecovery ? null : await recheckAdmittedRunBudgetReadOnly(tx, { companyId: run.companyId, agentId: run.agentId,
         runId: run.id, projectId: scope.projectId, reservationId: input.reservationId,
