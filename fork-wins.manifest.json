@@ -18,7 +18,9 @@
         "await isVerifiedPendingAddresseeInteraction(tx",
         "await isVerifiedPendingAddresseeInteraction(db",
         "(chatMessageVerified || pendingAddresseeVerified)",
-        "excludesNonOwnerCardRuns(issue.assigneeAgentId)"
+        "excludesNonOwnerCardRuns(issue.assigneeAgentId)",
+        "cardRunClaimedByNonOwner: !ownsIssue",
+        "await recordCardClaimOwnership(tx, ownsIssue, claimedRun)"
       ],
       "server/src/services/heartbeat/retries.ts": [
         "interactionPendingWake: true"
@@ -32,6 +34,7 @@
         "starts the addressee's run without taking the issue (open blocker: $blocked)",
         "limits a queued card run when the blocker arrives before it starts",
         "does not give the task's execution lock to a running card run when the owner is woken",
+        "makes a new owner wait for the former owner's running card run",
         "keeps a waiting card retry when a comment wakes the owner",
         "does not start the run when the card is $change before the claim (open blocker: $blocked)"
       ],

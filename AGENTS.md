@@ -265,7 +265,9 @@ keeps `interactionPendingWake` when a retry replaces the wake reason, and
 `readAddressedInteractionWake` in `server/src/services/heartbeat/run-preparation.ts` reads it, so
 the retry still says the task is someone else's. `cardAuthorityEnded` ends a saved resource-wait
 exception with its card. The run never becomes the task's owner: `excludesNonOwnerCardRuns` keeps
-it out of the fallback that picks an execution lock holder or cancels a former owner's retry. Taking
+it out of the fallback that picks an execution lock holder or cancels a former owner's retry. A
+running run counts as a non-owner's only by its claim-time record (`cardRunClaimedByNonOwner`), so
+a new owner still waits for the former owner's run. Taking
 upstream's version cancels these runs before they start, so cards addressed to an agent sit
 unanswered. Regressions in `server/src/__tests__/heartbeat-dependency-scheduling.test.ts`,
 `server/src/__tests__/heartbeat-execution-configuration.test.ts` and

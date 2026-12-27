@@ -341,7 +341,7 @@ describeEmbeddedPostgres("heartbeat dependency-aware queued run selection", () =
       const wakeOwner = () => heartbeat.wakeup(ownerId, { source: "automation", triggerDetail: "system",
         reason: "issue_commented", payload: { issueId }, contextSnapshot: { issueId, taskId: issueId, wakeReason: "issue_commented" },
         requestedByActorType: "user", requestedByActorId: "responsible-user" });
-      return { wakeOwner, ownerId, addresseeId, blockerId, addBlocker, changeCard, queueRun, readIssue, readRun, wake };
+      return { issueId, wakeOwner, ownerId, addresseeId, blockerId, addBlocker, changeCard, queueRun, readIssue, readRun, wake };
     }
 
     it.each([{ blocked: false }, { blocked: true }])(
@@ -394,6 +394,28 @@ describeEmbeddedPostgres("heartbeat dependency-aware queued run selection", () =
       expect(lockAfterOwnerWake).not.toBe(cardRunId);
       expect(ownerRun).not.toBeNull();
       expect((await f.readRun(cardRunId)).status).toBe("succeeded");
+    });
+
+    it("makes a new owner wait for the former owner's running card run", async () => {
+      const f = await seedNonOwnerCard(false);
+      // The addressee owns the task when its run starts, then loses it while the run is still active.
+      await db.update(issues).set({ assigneeAgentId: f.addresseeId }).where(eq(issues.id, f.issueId));
+      let lockAfterReassignment: string | null | undefined;
+      let startedDuringOutgoingRun = true;
+      mockAdapterExecute.mockImplementationOnce(async () => {
+        await db.update(issues).set({ assigneeAgentId: f.ownerId, executionRunId: null, executionAgentNameKey: null,
+          executionLockedAt: null, checkoutRunId: null }).where(eq(issues.id, f.issueId));
+        await f.wakeOwner();
+        lockAfterReassignment = (await f.readIssue()).executionRunId;
+        startedDuringOutgoingRun = (await db.select({ id: heartbeatRuns.id }).from(heartbeatRuns)
+          .where(eq(heartbeatRuns.agentId, f.ownerId))).length > 0;
+        return { exitCode: 0, signal: null, timedOut: false, errorMessage: null, summary: "Answered.",
+          provider: "test", model: "test-model" };
+      });
+      const cardRunId = (await f.wake())!.id;
+      await heartbeat.drainActiveRunExecutions();
+      expect(lockAfterReassignment).toBe(cardRunId);
+      expect(startedDuringOutgoingRun).toBe(false);
     });
 
     it("keeps a waiting card retry when a comment wakes the owner", async () => {

@@ -21,10 +21,28 @@ export function isPendingAddresseeWakeContext(context: Record<string, unknown>):
  * SQL filter that leaves out card runs of agents that do not own the issue.
  * Such a run may answer its card, but it must never become the issue's
  * execution lock holder or be cancelled as a former owner's retry.
+ *
+ * A run that has not started counts only while its card is pending. After that
+ * it can no longer start, and the usual cleanup of withdrawn runs applies.
+ *
+ * A running run counts only when its claim recorded, in
+ * `cardRunClaimedByNonOwner`, that the agent did not own the issue. The current
+ * assignee cannot tell: after a reassignment, the former owner's run looks the
+ * same, and the new owner must still wait for it to stop.
  */
 export function excludesNonOwnerCardRuns(issueAssigneeAgentId: string | null) {
   const context = heartbeatRuns.contextSnapshot;
-  return sql`not (${heartbeatRuns.agentId} is distinct from ${issueAssigneeAgentId}::uuid and (
+  return sql`not (${heartbeatRuns.agentId} is distinct from ${issueAssigneeAgentId}::uuid
+    and case when ${heartbeatRuns.status} = 'running'
+      then coalesce(${context} ->> 'cardRunClaimedByNonOwner', '') = 'true'
+      else exists (select 1 from ${issueThreadInteractions}
+        where ${issueThreadInteractions.id}::text = ${context} ->> 'interactionId'
+          and ${issueThreadInteractions.companyId} = ${heartbeatRuns.companyId}
+          and ${issueThreadInteractions.issueId}::text = ${context} ->> 'issueId'
+          and ${issueThreadInteractions.addresseeAgentId} = ${heartbeatRuns.agentId}
+          and ${issueThreadInteractions.status} = 'pending'
+          and ${issueThreadInteractions.dismissedAt} is null) end
+    and (
     coalesce(${context} ->> 'wakeReason', '') = 'interaction_pending'
     or coalesce(${context} ->> 'interactionPendingWake', '') = 'true'
     or coalesce(${context} ->> 'source', '') = 'issue.interaction.created'))`;

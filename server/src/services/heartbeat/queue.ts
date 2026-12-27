@@ -56,7 +56,7 @@ import {
 import { hasWorkspaceRestoreFailure } from "@paperclipai/shared";
 import { isVerifiedDependencyChatMessage } from "../chat-dependency-wake.js";
 import { isVerifiedDependencyInteractionResponse, readQueuedInteractionResponse } from "../queued-interaction-response.js";
-import { excludesNonOwnerCardRuns, isVerifiedPendingAddresseeInteraction } from "../pending-addressee-interaction.js";
+import { excludesNonOwnerCardRuns, isPendingAddresseeWakeContext, isVerifiedPendingAddresseeInteraction } from "../pending-addressee-interaction.js";
 import {
   isConversation,
   isWaitingConversation,
@@ -1491,7 +1491,18 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       }
       return { ownsIssue, blocked: false };
     }
+    // Later lock recovery must know whether a card run's agent owned the issue at
+    // this claim. The assignee can change while the run is active.
+    async function recordCardClaimOwnership(tx: Db, ownsIssue: boolean, claimedRun: typeof heartbeatRuns.$inferSelect | null | undefined) {
+      if (!claimedRun || !issueId || !isPendingAddresseeWakeContext(context)) return;
+      const claimRecord = { cardRunClaimedByNonOwner: !ownsIssue };
+      await tx.update(heartbeatRuns)
+        .set({ contextSnapshot: sql`coalesce(${heartbeatRuns.contextSnapshot}, '{}'::jsonb) || ${JSON.stringify(claimRecord)}::jsonb` })
+        .where(and(eq(heartbeatRuns.id, claimedRun.id), eq(heartbeatRuns.companyId, run.companyId)));
+      claimedRun.contextSnapshot = { ...parseObject(claimedRun.contextSnapshot), ...claimRecord };
+    }
     async function bindClaimedIssueExecution(tx: Db, ownsIssue: boolean, claimedRun: typeof heartbeatRuns.$inferSelect | null | undefined) {
+      await recordCardClaimOwnership(tx, ownsIssue, claimedRun);
       if (!claimedRun || !issueId || !ownsIssue) return;
       await notifyStatusCardIssueChange(tx, run.companyId);
       await tx.update(issues).set({
