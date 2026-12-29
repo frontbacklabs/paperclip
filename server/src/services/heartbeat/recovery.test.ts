@@ -1069,11 +1069,11 @@ describePostgres("heartbeat recovery module ownership", () => {
       const [updated] = await db.update(heartbeatRuns).set({ ...patch, status }).where(eq(heartbeatRuns.id, id)).returning();
       return { updated: true, run: updated };
     });
-    // A pending Stop already aborted this run, so only the shutdown signal can reach it.
+    // A pending Stop already aborted this run, so only the settle-soon signal can reach it.
     controls[0]!.controller.abort(operatorStopAbortReason("Stopped by a person"));
     const drain = createHeartbeatRecovery(db, deps).drainRunningRunsForShutdown("SIGTERM", new Date(), runs.map(run => run.id));
     try {
-      await vi.waitFor(() => expect(controls.every(control => control.shutdown.signal.aborted)).toBe(true));
+      await vi.waitFor(() => expect(controls.every(control => control.settleSoon.signal.aborted)).toBe(true));
       expect(isOperatorStopAbort(controls[1]!.controller.signal)).toBe(false);
       await vi.waitFor(() => expect(controls.every(control => control.controller.signal.aborted)).toBe(true));
       expect(deps.releaseEnvironmentLeasesForRun).not.toHaveBeenCalled();

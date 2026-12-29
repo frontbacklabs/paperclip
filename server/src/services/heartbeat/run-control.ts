@@ -598,6 +598,7 @@ export function registerPeerRunControlHandler(
 
     let abortedAdapter = false;
     const control = adapterExecutionControls.get(message.runId);
+    if (control && !message.waitForSlowStop) control.settleSoon.abort();
     if (control && !control.controller.signal.aborted) {
       control.controller.abort(abortReason);
       abortedAdapter = true;
@@ -2128,6 +2129,8 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
                   eq(heartbeatRuns.status, "running"),
                 ),
               );
+            // Bulk stops cancel runs in turn, so an earlier, slower Stop must not hold them up.
+            if (!options.waitForSlowStop) control.settleSoon.abort();
             control.controller.abort(stopAbortReason(reason, options.waitForSlowStop));
           }
           let terminationSettled = false;

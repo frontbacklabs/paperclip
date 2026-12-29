@@ -1082,7 +1082,7 @@ async function stopRun(input: {
 async function stopRunAndFetchFinalStatus(
   input: Omit<StatusRequest, "signal" | "deadline">,
   graceMs = STOP_GRACE_MS,
-  shutdownSignal?: AbortSignal,
+  settleSoonSignal?: AbortSignal,
 ): Promise<Record<string, unknown> | null> {
   let deadline = Date.now() + graceMs;
   const remainingMs = () => Math.max(0, deadline - Date.now());
@@ -1093,13 +1093,13 @@ async function stopRunAndFetchFinalStatus(
     clearTimeout(timer);
     timer = setTimeout(() => grace.abort(), remainingMs());
   };
-  // A server shutdown leaves far less time than a person's Stop.
+  // A shutdown or a bulk stop cannot wait as long as a person's Stop of one run.
   const shorten = () => {
     deadline = Math.min(deadline, Date.now() + STOP_GRACE_MS);
     armGrace();
   };
-  if (shutdownSignal?.aborted) shorten();
-  else shutdownSignal?.addEventListener("abort", shorten, { once: true });
+  if (settleSoonSignal?.aborted) shorten();
+  else settleSoonSignal?.addEventListener("abort", shorten, { once: true });
   try {
     const refusal = await sendStop();
     if (!remainingMs()) return null;
@@ -1112,7 +1112,7 @@ async function stopRunAndFetchFinalStatus(
     });
   } finally {
     clearTimeout(timer);
-    shutdownSignal?.removeEventListener("abort", shorten);
+    settleSoonSignal?.removeEventListener("abort", shorten);
   }
 }
 
@@ -1531,7 +1531,7 @@ export async function execute(ctx: AdapterExecutionContext, network?: HermesGate
       ? Math.max(STOP_GRACE_MS, OPERATOR_STOP_GRACE_MS - (Date.now() - (stopRequestedAt ?? Date.now())))
       : STOP_GRACE_MS;
     const finalStatus = outcome === "lost" ? lostStatus
-      : await stopRunAndFetchFinalStatus(statusRequest, stopGraceMs, ctx.shutdownSignal);
+      : await stopRunAndFetchFinalStatus(statusRequest, stopGraceMs, ctx.settleSoonSignal);
     const terminalStatus = extractStatus(finalStatus);
     const output = redactText(state.outputChunks.join("").trim());
     const cancellationResult = {
@@ -1566,7 +1566,7 @@ export async function execute(ctx: AdapterExecutionContext, network?: HermesGate
     if (!terminalStatus) {
       await ctx.onLog(
         "stderr",
-        `[hermes-gateway] operator cancellation for run ${runId} was not confirmed terminal ${ctx.shutdownSignal?.aborted ? "before server shutdown" : `within ${stopGraceMs}ms`}; leaving stop proof absent\n`,
+        `[hermes-gateway] operator cancellation for run ${runId} was not confirmed terminal ${stopGraceMs > STOP_GRACE_MS && ctx.settleSoonSignal?.aborted ? "before a shutdown or another stop cut the wait short" : `within ${stopGraceMs}ms`}; leaving stop proof absent\n`,
       );
     }
     return cancellationResult;

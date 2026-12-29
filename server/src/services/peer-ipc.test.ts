@@ -1395,13 +1395,20 @@ dbSuite("peer-ipc multi-process mesh and cross-process run control (embedded Pos
           db,
           workerBootId,
           PEER_IPC_TOPIC_RUN_CONTROL,
-          { action: "cancel", runId, companyId, reason: "assembled stop during drain" },
+          { action: "cancel", runId, companyId, reason: "assembled stop during drain", waitForSlowStop: true },
         );
         expect(sent.ok).toBe(true);
         if (sent.ok) {
           expect(sent.result).toMatchObject({ delivered: true, abortedAdapter: true });
         }
         expect(liveControl.controller.signal.aborted).toBe(true);
+        expect(isOperatorStopAbort(liveControl.controller.signal)).toBe(true);
+        expect(liveControl.settleSoon.signal.aborted).toBe(false);
+
+        // A later relayed Stop without the longer wait shortens the pending one.
+        await peerA.sendToPeer(db, workerBootId, PEER_IPC_TOPIC_RUN_CONTROL,
+          { action: "cancel", runId, companyId, reason: "emergency stop" });
+        expect(liveControl.settleSoon.signal.aborted).toBe(true);
 
         // Verify drainHttpRequestWork waits for an in-flight authenticated peer request before shutdown.
         let enteredHandler!: () => void;
