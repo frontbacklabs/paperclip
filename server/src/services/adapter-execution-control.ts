@@ -1,5 +1,6 @@
 import { AdapterStopTimeoutError, type AdapterStopContext } from "./adapter-stop-timeout.js";
 import { createAdapterExecutionPhaseTracker } from "./adapter-execution-phase.js";
+import { closeProcessRunAdmission, isProcessRunAdmissionClosed } from "./heartbeat/run-admission.js";
 
 /** Live adapter ownership shared by routes and scheduler service instances. */
 export function createAdapterExecutionControl() {
@@ -7,6 +8,8 @@ export function createAdapterExecutionControl() {
   // Separate, because a signal aborts once: a pending Stop would hide a later
   // shutdown or a later Stop that must not wait as long.
   const settleSoon = new AbortController();
+  // A run admitted just before a shutdown can register after it began.
+  if (isProcessRunAdmissionClosed()) settleSoon.abort();
   const phases = createAdapterExecutionPhaseTracker();
   let finish!: () => void;
   const settled = new Promise<void>((resolve) => {
@@ -19,6 +22,26 @@ export const adapterExecutionControls = new Map<
   string,
   ReturnType<typeof createAdapterExecutionControl>
 >();
+
+/**
+ * Cuts every pending longer Stop wait in this process to the normal one. It does
+ * not read run status: a Stop relayed from another server marks the run cancelled
+ * while its adapter still waits here.
+ */
+export function settleAdapterStopsSoon(signal: "SIGINT" | "SIGTERM"): void {
+  for (const { settleSoon } of adapterExecutionControls.values()) {
+    settleSoon.abort(new Error(`Server shutdown (${signal})`));
+  }
+}
+
+/**
+ * First step of a shutdown. A person's Stop request stays open while its adapter
+ * waits, so shorten those waits before the HTTP drain starts to wait on them.
+ */
+export function closeRunAdmissionForShutdown(signal: "SIGINT" | "SIGTERM"): void {
+  closeProcessRunAdmission();
+  settleAdapterStopsSoon(signal);
+}
 
 /** Preparation-phase abort handles, kept separate from adapter stop ownership. */
 const preparationAbortControllers = new Map<string, AbortController>();

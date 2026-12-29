@@ -1,5 +1,12 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
+import { operatorStopAbortReason } from "@paperclipai/adapter-utils/operator-stop-abort";
+import {
+  adapterExecutionControls,
+  closeRunAdmissionForShutdown,
+  createAdapterExecutionControl,
+} from "./services/adapter-execution-control.js";
+import { resetProcessRunAdmissionForTests } from "./services/heartbeat/run-admission.js";
 import {
   closeHttpListenerForShutdown,
   coordinateHeartbeatSchedulerShutdown,
@@ -360,6 +367,28 @@ describe("closeHttpListenerForShutdown", () => {
     await expect(closeHttpListenerForShutdown({ server: fakeServer({ listening: false }), signal: "SIGTERM", log: stubLogger(),
       closeRunAdmission: stopped })).resolves.toBe("not_listening");
     expect(stopped).toHaveBeenCalledOnce();
+  });
+
+  it("shortens a person's pending Stop before it waits for that Stop's request", async () => {
+    const control = createAdapterExecutionControl();
+    adapterExecutionControls.set("stopping-run", control);
+    control.controller.abort(operatorStopAbortReason("Stopped by a person"));
+    // The adapter settles only once its longer wait is cut, as a slow gateway would.
+    control.settleSoon.signal.addEventListener("abort", () => control.finish(), { once: true });
+    const server = fakeServer({ listening: true, closeDelayMs: null });
+    try {
+      await expect(closeHttpListenerForShutdown({ server, signal: "SIGTERM", timeoutMs: 250, log: stubLogger(),
+        closeRunAdmission: () => closeRunAdmissionForShutdown("SIGTERM"),
+        drainRequests: () => control.settled })).resolves.toBe("closed");
+      expect(server.closeAllConnections).not.toHaveBeenCalled();
+      // A run that was already admitted can register after the shutdown began.
+      expect(createAdapterExecutionControl().settleSoon.signal.aborted).toBe(true);
+    } finally {
+      control.finish();
+      adapterExecutionControls.delete("stopping-run");
+      resetProcessRunAdmissionForTests();
+    }
+    expect(createAdapterExecutionControl().settleSoon.signal.aborted).toBe(false);
   });
 
   it("closes the remaining connections when the drain outlives the grace period", async () => {

@@ -493,7 +493,14 @@
         "settleSoonSignal: executionControl.settleSoon.signal"
       ],
       "server/src/services/heartbeat/recovery.ts": [
-        "settleSoon.abort(new Error(`Server shutdown (${signal})`));"
+        "settleAdapterStopsSoon(signal);"
+      ],
+      "server/src/services/adapter-execution-control.ts": [
+        "if (isProcessRunAdmissionClosed()) settleSoon.abort();",
+        "closeProcessRunAdmission();\n  settleAdapterStopsSoon(signal);"
+      ],
+      "server/src/index.ts": [
+        "closeRunAdmissionForShutdown(signal);"
       ],
       "server/src/routes/issues.ts": [
         {
@@ -506,6 +513,9 @@
       ]
     },
     "tests": {
+      "server/src/shutdown.test.ts": [
+        "shortens a person's pending Stop before it waits for that Stop's request"
+      ],
       "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
         "retries refused Stop once when an unknown run resumes",
         "honors operator cancellation during %s",
