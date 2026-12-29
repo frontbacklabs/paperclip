@@ -1500,6 +1500,42 @@ describe("execute", () => {
     }
   });
 
+  it("counts the operator stop wait from the Stop when run creation is slow", async () => {
+    hermesOperatorStopGraceMs.value = 45_000;
+    const controller = new AbortController();
+    let finishCreate: (() => void) | undefined;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        await new Promise<void>((resolve) => { finishCreate = resolve; });
+        return new Response(JSON.stringify({ run_id: "run-slow-create", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) return new Promise<Response>(() => {});
+      return new Response(JSON.stringify({ status: url.endsWith("/stop") ? "stopping" : "running" }), { status: 200 });
+    }));
+    const ctx = makeCtx({ apiBaseUrl: "http://127.0.0.1:8642", apiKey: "test-key", timeoutSec: 600 });
+    ctx.signal = controller.signal;
+    ctx.onCancellationReady = vi.fn(async () => undefined);
+    try {
+      const execution = execute(ctx);
+      await vi.waitFor(() => expect(finishCreate).toBeDefined());
+      vi.useFakeTimers();
+      controller.abort(operatorStopAbortReason("Stopped by a person"));
+      let settled = false;
+      void execution.then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(20_000);
+      finishCreate!();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(settled).toBe(true);
+      expect((await execution).resultJson).not.toHaveProperty("executionCancellation");
+    } finally {
+      hermesOperatorStopGraceMs.value = undefined;
+      vi.useRealTimers();
+    }
+  });
+
   it("aborts a stalled operator stop request inside the cancellation grace budget", async () => {
     const controller = new AbortController();
     let createCalls = 0;

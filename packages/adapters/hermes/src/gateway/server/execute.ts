@@ -1423,6 +1423,8 @@ export async function execute(ctx: AdapterExecutionContext, network?: HermesGate
   await ctx.onLog("stdout", `[hermes-gateway] request headers (redacted): ${stringifyForLog(redactForLog(runHeaders, [], 0, redactText), 3_000)}\n`);
 
   await ctx.onCancellationReady?.();
+  let stopRequestedAt: number | undefined;
+  ctx.signal?.addEventListener("abort", () => { stopRequestedAt = Date.now(); }, { once: true });
   if (ctx.signal?.aborted) {
     return {
       exitCode: null,
@@ -1523,7 +1525,11 @@ export async function execute(ctx: AdapterExecutionContext, network?: HermesGate
     : null;
   if (outcome === "cancelled" || ctx.signal?.aborted) {
     await ctx.onLog("stdout", `[hermes-gateway] operator cancellation requested for run ${runId}\n`);
-    const stopGraceMs = outcome !== "lost" && isOperatorStopAbort(ctx.signal) ? OPERATOR_STOP_GRACE_MS : STOP_GRACE_MS;
+    // The server's response wait and lease run from the Stop, which can arrive while
+    // the run is still being created. Count that time, but keep the normal wait.
+    const stopGraceMs = outcome !== "lost" && isOperatorStopAbort(ctx.signal)
+      ? Math.max(STOP_GRACE_MS, OPERATOR_STOP_GRACE_MS - (Date.now() - (stopRequestedAt ?? Date.now())))
+      : STOP_GRACE_MS;
     const finalStatus = outcome === "lost" ? lostStatus
       : await stopRunAndFetchFinalStatus(statusRequest, stopGraceMs, ctx.shutdownSignal);
     const terminalStatus = extractStatus(finalStatus);
