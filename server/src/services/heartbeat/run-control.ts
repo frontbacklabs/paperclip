@@ -1608,6 +1608,8 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
                   eq(heartbeatRuns.status, "running"),
                 ),
               );
+            // Bulk stops cancel runs in turn, so an earlier, slower Stop must not hold them up.
+            if (!options.waitForSlowStop) control.settleSoon.abort();
             control.controller.abort(stopAbortReason(reason, options.waitForSlowStop));
           }
           let terminationSettled = false;

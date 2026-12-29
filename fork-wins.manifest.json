@@ -553,9 +553,9 @@
         },
         "STOP_GRACE_MS",
         "Math.max(STOP_GRACE_MS, OPERATOR_STOP_GRACE_MS - (Date.now() - (stopRequestedAt ?? Date.now())))",
-        "await stopRunAndFetchFinalStatus(statusRequest, stopGraceMs, ctx.shutdownSignal)",
+        "await stopRunAndFetchFinalStatus(statusRequest, stopGraceMs, ctx.settleSoonSignal)",
         {
-          "text": "shutdownSignal?.addEventListener(\"abort\", shorten, { once: true })",
+          "text": "settleSoonSignal?.addEventListener(\"abort\", shorten, { once: true })",
           "scope": "stopRunAndFetchFinalStatus"
         },
         "const outcome = await Promise.race([\n    state.terminalPromise,\n    timeoutPromise,\n    ...(cancellationPromise ? [cancellationPromise] : []),"
@@ -564,13 +564,14 @@
         "OPERATOR_STOP_GRACE_MS = 45_000"
       ],
       "server/src/services/heartbeat/run-control.ts": [
-        "control.controller.abort(stopAbortReason(reason, options.waitForSlowStop))"
+        "control.controller.abort(stopAbortReason(reason, options.waitForSlowStop))",
+        "if (!options.waitForSlowStop) control.settleSoon.abort();"
       ],
       "server/src/services/heartbeat/runtime-execution.ts": [
-        "shutdownSignal: executionControl.shutdown.signal"
+        "settleSoonSignal: executionControl.settleSoon.signal"
       ],
       "server/src/services/heartbeat/recovery.ts": [
-        "control.shutdown.abort(new Error(message));"
+        "control.settleSoon.abort(new Error(message));"
       ],
       "server/src/routes/issues.ts": [
         {
@@ -598,7 +599,8 @@
         "counts the operator stop wait from the Stop when run creation is slow"
       ],
       "server/src/services/heartbeat/run-control.test.ts": [
-        "marks the adapter abort of %s: longer wait %s"
+        "marks the adapter abort of %s: longer wait %s",
+        "lets an emergency Stop shorten the wait of a person's pending Stop"
       ],
       "server/src/services/heartbeat/queue.test.ts": [
         "aborts the active Hermes gateway adapter on company Emergency STOP"

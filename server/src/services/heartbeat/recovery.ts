@@ -1498,7 +1498,7 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
         return;
       }
       const stopRenewing = maintainLegacyShutdownWorkspaceSettlement(db, run);
-      control.shutdown.abort(new Error(message));
+      control.settleSoon.abort(new Error(message));
       control.controller.abort(new Error(message));
       const settlement = finishInterruptedRun().finally(stopRenewing);
       const tracked = settlement.catch(() => {
