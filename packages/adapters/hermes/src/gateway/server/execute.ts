@@ -680,7 +680,9 @@ async function resolveUnknown(input: StatusRequest, status: Record<string, unkno
 
 // Serialize resolution with reads. Only GET can establish the actual outcome.
 // Stop supplies its own grace signal and starts with an immediate read.
-async function pollStatus(input: StatusRequest & {
+async function pollStatus(input: Omit<StatusRequest, "deadline"> & {
+  // Read on each use: a later stop can move the deadline while this poll runs.
+  deadline?: () => number;
   intervalMs: number;
   retryRefusedStop?: () => Promise<void>;
 }): Promise<Record<string, unknown> | null> {
@@ -737,7 +739,7 @@ async function pollStatus(input: StatusRequest & {
       waitMs = Math.min(nextResolveAt - now, input.intervalMs);
       continue;
     }
-    await resolveUnknown({ ...input, deadline: unknownDeadline ?? input.deadline }, status);
+    await resolveUnknown({ ...input, deadline: unknownDeadline ?? input.deadline?.() }, status);
     nextResolveAt = Math.max(Date.now() + backoffMs, input.resolution.retryNotBefore);
     backoffMs = Math.min(backoffMs * 2, MAX_RESOLVE_BACKOFF_MS);
     waitMs = 0;
@@ -1089,7 +1091,7 @@ async function stopRunAndFetchFinalStatus(
     if (!remainingMs()) return null;
     armGrace();
     return await pollStatus({
-      ...input, deadline, intervalMs: 500, signal: grace.signal,
+      ...input, deadline: () => deadline, intervalMs: 500, signal: grace.signal,
       retryRefusedStop: refusal === "unknown_execution" ? async () => {
         if (remainingMs() > 0) await sendStop();
       } : undefined,
