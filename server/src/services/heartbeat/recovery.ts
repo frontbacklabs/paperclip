@@ -1326,6 +1326,11 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
     now = new Date(),
     runIds: readonly string[] | null = null,
   ) {
+    // Before any selection: a Stop relayed from another server marks the run
+    // cancelled while its adapter still waits here, so no status query finds it.
+    for (const { settleSoon } of adapterExecutionControls.values()) {
+      settleSoon.abort(new Error(`Server shutdown (${signal})`));
+    }
     const selectedRunIds = runIds ? [...new Set(runIds)] : null;
     if (selectedRunIds?.length === 0) {
       return {
@@ -1494,7 +1499,6 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
         return;
       }
       const stopRenewing = maintainLegacyShutdownWorkspaceSettlement(db, run);
-      control.settleSoon.abort(new Error(message));
       control.controller.abort(new Error(message));
       const settlement = finishInterruptedRun().finally(stopRenewing);
       const tracked = settlement.catch(() => {

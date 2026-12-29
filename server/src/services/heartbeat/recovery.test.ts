@@ -1059,6 +1059,24 @@ describePostgres("heartbeat recovery module ownership", () => {
     }
   });
 
+  it.each([["a full drain", null], ["an empty selective drain", []]] as const)(
+    "shortens a relayed Stop whose run is already cancelled during %s", async (_name, runIds) => {
+      const run = await seedRun();
+      await db.update(heartbeatRuns).set({ status: "cancelled" }).where(eq(heartbeatRuns.id, run.id));
+      const control = createAdapterExecutionControl();
+      adapterExecutionControls.set(run.id, control);
+      control.controller.abort(operatorStopAbortReason("Stopped by a person"));
+      try {
+        const drain = await createHeartbeatRecovery(db, callbacks(db)).drainRunningRunsForShutdown("SIGTERM", new Date(), runIds);
+        expect(drain.interruptedRunIds).not.toContain(run.id);
+        expect(control.settleSoon.signal.aborted).toBe(true);
+      } finally {
+        control.finish();
+        adapterExecutionControls.delete(run.id);
+        await db.delete(heartbeatRuns).where(eq(heartbeatRuns.id, run.id));
+      }
+    });
+
   it("starts all owned shutdown cancellations within one settlement window", async () => {
     const runs = await Promise.all([seedRun(), seedRun()]);
     const controls = runs.map(run => {

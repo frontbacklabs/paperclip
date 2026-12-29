@@ -493,7 +493,7 @@
         "settleSoonSignal: executionControl.settleSoon.signal"
       ],
       "server/src/services/heartbeat/recovery.ts": [
-        "control.settleSoon.abort(new Error(message));"
+        "settleSoon.abort(new Error(`Server shutdown (${signal})`));"
       ],
       "server/src/routes/issues.ts": [
         {
