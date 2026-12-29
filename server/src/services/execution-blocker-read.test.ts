@@ -238,7 +238,7 @@ describe.skipIf(!support.supported)("execution blocker PostgreSQL read projectio
         automaticRecovery: { policy: "preserve_without_replay_v1", replay: "blocked" }, ...evidence });
       await db.update(issueRecoveryActions).set({ status: "resolved", outcome: "blocked", resolvedAt: new Date("2020-01-01T00:02:00Z"), ...action })
         .where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
-      let agentId = f.agentId, issueId = f.issueId;
+      let agentId: string = f.agentId, issueId: string = f.issueId;
       if (otherAgent) [{ id: agentId }] = await db.insert(agents).values({ companyId: f.companyId, name: "Other agent",
         adapterType: "process", status: "active" }).returning();
       if (otherIssue) [{ id: issueId }] = await db.insert(issues).values({ companyId: f.companyId, title: "Other task" }).returning();
