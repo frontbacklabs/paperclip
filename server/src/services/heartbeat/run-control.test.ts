@@ -985,6 +985,27 @@ describe.skipIf(!runControlPostgresSupport.supported)("heartbeat run-control dat
     return { run, control };
   }
 
+  it.each([
+    ["a person's Stop", true, { resultJson: { cancelledByActorType: "user", cancelledByUserId: "user-1" } }],
+    ["an emergency Stop", false, { errorCode: "company_emergency_stop" }],
+    ["a system Stop", false, { resultJson: { cancelledByActorType: "system" } }],
+  ] as const)("marks the adapter abort of %s: longer wait %s", async (_name, longWait, options) => {
+    const { run, control } = await ownedAdapterRun();
+    const deps = callbacks(db);
+    deps.activeRunExecutions.add(run.id);
+    try {
+      vi.mocked(waitForAdapterStop).mockImplementationOnce(async () => {
+        throw new AdapterStopTimeoutError(60_000, { runId: run.id });
+      });
+      await createHeartbeatRunControl(db, deps).cancelRunInternal(run.id, "Stop", options).catch(() => undefined);
+      expect(control.controller.signal.aborted).toBe(true);
+      expect(isOperatorStopAbort(control.controller.signal)).toBe(longWait);
+    } finally {
+      control.finish();
+      adapterExecutionControls.delete(run.id);
+    }
+  });
+
   it("answers an owned adapter Stop that is still settling with a pending conflict", async () => {
     const { run, control } = await ownedAdapterRun();
     const deps = callbacks(db);
@@ -1003,7 +1024,6 @@ describe.skipIf(!runControlPostgresSupport.supported)("heartbeat run-control dat
         message: "Execution is still stopping; termination has not been verified.",
         details: { code: "adapter_stop_pending", runId: run.id },
       });
-      expect(isOperatorStopAbort(control.controller.signal)).toBe(true);
       expect(control.shutdown.signal.aborted).toBe(false);
       // Only a Stop that never settles is reported, from the same execution.
       expect(reportAdapterStopIfUnsettled).toHaveBeenCalledWith(control.settled, captureException,

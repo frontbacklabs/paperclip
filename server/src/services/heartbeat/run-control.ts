@@ -298,6 +298,12 @@ function readNonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value : null;
 }
 
+/** Emergency, pause and budget stops cancel runs one after another, so a long
+ * wait on one run would delay the next. Only a person's Stop of a run waits longer. */
+function stopAbortReason(reason: string, resultJson: unknown): Error {
+  return parseObject(resultJson).cancelledByActorType === "user" ? operatorStopAbortReason(reason) : new Error(reason);
+}
+
 export type CancelRunOptions = {
     /** Cancel only the run in the state the caller authorized. */
     expectedStatus?: "scheduled_retry" | "running";
@@ -1600,7 +1606,7 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
                   eq(heartbeatRuns.status, "running"),
                 ),
               );
-            control.controller.abort(operatorStopAbortReason(reason));
+            control.controller.abort(stopAbortReason(reason, options.resultJson));
           }
           let terminationSettled = false;
           try {
