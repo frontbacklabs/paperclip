@@ -1,3 +1,4 @@
+import { serverShutdownAbortReason } from "@paperclipai/adapter-utils/shutdown-abort";
 import { settleOwnableKind } from "../recovery/ownership-invariant-report.js";
 import { HEARTBEAT_RUN_TERMINAL_STATUSES } from "./terminal-status.js";
 import { isRunHandedOffForShutdown, markRunHandedOffForShutdown } from "./shutdown-handoff.js";
@@ -1494,7 +1495,7 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
         return;
       }
       const stopRenewing = maintainLegacyShutdownWorkspaceSettlement(db, run);
-      control.controller.abort(new Error(message));
+      control.controller.abort(serverShutdownAbortReason(message));
       const settlement = finishInterruptedRun().finally(stopRenewing);
       const tracked = settlement.catch(() => {
         logger.warn({ runId: run.id, errorKind: "shutdown_settlement_failed" }, "Shutdown workspace settlement failed; durable cleanup protection remains in place");
