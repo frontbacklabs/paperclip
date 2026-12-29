@@ -1,7 +1,7 @@
 const OPERATOR_STOP_ABORT = "OperatorStopAbort";
 
-/** Abort reason for a Stop that a person asked for. Only this reason allows an
- * adapter the longer wait for stop proof; every other abort must settle quickly. */
+/** Abort reason for a Stop of one run that a person waits on. Only this reason allows
+ * an adapter the longer wait for stop proof; every other abort must settle quickly. */
 export function operatorStopAbortReason(message: string): Error {
   return Object.assign(new Error(message), { name: OPERATOR_STOP_ABORT });
 }

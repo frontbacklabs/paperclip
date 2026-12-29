@@ -325,6 +325,7 @@ export type PeerRunControlMessage =
       errorCode?: string;
       cancellationRequestId?: string;
       terminationGraceMs?: number;
+      waitForSlowStop?: boolean;
     }
   | {
       action: "steer";
@@ -425,6 +426,7 @@ function parsePeerRunControlMessage(payload: unknown): PeerRunControlMessage | n
       ...(errorCode ? { errorCode } : {}),
       ...(cancellationRequestId ? { cancellationRequestId } : {}),
       ...(terminationGraceMs !== undefined ? { terminationGraceMs } : {}),
+      ...(record.waitForSlowStop === true ? { waitForSlowStop: true } : {}),
     };
   }
   if (action === "steer") {
@@ -591,7 +593,7 @@ export function registerPeerRunControlHandler(
     }
 
     // Preparation and adapter share one controller, so both need the same reason.
-    const abortReason = stopAbortReason(message.reason, run.resultJson);
+    const abortReason = stopAbortReason(message.reason, message.waitForSlowStop);
     const abortedPreparation = abortRunPreparation(message.runId, abortReason);
 
     let abortedAdapter = false;
@@ -745,10 +747,8 @@ export async function steerRunViaPeer(
   }
 }
 
-/** Emergency, pause and budget stops cancel runs one after another, so a long
- * wait on one run would delay the next. Only a person's Stop of a run waits longer. */
-function stopAbortReason(reason: string, resultJson: unknown): Error {
-  return parseObject(resultJson).cancelledByActorType === "user" ? operatorStopAbortReason(reason) : new Error(reason);
+function stopAbortReason(reason: string, waitForSlowStop: boolean | undefined): Error {
+  return waitForSlowStop ? operatorStopAbortReason(reason) : new Error(reason);
 }
 
 export type CancelRunOptions = {
@@ -764,6 +764,10 @@ export type CancelRunOptions = {
     eventPayload?: Record<string, unknown>;
     /** Per-call graceful process shutdown window, bounded to a safe range. */
     terminationGraceMs?: number;
+    /** Let the adapter wait longer for stop proof. Set it only where a person waits
+     * on the Stop of one run. A caller that stops several runs in turn must not set
+     * it, because each slow run would delay the next. */
+    waitForSlowStop?: boolean;
     /** Caller is immediately scheduling an explicit successor path. */
     suppressImmediateRecovery?: boolean;
     /** Settle a durable Stop. Only a fresh executor that exited before dispatch
@@ -2060,6 +2064,7 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
             errorCode,
             ...(options.cancellationRequestId ? { cancellationRequestId: options.cancellationRequestId } : {}),
             ...(options.terminationGraceMs !== undefined ? { terminationGraceMs: options.terminationGraceMs } : {}),
+            ...(options.waitForSlowStop ? { waitForSlowStop: true } : {}),
           },
           { peerIpc: dependencies.options.peerIpc, localBootId },
         ).catch((err) => {
@@ -2123,7 +2128,7 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
                   eq(heartbeatRuns.status, "running"),
                 ),
               );
-            control.controller.abort(stopAbortReason(reason, options.resultJson));
+            control.controller.abort(stopAbortReason(reason, options.waitForSlowStop));
           }
           let terminationSettled = false;
           try {

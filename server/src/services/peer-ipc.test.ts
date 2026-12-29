@@ -796,10 +796,10 @@ dbSuite("peer-ipc multi-process mesh and cross-process run control (embedded Pos
 
       try {
         const cancelled = await runControlA.cancelRunInternal(runId, "Operator stop from web",
-          { resultJson: { cancelledByActorType: "user", cancelledByUserId: "operator" } });
+          { waitForSlowStop: true, resultJson: { cancelledByActorType: "user", cancelledByUserId: "operator" } });
         expect(cancelled?.status).toBe("cancelled");
         expect(liveControl.controller.signal.aborted).toBe(true);
-        // The adapter keeps its longer wait when a peer relays a person's Stop.
+        // The adapter keeps its longer wait when a peer relays a Stop that asked for it.
         expect(isOperatorStopAbort(prepController.signal)).toBe(true);
         expect(dbCancellationPersistedBeforeNudge).toBe(true);
         expect(persistedAtMs).toBeGreaterThan(0);
@@ -877,7 +877,7 @@ dbSuite("peer-ipc multi-process mesh and cross-process run control (embedded Pos
         }),
       );
 
-      // A relayed Stop that no person asked for keeps the short wait.
+      // A relayed Stop that did not ask for the longer wait keeps the short one.
       const prepController = new AbortController();
       const unregisterPrep = registerPreparationAbortController(runId, prepController);
       // Interrupt persists durable state first, then delivers action "interrupt" to Peer B.
