@@ -298,10 +298,8 @@ function readNonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value : null;
 }
 
-/** Emergency, pause and budget stops cancel runs one after another, so a long
- * wait on one run would delay the next. Only a person's Stop of a run waits longer. */
-function stopAbortReason(reason: string, resultJson: unknown): Error {
-  return parseObject(resultJson).cancelledByActorType === "user" ? operatorStopAbortReason(reason) : new Error(reason);
+function stopAbortReason(reason: string, waitForSlowStop: boolean | undefined): Error {
+  return waitForSlowStop ? operatorStopAbortReason(reason) : new Error(reason);
 }
 
 export type CancelRunOptions = {
@@ -317,6 +315,10 @@ export type CancelRunOptions = {
     eventPayload?: Record<string, unknown>;
     /** Per-call graceful process shutdown window, bounded to a safe range. */
     terminationGraceMs?: number;
+    /** Let the adapter wait longer for stop proof. Set it only where a person waits
+     * on the Stop of one run. A caller that stops several runs in turn must not set
+     * it, because each slow run would delay the next. */
+    waitForSlowStop?: boolean;
     /** Caller is immediately scheduling an explicit successor path. */
     suppressImmediateRecovery?: boolean;
     /** Settle a durable Stop. Only a fresh executor that exited before dispatch
@@ -1606,7 +1608,7 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
                   eq(heartbeatRuns.status, "running"),
                 ),
               );
-            control.controller.abort(stopAbortReason(reason, options.resultJson));
+            control.controller.abort(stopAbortReason(reason, options.waitForSlowStop));
           }
           let terminationSettled = false;
           try {

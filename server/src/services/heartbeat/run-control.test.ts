@@ -986,7 +986,8 @@ describe.skipIf(!runControlPostgresSupport.supported)("heartbeat run-control dat
   }
 
   it.each([
-    ["a person's Stop", true, { resultJson: { cancelledByActorType: "user", cancelledByUserId: "user-1" } }],
+    ["a Stop that asks for it", true, { waitForSlowStop: true }],
+    ["a person's Stop that does not ask for it", false, { resultJson: { cancelledByActorType: "user", cancelledByUserId: "user-1" } }],
     ["an emergency Stop", false, { errorCode: "company_emergency_stop" }],
     ["a system Stop", false, { resultJson: { cancelledByActorType: "system" } }],
   ] as const)("marks the adapter abort of %s: longer wait %s", async (_name, longWait, options) => {

@@ -552,7 +552,34 @@
           "scope": "stopRunAndFetchFinalStatus"
         },
         "STOP_GRACE_MS",
+        "isOperatorStopAbort(ctx.signal) ? OPERATOR_STOP_GRACE_MS : STOP_GRACE_MS",
+        "await stopRunAndFetchFinalStatus(statusRequest, stopGraceMs, ctx.shutdownSignal)",
+        {
+          "text": "shutdownSignal?.addEventListener(\"abort\", shorten, { once: true })",
+          "scope": "stopRunAndFetchFinalStatus"
+        },
         "const outcome = await Promise.race([\n    state.terminalPromise,\n    timeoutPromise,\n    ...(cancellationPromise ? [cancellationPromise] : []),"
+      ],
+      "packages/adapters/hermes/src/gateway/shared/constants.ts": [
+        "OPERATOR_STOP_GRACE_MS = 45_000"
+      ],
+      "server/src/services/heartbeat/run-control.ts": [
+        "control.controller.abort(stopAbortReason(reason, options.waitForSlowStop))"
+      ],
+      "server/src/services/heartbeat/runtime-execution.ts": [
+        "shutdownSignal: executionControl.shutdown.signal"
+      ],
+      "server/src/services/heartbeat/recovery.ts": [
+        "control.shutdown.abort(new Error(message));"
+      ],
+      "server/src/routes/issues.ts": [
+        {
+          "text": "waitForSlowStop: true",
+          "scope": "operatorInterruptCancelOptions"
+        }
+      ],
+      "server/src/routes/agents.ts": [
+        "waitForSlowStop: true"
       ]
     },
     "tests": {
@@ -566,7 +593,11 @@
         "returns no terminal status proof when the gateway never confirms cancellation",
         "aborts a stalled operator stop request inside the cancellation grace budget",
         "aborts a stalled final-status read inside the cancellation grace budget",
-        "keeps reading final status past two seconds when grace remains"
+        "keeps reading final status past two seconds when grace remains",
+        "waits for a stopped run that completes after %s ms: proof %s (%s)"
+      ],
+      "server/src/services/heartbeat/run-control.test.ts": [
+        "marks the adapter abort of %s: longer wait %s"
       ],
       "server/src/services/heartbeat/queue.test.ts": [
         "aborts the active Hermes gateway adapter on company Emergency STOP"
@@ -1224,6 +1255,9 @@
         "not(supersededReplayHoldPredicate())",
         "effectiveReconciliationHoldPredicate",
         "includeResolvedReplayHolds"
+      ],
+      "server/src/services/heartbeat/issue-monitor-deferral.ts": [
+        "not(supersededReplayHoldPredicate())"
       ],
       "server/src/modules/run-dispatch/adapters/postgres.ts": [
         {
