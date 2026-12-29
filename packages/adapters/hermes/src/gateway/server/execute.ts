@@ -5,7 +5,7 @@ import type {
   UsageSummary,
 } from "@paperclipai/adapter-utils";
 import type { ConnectionFailure } from "@paperclipai/adapter-utils/connection-failure";
-import { isServerShutdownAbort } from "@paperclipai/adapter-utils/shutdown-abort";
+import { isOperatorStopAbort } from "@paperclipai/adapter-utils/operator-stop-abort";
 import {
   asNumber,
   asString,
@@ -1066,16 +1066,28 @@ async function stopRun(input: {
 async function stopRunAndFetchFinalStatus(
   input: Omit<StatusRequest, "signal" | "deadline">,
   graceMs = STOP_GRACE_MS,
+  shutdownSignal?: AbortSignal,
 ): Promise<Record<string, unknown> | null> {
-  const deadline = Date.now() + graceMs;
+  let deadline = Date.now() + graceMs;
   const remainingMs = () => Math.max(0, deadline - Date.now());
   const sendStop = () => stopRun({ ...input, timeoutMs: commandBudgetMs(remainingMs(), SESSION_USAGE_FETCH_TIMEOUT_MS) });
-  const refusal = await sendStop();
-  const remaining = remainingMs();
-  if (!remaining) return null;
   const grace = new AbortController();
-  const timer = setTimeout(() => grace.abort(), remaining);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const armGrace = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => grace.abort(), remainingMs());
+  };
+  // A server shutdown leaves far less time than a person's Stop.
+  const shorten = () => {
+    deadline = Math.min(deadline, Date.now() + STOP_GRACE_MS);
+    armGrace();
+  };
+  if (shutdownSignal?.aborted) shorten();
+  else shutdownSignal?.addEventListener("abort", shorten, { once: true });
   try {
+    const refusal = await sendStop();
+    if (!remainingMs()) return null;
+    armGrace();
     return await pollStatus({
       ...input, deadline, intervalMs: 500, signal: grace.signal,
       retryRefusedStop: refusal === "unknown_execution" ? async () => {
@@ -1084,6 +1096,7 @@ async function stopRunAndFetchFinalStatus(
     });
   } finally {
     clearTimeout(timer);
+    shutdownSignal?.removeEventListener("abort", shorten);
   }
 }
 
@@ -1486,9 +1499,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   if (outcome !== "lost") controller.abort();
   if (outcome === "cancelled" || ctx.signal?.aborted) {
     await ctx.onLog("stdout", `[hermes-gateway] operator cancellation requested for run ${runId}\n`);
-    const stopGraceMs = outcome === "lost" || isServerShutdownAbort(ctx.signal) ? STOP_GRACE_MS : OPERATOR_STOP_GRACE_MS;
+    const stopGraceMs = outcome !== "lost" && isOperatorStopAbort(ctx.signal) ? OPERATOR_STOP_GRACE_MS : STOP_GRACE_MS;
     const finalStatus = outcome === "lost" ? lostStatus
-      : await stopRunAndFetchFinalStatus(statusRequest, stopGraceMs);
+      : await stopRunAndFetchFinalStatus(statusRequest, stopGraceMs, ctx.shutdownSignal);
     const terminalStatus = extractStatus(finalStatus);
     const output = redactText(state.outputChunks.join("").trim());
     const cancellationResult = {
@@ -1523,7 +1536,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     if (!terminalStatus) {
       await ctx.onLog(
         "stderr",
-        `[hermes-gateway] operator cancellation for run ${runId} was not confirmed terminal within ${stopGraceMs}ms; leaving stop proof absent\n`,
+        `[hermes-gateway] operator cancellation for run ${runId} was not confirmed terminal ${ctx.shutdownSignal?.aborted ? "before server shutdown" : `within ${stopGraceMs}ms`}; leaving stop proof absent\n`,
       );
     }
     return cancellationResult;
