@@ -5,6 +5,7 @@ import type {
   UsageSummary,
 } from "@paperclipai/adapter-utils";
 import type { ConnectionFailure } from "@paperclipai/adapter-utils/connection-failure";
+import { isServerShutdownAbort } from "@paperclipai/adapter-utils/shutdown-abort";
 import {
   asNumber,
   asString,
@@ -20,6 +21,7 @@ import {
   DEFAULT_EVENT_RECONNECT_MS,
   DEFAULT_POLL_INTERVAL_MS,
   DEFAULT_TIMEOUT_SEC,
+  OPERATOR_STOP_GRACE_MS,
   STOP_GRACE_MS,
 } from "../shared/constants.js";
 import { sliceHermesRunSummary } from "../../shared/run-summary.js";
@@ -1063,8 +1065,9 @@ async function stopRun(input: {
 
 async function stopRunAndFetchFinalStatus(
   input: Omit<StatusRequest, "signal" | "deadline">,
+  graceMs = STOP_GRACE_MS,
 ): Promise<Record<string, unknown> | null> {
-  const deadline = Date.now() + STOP_GRACE_MS;
+  const deadline = Date.now() + graceMs;
   const remainingMs = () => Math.max(0, deadline - Date.now());
   const sendStop = () => stopRun({ ...input, timeoutMs: commandBudgetMs(remainingMs(), SESSION_USAGE_FETCH_TIMEOUT_MS) });
   const refusal = await sendStop();
@@ -1483,8 +1486,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   if (outcome !== "lost") controller.abort();
   if (outcome === "cancelled" || ctx.signal?.aborted) {
     await ctx.onLog("stdout", `[hermes-gateway] operator cancellation requested for run ${runId}\n`);
+    const stopGraceMs = outcome === "lost" || isServerShutdownAbort(ctx.signal) ? STOP_GRACE_MS : OPERATOR_STOP_GRACE_MS;
     const finalStatus = outcome === "lost" ? lostStatus
-      : await stopRunAndFetchFinalStatus(statusRequest);
+      : await stopRunAndFetchFinalStatus(statusRequest, stopGraceMs);
     const terminalStatus = extractStatus(finalStatus);
     const output = redactText(state.outputChunks.join("").trim());
     const cancellationResult = {
@@ -1519,7 +1523,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     if (!terminalStatus) {
       await ctx.onLog(
         "stderr",
-        `[hermes-gateway] operator cancellation for run ${runId} was not confirmed terminal within ${STOP_GRACE_MS}ms; leaving stop proof absent\n`,
+        `[hermes-gateway] operator cancellation for run ${runId} was not confirmed terminal within ${stopGraceMs}ms; leaving stop proof absent\n`,
       );
     }
     return cancellationResult;

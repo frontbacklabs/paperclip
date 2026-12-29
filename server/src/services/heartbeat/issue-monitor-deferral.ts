@@ -1,6 +1,7 @@
 import { issueRecoveryActions, issues, type Db } from "@paperclipai/db";
 import { isUuidLike } from "@paperclipai/shared";
-import { and, eq, inArray, or, sql } from "drizzle-orm";
+import { and, eq, inArray, not, or, sql } from "drizzle-orm";
+import { supersededReplayHoldPredicate } from "../pre-dispatch-execution-evidence.js";
 
 export const ISSUE_MONITOR_DEFERRAL_BASE_DELAY_MS = 30_000;
 export const ISSUE_MONITOR_DEFERRAL_MAX_DELAY_MS = 60 * 60_000;
@@ -155,13 +156,13 @@ function deferralMatchesMonitorSql() {
  * open (`active`/`escalated`) rows as well as resolved rows that still block
  * execution (`automaticRecovery.replay = 'blocked'` or unreconciled native
  * workspace exports). Admission (`getExecutionBlocker`) already validated this
- * action before parking, so checking the row directly uses the primary-key
- * index without nested `heartbeat_runs` subqueries.
+ * action before parking, so this checks only the parked row by primary key. A
+ * later successful run ends a no-replay hold without changing that row.
  */
 export function parkableRecoveryHoldCondition() {
   return or(
     inArray(issueRecoveryActions.status, ["active", "escalated"]),
-    sql`${issueRecoveryActions.evidence}->'automaticRecovery'->>'replay' = 'blocked'`,
+    and(sql`${issueRecoveryActions.evidence}->'automaticRecovery'->>'replay' = 'blocked'`, not(supersededReplayHoldPredicate())),
     and(
       eq(issueRecoveryActions.status, "resolved"),
       eq(issueRecoveryActions.resolutionNote, "new_source_execution_path"),
