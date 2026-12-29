@@ -496,7 +496,7 @@
         "settleAdapterStopsSoon(signal);"
       ],
       "server/src/services/adapter-execution-control.ts": [
-        "if (isProcessRunAdmissionClosed()) settleSoon.abort();",
+        "if (isProcessRunAdmissionClosed()) control.settleSoon.abort();",
         "closeProcessRunAdmission();\n  settleAdapterStopsSoon(signal);"
       ],
       "server/src/index.ts": [

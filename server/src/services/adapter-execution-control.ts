@@ -8,8 +8,6 @@ export function createAdapterExecutionControl() {
   // Separate, because a signal aborts once: a pending Stop would hide a later
   // shutdown or a later Stop that must not wait as long.
   const settleSoon = new AbortController();
-  // A run admitted just before a shutdown can register after it began.
-  if (isProcessRunAdmissionClosed()) settleSoon.abort();
   const phases = createAdapterExecutionPhaseTracker();
   let finish!: () => void;
   const settled = new Promise<void>((resolve) => {
@@ -114,6 +112,9 @@ export async function registerAdapterExecutionControl(
   }
   // No await between observing no earlier Stop owners and publishing readiness.
   adapterExecutionControls.set(runId, control);
+  // A run still in preparation when a shutdown began was not in the map for
+  // settleAdapterStopsSoon to find.
+  if (isProcessRunAdmissionClosed()) control.settleSoon.abort();
 }
 
 function adapterStopTimeoutError(

@@ -5,6 +5,7 @@ import {
   adapterExecutionControls,
   closeRunAdmissionForShutdown,
   createAdapterExecutionControl,
+  registerAdapterExecutionControl,
 } from "./services/adapter-execution-control.js";
 import { resetProcessRunAdmissionForTests } from "./services/heartbeat/run-admission.js";
 import {
@@ -371,7 +372,10 @@ describe("closeHttpListenerForShutdown", () => {
 
   it("shortens a person's pending Stop before it waits for that Stop's request", async () => {
     const control = createAdapterExecutionControl();
-    adapterExecutionControls.set("stopping-run", control);
+    await registerAdapterExecutionControl("stopping-run", control);
+    expect(control.settleSoon.signal.aborted).toBe(false);
+    // This run is still preparing its workspace when the shutdown begins.
+    const preparing = createAdapterExecutionControl();
     control.controller.abort(operatorStopAbortReason("Stopped by a person"));
     // The adapter settles only once its longer wait is cut, as a slow gateway would.
     control.settleSoon.signal.addEventListener("abort", () => control.finish(), { once: true });
@@ -381,14 +385,15 @@ describe("closeHttpListenerForShutdown", () => {
         closeRunAdmission: () => closeRunAdmissionForShutdown("SIGTERM"),
         drainRequests: () => control.settled })).resolves.toBe("closed");
       expect(server.closeAllConnections).not.toHaveBeenCalled();
-      // A run that was already admitted can register after the shutdown began.
-      expect(createAdapterExecutionControl().settleSoon.signal.aborted).toBe(true);
+      expect(preparing.settleSoon.signal.aborted).toBe(false);
+      await registerAdapterExecutionControl("preparing-run", preparing);
+      expect(preparing.settleSoon.signal.aborted).toBe(true);
     } finally {
       control.finish();
       adapterExecutionControls.delete("stopping-run");
+      adapterExecutionControls.delete("preparing-run");
       resetProcessRunAdmissionForTests();
     }
-    expect(createAdapterExecutionControl().settleSoon.signal.aborted).toBe(false);
   });
 
   it("closes the remaining connections when the drain outlives the grace period", async () => {
