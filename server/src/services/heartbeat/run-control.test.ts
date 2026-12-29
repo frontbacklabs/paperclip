@@ -1,3 +1,4 @@
+import { isOperatorStopAbort } from "@paperclipai/adapter-utils/operator-stop-abort";
 import { randomUUID } from "node:crypto";
 import type { Db } from "@paperclipai/db";
 import { agents, agentWakeupRequests, companies, environmentLeases, environments, heartbeatRunEvents, heartbeatRuns, issueComments, issues, nativeRunFinalizations } from "@paperclipai/db";
@@ -1027,7 +1028,8 @@ describe.skipIf(!runControlPostgresSupport.supported)("heartbeat run-control dat
         message: "Execution is still stopping; termination has not been verified.",
         details: { code: "adapter_stop_pending", runId: run.id },
       });
-      expect(control.controller.signal.aborted).toBe(true);
+      expect(isOperatorStopAbort(control.controller.signal)).toBe(true);
+      expect(control.shutdown.signal.aborted).toBe(false);
       // Only a Stop that never settles is reported, from the same execution.
       expect(reportAdapterStopIfUnsettled).toHaveBeenCalledWith(control.settled, captureException,
         expect.objectContaining({ runId: run.id, adapterType: "codex_local", runtimeMode: "legacy", abortRequested: true }), control,

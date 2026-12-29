@@ -1,3 +1,4 @@
+import { operatorStopAbortReason } from "@paperclipai/adapter-utils/operator-stop-abort";
 import { textAsUuid } from "../../database-id-filter.js";
 import { preparedStatement } from "../prepared-statements.js";
 import { writeDeferredExecutionWait } from "../deferred-execution-wait.js";
@@ -2114,7 +2115,7 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
                   eq(heartbeatRuns.status, "running"),
                 ),
               );
-            control.controller.abort(new Error(reason));
+            control.controller.abort(operatorStopAbortReason(reason));
           }
           let terminationSettled = false;
           try {

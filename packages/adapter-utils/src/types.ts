@@ -243,6 +243,9 @@ export interface AdapterExecutionContext {
   onExecutionPhase?: AdapterExecutionPhaseSink;
   /** Run-scoped operator cancellation; adapters must settle before returning. */
   signal?: AbortSignal;
+  /** Aborts when the server shuts down, also when `signal` already aborted for a
+   * Stop. An adapter still waiting for stop proof must then settle quickly. */
+  shutdownSignal?: AbortSignal;
   /** Opt in to signal-based cancellation before starting provider work. */
   onCancellationReady?: () => Promise<void>;
   /** Host-owned stop of this run's sandbox during setup or direct CLI execution. Resolves only after

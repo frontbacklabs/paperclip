@@ -4,12 +4,14 @@ import { createAdapterExecutionPhaseTracker } from "./adapter-execution-phase.js
 /** Live adapter ownership shared by routes and scheduler service instances. */
 export function createAdapterExecutionControl() {
   const controller = new AbortController();
+  // Separate, because a signal aborts once: a pending Stop would hide a shutdown.
+  const shutdown = new AbortController();
   const phases = createAdapterExecutionPhaseTracker();
   let finish!: () => void;
   const settled = new Promise<void>((resolve) => {
     finish = resolve;
   });
-  return { controller, settled, phases, finish: () => { phases.finish(); finish(); } };
+  return { controller, shutdown, settled, phases, finish: () => { phases.finish(); finish(); } };
 }
 
 export const adapterExecutionControls = new Map<

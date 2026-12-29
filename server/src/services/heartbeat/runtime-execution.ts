@@ -1070,6 +1070,7 @@ export async function executeHeartbeatRuntime(db: Db, input: HeartbeatRuntimeExe
               onProviderStopped: collectStoppedInstructions,
               onDispatch: markDispatchStarted,
               signal: executionControl.controller.signal,
+              shutdownSignal: executionControl.shutdown.signal,
               ...(executionTarget?.kind === "remote" && executionTarget.transport === "sandbox" ? {
                 stopRemoteStartup: async () => {
                   // Scope comes from the running host invocation, never agent

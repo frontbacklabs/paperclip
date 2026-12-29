@@ -1,4 +1,4 @@
-import { serverShutdownAbortReason } from "@paperclipai/adapter-utils/shutdown-abort";
+import { operatorStopAbortReason } from "@paperclipai/adapter-utils/operator-stop-abort";
 import { describe, expect, it, vi, afterEach } from "vitest";
 import type { AdapterExecutionContext } from "@paperclipai/adapter-utils";
 import { createPromptContextFixture } from "@paperclipai/adapter-utils/test-fixtures/prompt-context";
@@ -1450,7 +1450,7 @@ describe("execute", () => {
     }
   });
 
-  it.each([[41_000, true, "operator"], [130_000, false, "operator"], [41_000, false, "shutdown"]] as const)("waits for a stopped run that completes after %s ms: proof %s (%s)", async (completesAfterMs, proven, stop) => {
+  it.each([[41_000, true, "operator"], [130_000, false, "operator"], [41_000, false, "shutdown"], [41_000, false, "lease loss"], [41_000, false, "shutdown during operator stop"]] as const)("waits for a stopped run that completes after %s ms: proof %s (%s)", async (completesAfterMs, proven, stop) => {
     hermesOperatorStopGraceMs.value = (await vi.importActual<typeof import("../shared/constants.js")>("../shared/constants.js")).OPERATOR_STOP_GRACE_MS;
     const controller = new AbortController();
     let createCalls = 0;
@@ -1471,17 +1471,23 @@ describe("execute", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     const ctx = makeCtx({ apiBaseUrl: "http://127.0.0.1:8642", apiKey: "test-key", timeoutSec: 600 });
+    const shutdown = new AbortController();
     ctx.signal = controller.signal;
+    ctx.shutdownSignal = shutdown.signal;
     ctx.onCancellationReady = vi.fn(async () => undefined);
     try {
       const execution = execute(ctx);
       await vi.waitFor(() => expect(createCalls).toBe(1));
       vi.useFakeTimers();
-      controller.abort(stop === "shutdown" ? serverShutdownAbortReason("Server is shutting down") : undefined);
+      if (stop === "shutdown") shutdown.abort();
+      controller.abort(stop.includes("operator") ? operatorStopAbortReason("Stopped by a person") : new Error(stop));
       let settled = false;
       void execution.then(() => { settled = true; });
-      await vi.advanceTimersByTimeAsync(30_000);
-      expect(settled).toBe(stop === "shutdown");
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(settled).toBe(!stop.includes("operator"));
+      if (stop === "shutdown during operator stop") shutdown.abort();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(settled).toBe(stop !== "operator");
       await vi.advanceTimersByTimeAsync(95_000);
       const result = await execution;
       expect(result.errorCode).toBe("cancelled");
