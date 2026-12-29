@@ -1,3 +1,4 @@
+import { isOperatorStopAbort } from "@paperclipai/adapter-utils/operator-stop-abort";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type RequestListener, type Server } from "node:http";
@@ -794,10 +795,12 @@ dbSuite("peer-ipc multi-process mesh and cross-process run control (embedded Pos
       }) as typeof db.transaction);
 
       try {
-        const cancelled = await runControlA.cancelRunInternal(runId, "Operator stop from web");
+        const cancelled = await runControlA.cancelRunInternal(runId, "Operator stop from web",
+          { resultJson: { cancelledByActorType: "user", cancelledByUserId: "operator" } });
         expect(cancelled?.status).toBe("cancelled");
         expect(liveControl.controller.signal.aborted).toBe(true);
-        expect(prepController.signal.aborted).toBe(true);
+        // The adapter keeps its longer wait when a peer relays a person's Stop.
+        expect(isOperatorStopAbort(prepController.signal)).toBe(true);
         expect(dbCancellationPersistedBeforeNudge).toBe(true);
         expect(persistedAtMs).toBeGreaterThan(0);
         expect(abortedAtMs).toBeGreaterThanOrEqual(persistedAtMs);
@@ -874,6 +877,9 @@ dbSuite("peer-ipc multi-process mesh and cross-process run control (embedded Pos
         }),
       );
 
+      // A relayed Stop that no person asked for keeps the short wait.
+      const prepController = new AbortController();
+      const unregisterPrep = registerPreparationAbortController(runId, prepController);
       // Interrupt persists durable state first, then delivers action "interrupt" to Peer B.
       let agentReadStartedAtMs = 0;
       const runControlA = createRunControlForPeer(peerA.peer, {
@@ -886,6 +892,9 @@ dbSuite("peer-ipc multi-process mesh and cross-process run control (embedded Pos
       const interrupted = await runControlA.interruptRunInternal(runId, "Board comment interrupt");
       expect(interrupted?.status).toBe("cancelled");
       expect(receivedActions).toContain("interrupt");
+      unregisterPrep();
+      expect(prepController.signal.aborted).toBe(true);
+      expect(isOperatorStopAbort(prepController.signal)).toBe(false);
     } finally {
       unregister();
     }

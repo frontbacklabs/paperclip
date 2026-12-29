@@ -34,10 +34,10 @@ export function registerPreparationAbortController(
   };
 }
 
-export function abortRunPreparation(runId: string, reason: string): boolean {
+export function abortRunPreparation(runId: string, reason: string | Error): boolean {
   const controller = preparationAbortControllers.get(runId);
   if (!controller || controller.signal.aborted) return false;
-  controller.abort(new Error(reason));
+  controller.abort(typeof reason === "string" ? new Error(reason) : reason);
   return true;
 }
 

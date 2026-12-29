@@ -1450,7 +1450,7 @@ describe("execute", () => {
     }
   });
 
-  it.each([[41_000, true, "operator"], [130_000, false, "operator"], [41_000, false, "shutdown"], [41_000, false, "lease loss"], [41_000, false, "shutdown during operator stop"]] as const)("waits for a stopped run that completes after %s ms: proof %s (%s)", async (completesAfterMs, proven, stop) => {
+  it.each([[41_000, true, "operator"], [50_000, false, "operator"], [41_000, false, "shutdown"], [41_000, false, "lease loss"], [41_000, false, "shutdown during operator stop"]] as const)("waits for a stopped run that completes after %s ms: proof %s (%s)", async (completesAfterMs, proven, stop) => {
     hermesOperatorStopGraceMs.value = (await vi.importActual<typeof import("../shared/constants.js")>("../shared/constants.js")).OPERATOR_STOP_GRACE_MS;
     const controller = new AbortController();
     let createCalls = 0;
