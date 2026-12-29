@@ -470,6 +470,10 @@
         "Math.max(STOP_GRACE_MS, OPERATOR_STOP_GRACE_MS - (Date.now() - (stopRequestedAt ?? Date.now())))",
         "await stopRunAndFetchFinalStatus(statusRequest, stopGraceMs, ctx.settleSoonSignal)",
         {
+          "text": "deadline: () => deadline,",
+          "scope": "stopRunAndFetchFinalStatus"
+        },
+        {
           "text": "settleSoonSignal?.addEventListener(\"abort\", shorten, { once: true })",
           "scope": "stopRunAndFetchFinalStatus"
         },
@@ -514,7 +518,8 @@
         "aborts a stalled final-status read inside the cancellation grace budget",
         "keeps reading final status past two seconds when grace remains",
         "waits for a stopped run that completes after %s ms: proof %s (%s)",
-        "counts the operator stop wait from the Stop when run creation is slow"
+        "counts the operator stop wait from the Stop when run creation is slow",
+        "keeps time for the final GET when a shortened Stop resolves an unknown run late"
       ],
       "server/src/services/heartbeat/run-control.test.ts": [
         "marks the adapter abort of %s: longer wait %s",
@@ -532,7 +537,7 @@
     "files": {
       "packages/adapters/hermes/src/gateway/server/execute.ts": [
         {
-          "text": "await resolveUnknown({ ...input, deadline: unknownDeadline ?? input.deadline }, status)",
+          "text": "await resolveUnknown({ ...input, deadline: unknownDeadline ?? input.deadline?.() }, status)",
           "scope": "pollStatus"
         },
         {

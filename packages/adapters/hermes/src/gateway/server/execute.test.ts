@@ -351,6 +351,32 @@ describe("unknown Hermes runs", () => {
     expect((await run.result).resultJson?.executionCancellation).toMatchObject({ state: "acknowledged" });
   });
 
+  it("keeps time for the final GET when a shortened Stop resolves an unknown run late", async () => {
+    hermesStopGraceMs.value = 10_000;
+    hermesOperatorStopGraceMs.value = 45_000;
+    try {
+      const statuses: Record<string, unknown>[] = [unknown];
+      const run = gateway(statuses);
+      const settleSoon = new AbortController();
+      run.ctx.settleSoonSignal = settleSoon.signal;
+      run.resolve.mockResolvedValueOnce(Response.json({}, { status: 503, headers: { "Retry-After": "23" } }));
+      // Hermes saves the outcome but never answers the second request.
+      run.resolve.mockImplementationOnce(init => new Promise((_resolve, reject) => {
+        statuses.push({ status: "cancelled" });
+        init.signal!.addEventListener("abort", () => reject(new Error("stalled")));
+      }));
+      await vi.advanceTimersByTimeAsync(50);
+      run.controller.abort(operatorStopAbortReason("Stopped by a person"));
+      await vi.advanceTimersByTimeAsync(15_000);
+      settleSoon.abort();
+      await vi.advanceTimersByTimeAsync(10_500);
+      expect(run.resolve).toHaveBeenCalledTimes(2);
+      expect((await run.result).resultJson?.executionCancellation).toMatchObject({ state: "acknowledged" });
+    } finally {
+      hermesOperatorStopGraceMs.value = undefined;
+    }
+  });
+
   it("keeps reading Stop status during resolver backoff", async () => {
     hermesStopGraceMs.value = 10_000;
     const statuses: Record<string, unknown>[] = [unknown];
