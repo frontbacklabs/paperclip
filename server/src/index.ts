@@ -5,7 +5,8 @@ import { finishServerReplacements } from "@paperclipai/adapter-utils/server-git-
 import { tailscaleNetworks } from "./services/connectors/tailscale/network.js";
 import { agentSetupProgressService } from "./services/agent-setup-progress.js";
 import type { IdleDeadlineOwners } from "./services/idle-deadline-types.js";
-import { closeProcessRunAdmission, isProcessRunAdmissionClosed } from "./services/heartbeat/run-admission.js";
+import { closeRunAdmissionForShutdown } from "./services/adapter-execution-control.js";
+import { isProcessRunAdmissionClosed } from "./services/heartbeat/run-admission.js";
 import { registerReattachPhaseWork } from "./services/heartbeat/reattach-phase.js";
 import { createRunStartHandover, registerRunStartHandover } from "./services/run-start-handover.js";
 import { registerOwnershipReconciliationWork } from "./services/native-runtime/native-finalization-reconciler.js";
@@ -2396,7 +2397,7 @@ async function startServerWithDatabaseTeardown(
     // the release starts when run admission closes, and shutdown waits for it below.
     let runStartRelease: Promise<void> | undefined;
     await closeHttpListenerForShutdown({ server, signal, timeoutMs: 30_000, log: logger, closeRunAdmission: () => {
-      closeProcessRunAdmission();
+      closeRunAdmissionForShutdown(signal);
       runStartRelease = runStartHandover?.release();
     },
       drainRequests: abort => drainHttpRequestWork(app, abort) });

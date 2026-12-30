@@ -216,6 +216,42 @@ describe.skipIf(!support.supported)("execution blocker PostgreSQL read projectio
     expect(await getExecutionBlocker(db, f.companyId, f.issueId, { userInitiated: true })).toBeNull();
   });
 
+  it.each([
+    { kind: "a later success", holds: false },
+    { kind: "no later run", later: null, holds: true },
+    { kind: "a later failure", later: { status: "failed" }, holds: true },
+    { kind: "a later cancellation", later: { status: "cancelled" }, holds: true },
+    { kind: "a later run still open", later: { status: "running", finishedAt: null }, holds: true },
+    { kind: "a success created before the hold resolved", later: { createdAt: new Date("2020-01-01T00:01:30Z") }, holds: true },
+    { kind: "a success by another agent", otherAgent: true, holds: true },
+    { kind: "a success on another task", otherIssue: true, holds: true },
+    { kind: "an active hold", action: { status: "active" }, holds: true },
+    { kind: "an escalated hold", action: { status: "escalated" }, holds: true },
+    { kind: "a restore failure", evidence: { workspaceRestoreFailure: "restore_failed" }, holds: true },
+    { kind: "a restore recovery", evidence: { workspaceRestoreRecovery: { leaseIds: [] } }, holds: true },
+    { kind: "a system recovery", evidence: { systemRecovery: { state: "pending" } }, holds: true },
+    { kind: "a restore failure on the held run", source: { resultJson: { workspaceRestoreFailure: "restore_failed" } }, holds: true },
+  ] as Array<{ kind: string; holds: boolean; later?: Partial<typeof heartbeatRuns.$inferInsert> | null; otherAgent?: boolean; otherIssue?: boolean;
+    action?: Partial<typeof issueRecoveryActions.$inferInsert>; evidence?: Record<string, unknown>; source?: Partial<typeof heartbeatRuns.$inferInsert> }>)(
+    "a resolved no-replay hold with $kind holds automatic wakes: $holds", async ({ holds, later, otherAgent, otherIssue, action, evidence, source }) => {
+      const f = await fixture({ status: "cancelled", errorCode: "operator_interrupted", ...source }, {
+        automaticRecovery: { policy: "preserve_without_replay_v1", replay: "blocked" }, ...evidence });
+      await db.update(issueRecoveryActions).set({ status: "resolved", outcome: "blocked", resolvedAt: new Date("2020-01-01T00:02:00Z"), ...action })
+        .where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
+      let agentId: string = f.agentId, issueId: string = f.issueId;
+      if (otherAgent) [{ id: agentId }] = await db.insert(agents).values({ companyId: f.companyId, name: "Other agent",
+        adapterType: "process", status: "active" }).returning();
+      if (otherIssue) [{ id: issueId }] = await db.insert(issues).values({ companyId: f.companyId, title: "Other task" }).returning();
+      if (later !== null) await db.insert(heartbeatRuns).values({ companyId: f.companyId, agentId, issueId, status: "succeeded",
+        runtimeMode: "legacy", contextSnapshot: { issueId }, createdAt: new Date("2020-01-01T00:03:00Z"),
+        finishedAt: new Date("2020-01-01T00:04:00Z"), ...later });
+      const single = await getExecutionBlocker(db, f.companyId, f.issueId);
+      const listed = (await listExecutionBlockersForIssues(db, f.companyId, [f.issueId, randomUUID()])).get(f.issueId);
+      if (holds) expect(single).toMatchObject({ recoveryActionId: expect.any(String) });
+      else expect(single).toBeNull();
+      expect(listed ?? null).toEqual(single);
+    });
+
   it.each(["active", "escalated"])("a live %s no-replay hold still fences user wakes", async status => {
     const f = await fixture({ status: "cancelled", errorCode: "operator_interrupted" }, {
       automaticRecovery: { policy: "preserve_without_replay_v1", replay: "blocked" },

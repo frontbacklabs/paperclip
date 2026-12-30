@@ -5,6 +5,7 @@ import type {
   UsageSummary,
 } from "@paperclipai/adapter-utils";
 import type { ConnectionFailure } from "@paperclipai/adapter-utils/connection-failure";
+import { isOperatorStopAbort } from "@paperclipai/adapter-utils/operator-stop-abort";
 import {
   asNumber,
   asString,
@@ -20,6 +21,7 @@ import {
   DEFAULT_EVENT_RECONNECT_MS,
   DEFAULT_POLL_INTERVAL_MS,
   DEFAULT_TIMEOUT_SEC,
+  OPERATOR_STOP_GRACE_MS,
   STOP_GRACE_MS,
 } from "../shared/constants.js";
 import { sliceHermesRunSummary } from "../../shared/run-summary.js";
@@ -690,7 +692,9 @@ async function resolveUnknown(input: StatusRequest, status: Record<string, unkno
 
 // Serialize resolution with reads. Only GET can establish the actual outcome.
 // Stop supplies its own grace signal and starts with an immediate read.
-async function pollStatus(input: StatusRequest & {
+async function pollStatus(input: Omit<StatusRequest, "deadline"> & {
+  // Read on each use: a later stop can move the deadline while this poll runs.
+  deadline?: () => number;
   intervalMs: number;
   retryRefusedStop?: () => Promise<void>;
 }): Promise<Record<string, unknown> | null> {
@@ -749,7 +753,7 @@ async function pollStatus(input: StatusRequest & {
       waitMs = Math.min(nextResolveAt - now, input.intervalMs);
       continue;
     }
-    await resolveUnknown({ ...input, deadline: unknownDeadline ?? input.deadline }, status);
+    await resolveUnknown({ ...input, deadline: unknownDeadline ?? input.deadline?.() }, status);
     nextResolveAt = Math.max(Date.now() + backoffMs, input.resolution.retryNotBefore);
     backoffMs = Math.min(backoffMs * 2, MAX_RESOLVE_BACKOFF_MS);
     waitMs = 0;
@@ -1079,24 +1083,38 @@ async function stopRun(input: {
 
 async function stopRunAndFetchFinalStatus(
   input: Omit<StatusRequest, "signal" | "deadline">,
+  graceMs = STOP_GRACE_MS,
+  settleSoonSignal?: AbortSignal,
 ): Promise<Record<string, unknown> | null> {
-  const deadline = Date.now() + STOP_GRACE_MS;
+  let deadline = Date.now() + graceMs;
   const remainingMs = () => Math.max(0, deadline - Date.now());
   const sendStop = () => stopRun({ ...input, timeoutMs: commandBudgetMs(remainingMs(), SESSION_USAGE_FETCH_TIMEOUT_MS) });
-  const refusal = await sendStop();
-  const remaining = remainingMs();
-  if (!remaining) return null;
   const grace = new AbortController();
-  const timer = setTimeout(() => grace.abort(), remaining);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const armGrace = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => grace.abort(), remainingMs());
+  };
+  // A shutdown or a bulk stop cannot wait as long as a person's Stop of one run.
+  const shorten = () => {
+    deadline = Math.min(deadline, Date.now() + STOP_GRACE_MS);
+    armGrace();
+  };
+  if (settleSoonSignal?.aborted) shorten();
+  else settleSoonSignal?.addEventListener("abort", shorten, { once: true });
   try {
+    const refusal = await sendStop();
+    if (!remainingMs()) return null;
+    armGrace();
     return await pollStatus({
-      ...input, deadline, intervalMs: 500, signal: grace.signal,
+      ...input, deadline: () => deadline, intervalMs: 500, signal: grace.signal,
       retryRefusedStop: refusal === "unknown_execution" ? async () => {
         if (remainingMs() > 0) await sendStop();
       } : undefined,
     });
   } finally {
     clearTimeout(timer);
+    settleSoonSignal?.removeEventListener("abort", shorten);
   }
 }
 
@@ -1407,6 +1425,8 @@ export async function execute(ctx: AdapterExecutionContext, network?: HermesGate
   await ctx.onLog("stdout", `[hermes-gateway] request headers (redacted): ${stringifyForLog(redactForLog(runHeaders, [], 0, redactText), 3_000)}\n`);
 
   await ctx.onCancellationReady?.();
+  let stopRequestedAt: number | undefined;
+  ctx.signal?.addEventListener("abort", () => { stopRequestedAt = Date.now(); }, { once: true });
   if (ctx.signal?.aborted) {
     return {
       exitCode: null,
@@ -1507,8 +1527,13 @@ export async function execute(ctx: AdapterExecutionContext, network?: HermesGate
     : null;
   if (outcome === "cancelled" || ctx.signal?.aborted) {
     await ctx.onLog("stdout", `[hermes-gateway] operator cancellation requested for run ${runId}\n`);
+    // The server's response wait and lease run from the Stop, which can arrive while
+    // the run is still being created. Count that time, but keep the normal wait.
+    const stopGraceMs = outcome !== "lost" && isOperatorStopAbort(ctx.signal)
+      ? Math.max(STOP_GRACE_MS, OPERATOR_STOP_GRACE_MS - (Date.now() - (stopRequestedAt ?? Date.now())))
+      : STOP_GRACE_MS;
     const finalStatus = outcome === "lost" ? lostStatus
-      : await stopRunAndFetchFinalStatus(statusRequest);
+      : await stopRunAndFetchFinalStatus(statusRequest, stopGraceMs, ctx.settleSoonSignal);
     const terminalStatus = extractStatus(finalStatus);
     const output = redactText(state.outputChunks.join("").trim());
     const cancellationResult = {
@@ -1543,7 +1568,7 @@ export async function execute(ctx: AdapterExecutionContext, network?: HermesGate
     if (!terminalStatus) {
       await ctx.onLog(
         "stderr",
-        `[hermes-gateway] operator cancellation for run ${runId} was not confirmed terminal within ${STOP_GRACE_MS}ms; leaving stop proof absent\n`,
+        `[hermes-gateway] operator cancellation for run ${runId} was not confirmed terminal ${stopGraceMs > STOP_GRACE_MS && ctx.settleSoonSignal?.aborted ? "before a shutdown or another stop cut the wait short" : `within ${stopGraceMs}ms`}; leaving stop proof absent\n`,
       );
     }
     return cancellationResult;

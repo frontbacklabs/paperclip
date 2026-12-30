@@ -467,10 +467,55 @@
           "scope": "stopRunAndFetchFinalStatus"
         },
         "STOP_GRACE_MS",
+        "Math.max(STOP_GRACE_MS, OPERATOR_STOP_GRACE_MS - (Date.now() - (stopRequestedAt ?? Date.now())))",
+        "await stopRunAndFetchFinalStatus(statusRequest, stopGraceMs, ctx.settleSoonSignal)",
+        {
+          "text": "deadline: () => deadline,",
+          "scope": "stopRunAndFetchFinalStatus"
+        },
+        {
+          "text": "settleSoonSignal?.addEventListener(\"abort\", shorten, { once: true })",
+          "scope": "stopRunAndFetchFinalStatus"
+        },
         "const outcome = await Promise.race([\n    state.terminalPromise,\n    timeoutPromise,\n    ...(cancellationPromise ? [cancellationPromise] : []),"
+      ],
+      "packages/adapters/hermes/src/gateway/shared/constants.ts": [
+        "OPERATOR_STOP_GRACE_MS = 45_000"
+      ],
+      "server/src/services/heartbeat/run-control.ts": [
+        "control.controller.abort(stopAbortReason(reason, options.waitForSlowStop))",
+        "if (!options.waitForSlowStop) control.settleSoon.abort();",
+        "if (control && !message.waitForSlowStop) control.settleSoon.abort();",
+        "stopAbortReason(message.reason, message.waitForSlowStop)",
+        "...(options.waitForSlowStop ? { waitForSlowStop: true } : {})"
+      ],
+      "server/src/services/heartbeat/runtime-execution.ts": [
+        "settleSoonSignal: executionControl.settleSoon.signal"
+      ],
+      "server/src/services/heartbeat/recovery.ts": [
+        "settleAdapterStopsSoon(signal);"
+      ],
+      "server/src/services/adapter-execution-control.ts": [
+        "if (isProcessRunAdmissionClosed()) control.settleSoon.abort();",
+        "closeProcessRunAdmission();\n  settleAdapterStopsSoon(signal);"
+      ],
+      "server/src/index.ts": [
+        "closeRunAdmissionForShutdown(signal);"
+      ],
+      "server/src/routes/issues.ts": [
+        {
+          "text": "waitForSlowStop: true",
+          "scope": "operatorInterruptCancelOptions"
+        }
+      ],
+      "server/src/routes/agents.ts": [
+        "waitForSlowStop: true"
       ]
     },
     "tests": {
+      "server/src/shutdown.test.ts": [
+        "shortens a person's pending Stop before it waits for that Stop's request"
+      ],
       "packages/adapters/hermes/src/gateway/server/execute.test.ts": [
         "retries refused Stop once when an unknown run resumes",
         "honors operator cancellation during %s",
@@ -481,7 +526,14 @@
         "returns no terminal status proof when the gateway never confirms cancellation",
         "aborts a stalled operator stop request inside the cancellation grace budget",
         "aborts a stalled final-status read inside the cancellation grace budget",
-        "keeps reading final status past two seconds when grace remains"
+        "keeps reading final status past two seconds when grace remains",
+        "waits for a stopped run that completes after %s ms: proof %s (%s)",
+        "counts the operator stop wait from the Stop when run creation is slow",
+        "keeps time for the final GET when a shortened Stop resolves an unknown run late"
+      ],
+      "server/src/services/heartbeat/run-control.test.ts": [
+        "marks the adapter abort of %s: longer wait %s",
+        "lets an emergency Stop shorten the wait of a person's pending Stop"
       ],
       "server/src/services/explicit-native-continuation.test.ts": [
         "admits a queued-comment Interrupt with no live target behind a resolved Hermes no-replay hold",
@@ -495,7 +547,7 @@
     "files": {
       "packages/adapters/hermes/src/gateway/server/execute.ts": [
         {
-          "text": "await resolveUnknown({ ...input, deadline: unknownDeadline ?? input.deadline }, status)",
+          "text": "await resolveUnknown({ ...input, deadline: unknownDeadline ?? input.deadline?.() }, status)",
           "scope": "pollStatus"
         },
         {
@@ -1142,8 +1194,12 @@
         "options?.excludeOperatorStops ?? options?.userInitiated"
       ],
       "server/src/services/pre-dispatch-execution-evidence.ts": [
+        "not(supersededReplayHoldPredicate())",
         "effectiveReconciliationHoldPredicate",
         "includeResolvedReplayHolds"
+      ],
+      "server/src/services/heartbeat/issue-monitor-deferral.ts": [
+        "not(supersededReplayHoldPredicate())"
       ],
       "server/src/modules/run-dispatch/adapters/postgres.ts": [
         {
@@ -1188,6 +1244,7 @@
     },
     "tests": {
       "server/src/services/execution-blocker-read.test.ts": [
+        "a resolved no-replay hold with $kind holds automatic wakes: $holds",
         "a resolved no-replay hold gates automatic wakes but not new human input",
         "a recorded operator stop remains an automatic hold but not a fence for new human input",
         "a recorded operator stop does not bypass workspace repair evidence"
@@ -1206,6 +1263,8 @@
         "accepts an explicit interrupt fallback for a %s runner and preserves queued messages"
       ],
       "server/src/services/explicit-native-continuation.test.ts": [
+        "a card accepted $accepted a $retry Retry behind a resolved Hermes no-replay hold is delivered: $delivered",
+        "fires a task monitor once a later Hermes run succeeds after a resolved no-replay hold",
         "admits a verified person comment behind a resolved Hermes no-replay hold with outcome %s",
         "accepts a board Retry whose latest Hermes run succeeded behind a resolved no-replay hold with outcome %s",
         "admits a verified person comment behind mixed cancelled and blocked resolved Hermes no-replay holds",
