@@ -23,6 +23,7 @@ import { issueService } from "../../services/issues.js";
 import { instanceSettingsService } from "../../services/instance-settings.js";
 import { subscribeCompanyLiveEvents } from "../../services/live-events.js";
 import { enqueueSafeNativeChatProgress } from "../../services/chat-run-publications.js";
+import { mergeCoalescedContextSnapshot } from "../../services/heartbeat/run-preparation.js";
 import { type TestDb, describeEmbeddedPostgres, FakeChatSdkRuntime, TEST_SLACK_BOT_SCOPES, uniqueDiscordApplicationId, fakeSlackFetch, fakeDiscordFetch, makeThread, makeMessage, routesApp } from "./providers.js";
 import { createChatChannelHarness } from "./harness.js";
 import { createGitHubHarness } from "./github-harness.js";
@@ -2163,5 +2164,117 @@ describeEmbeddedPostgres("chat channels: slack ingress and threads", () => {
       ),
     ).toBe(true);
     expect(wakeup).toHaveBeenCalledTimes(variants.length * 2);
+  });
+
+  describe.each(["slack", "github"] as const)("unaddressed %s replies in a thread with no task", (provider) => {
+    async function setup() {
+      const fixture = await seedCompany();
+      const overrides = { deferWebhookProcessing: true, scheduleDeferredWork: () => undefined };
+      const { callbacks, endpoint, service, wakeup } = provider === "slack"
+        ? await configuredSlackEndpoint(fixture, overrides)
+        : await configuredGitHubEndpoint(fixture, overrides);
+      onTestFinished(() => service.shutdown());
+      const channelId = provider === "slack" ? "C-HELD" : "github:paperclipai/paperclip";
+      const { thread } = makeThread({ channelId, id: provider === "slack" ? "slack:C-HELD:8101.000100" : `${channelId}:issue:81` });
+      const messageId = (sequence: number) => provider === "slack" ? `810${sequence}.000100` : `8100${sequence}`;
+      const send = async (sequence: number, text: string, mentioned = false) => {
+        // Slack rows sort by the event's own ts, as real callbacks carry it.
+        const message = makeMessage({ id: messageId(sequence), text, mentioned, raw: { ts: messageId(sequence) } });
+        message.metadata.dateSent = new Date(Date.UTC(2026, 8, 5, 18, 0, sequence));
+        await deliverMessage({ callbacks, endpointId: endpoint.id, provider, thread, message,
+          trigger: mentioned ? "mention" : provider === "slack" ? "subscribed_message" : "unaddressed_message" });
+        const row = (await readChatDeliveriesByEndpointId(endpoint.id)).find((candidate) =>
+          (candidate.normalizedEvent as { message?: { providerMessageId?: string } }).message?.providerMessageId === messageId(sequence));
+        return row!.id;
+      };
+      // Make every waiting row due, then drain the thread once from its head.
+      const drain = async (headId: string) => {
+        await db.update(chatDeliveries).set({ nextAttemptAt: new Date(0) }).where(and(
+          eq(chatDeliveries.endpointId, endpoint.id), inArray(chatDeliveries.state, ["received", "retry"])));
+        await service.processPendingDeliveries(25, headId);
+      };
+      const taskComments = async () => {
+        const conversations = await readChatConversationsByEndpointId(endpoint.id);
+        if (conversations.length === 0) return null;
+        expect(conversations).toHaveLength(1);
+        const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, conversations[0].issueId))
+          .orderBy(asc(issueComments.createdAt), asc(issueComments.id));
+        return comments.map((comment) => comment.body);
+      };
+      const state = async (id: string) => (await readChatDeliveriesById(id))[0];
+      return { send, drain, taskComments, state, wakeup };
+    }
+
+    it("starts the task from a later mention without waiting out the replies ahead of it", async () => {
+      const t = await setup();
+      const first = await t.send(2, "first reply");
+      const second = await t.send(3, "second reply");
+      await t.drain(first);
+      expect(await t.state(first)).toMatchObject({ state: "retry", redactedError: "Waiting briefly for an earlier root mention" });
+      expect(await t.taskComments()).toBeNull();
+
+      const mention = await t.send(4, "@maya take this", true);
+      await t.drain(first);
+
+      expect(await t.taskComments()).toEqual(["@maya take this"]);
+      expect(await t.state(mention)).toMatchObject({ state: "processed" });
+      for (const reply of [first, second]) {
+        expect(await t.state(reply)).toMatchObject({ state: "filtered",
+          redactedError: "Message did not address the agent or an active task thread" });
+      }
+      expect(t.wakeup).toHaveBeenCalledTimes(1);
+    });
+
+    it("still sorts a late root mention ahead of its replies when a later mention is also waiting", async () => {
+      const t = await setup();
+      const reply = await t.send(2, "reply that arrived before its root");
+      await t.drain(reply);
+      expect(await t.state(reply)).toMatchObject({ state: "retry" });
+
+      await t.send(3, "@maya one more thing", true);
+      const root = await t.send(1, "@maya start here", true);
+      await t.drain(root);
+
+      expect(await t.taskComments()).toEqual([
+        "@maya start here", "reply that arrived before its root", "@maya one more thing",
+      ]);
+    });
+
+    it("counts the wait from receipt, so a reply queued behind another does not start a new minute", async () => {
+      const t = await setup();
+      const first = await t.send(2, "first reply");
+      const second = await t.send(3, "second reply");
+      await db.update(chatDeliveries).set({ receivedAt: new Date(Date.now() - 50_000) }).where(eq(chatDeliveries.id, first));
+      await t.drain(first);
+      expect(await t.state(first)).toMatchObject({ state: "retry", attempts: 1 });
+
+      await db.update(chatDeliveries).set({ receivedAt: new Date(Date.now() - 61_000) })
+        .where(inArray(chatDeliveries.id, [first, second]));
+      await t.drain(first);
+      expect(await t.state(first)).toMatchObject({ state: "filtered", attempts: 2 });
+      expect(await t.state(second)).toMatchObject({ state: "filtered", attempts: 1 });
+      expect(await t.taskComments()).toBeNull();
+      expect(t.wakeup).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each([true, false])("publishes the final Slack reply after a child completion merges into the run (same issue=%s)", async (sameIssue) => {
+    const fixture = await seedCompany();
+    const { callbacks, endpoint } = await configuredSlackEndpoint(fixture);
+    const { thread } = makeThread({ channelId: "C-CHILD", id: "slack:C-CHILD:8200.000001" });
+    await deliverMessage({ callbacks, endpointId: endpoint.id, thread,
+      message: makeMessage({ id: "8200.000001", text: "@maya split this up", mentioned: true }), trigger: "mention" });
+    const [conversation] = await readChatConversationsByEndpointId(endpoint.id);
+    const chatContext = await chatWakeContext({ endpointId: endpoint.id, issueId: conversation.issueId,
+      provider: "slack", providerMessageId: "8200.000001" });
+    const wakeIssueId = sameIssue ? conversation.issueId : randomUUID();
+    const merged = mergeCoalescedContextSnapshot(chatContext, { issueId: wakeIssueId, taskId: wakeIssueId,
+      source: "issue.children_completed", wakeReason: "issue_children_completed", completedChildIssueId: randomUUID() });
+    expect(merged.source).toBe(sameIssue ? "chat:slack" : "issue.children_completed");
+    const [run] = await db.insert(heartbeatRuns).values({ companyId: fixture.companyId, agentId: fixture.assignedAgentId,
+      status: "running", contextSnapshot: merged }).returning();
+    const final = await addSelectedChatFinal({ companyId: fixture.companyId, agentId: fixture.assignedAgentId,
+      issueId: conversation.issueId, runId: run.id, body: "The child task is finished." });
+    expect(await readChatPublicationsByCommentId(final.id)).toHaveLength(sameIssue ? 1 : 0);
   });
 });

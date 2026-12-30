@@ -308,6 +308,29 @@ Candidate for upstreaming.
 _Formerly rule 10._
 In `server/src/services/chat-channels/publications/worker.ts`, the provider-accepted publication commit must update `chatEndpoints.lastPublicationAt` before inserting the outbound `chatMessageLinks` row; `stageSlackFilePublicationSuccess` in `server/src/services/chat-channels/slack/file-receipts.ts` must keep the same endpoint-before-conversation lock order. The post-send commit in `worker.ts` must retry only PostgreSQL deadlock (`40P01`) and serialization (`40001`) failures, at most four total attempts with backoff, while other database errors still settle as `delivery_unknown`. Upstream PRs #17714 and #20249 are still unmerged in the v2026.1214.0 line. Without the lock order, inbound wakeup authorization and publication commits can deadlock after the provider accepts the message; without the bounded retry, one transient commit conflict leaves the accepted publication `delivery_unknown`, and that uncertainty blocks later Slack thread replies in the conversation. Regression coverage: `server/src/__tests__/chat-channels/slack-interactions-and-files.integration.test.ts` — "commits a run progress message while inbound wakeup authorization holds the endpoint", "commits a Slack file while inbound wakeup authorization holds the endpoint", and the three "retries the post-send commit of a provider-accepted publication" cases. Drop this rule once upstream merges and releases both fixes.
 
+### `chat-child-completion-source`: A child-task completion keeps the chat source of the run it joins.
+`mergeCoalescedContextSnapshot` in `server/src/services/heartbeat/run-preparation.ts` must keep
+an existing `chat:*` source when an `issue.children_completed` wake for the same issue merges
+into a live run. `shouldQueueFollowupForRunningIssueWake` in
+`server/src/services/heartbeat/queue.ts` gives that completion its own follow-up run. Taking
+upstream's version replaces the source, so `resolveChatRunPresentationAuthorizationReason` finds
+no chat origin and the finished reply is saved but never sent to the chat thread. A wake for
+another issue must not inherit the source. Ported from the closed upstream pull request
+paperclipai/paperclip#16793. Regression coverage:
+`server/src/__tests__/chat-channels/slack-ingress-and-threads.integration.test.ts` and
+`server/src/__tests__/heartbeat-dependency-scheduling.test.ts`. Candidate for upstreaming.
+
+### `chat-mention-hold-release`: A waiting mention ends the hold on earlier unaddressed replies.
+In a thread with no task, `processMessage` in `server/src/services/chat-channels.ts` holds an
+unaddressed reply in case an older root mention is still on its way. The thread queue is strictly
+in order, so the hold must end when `laterAddressedDeliveryIsWaiting` in
+`server/src/services/chat-channels/inbound/conversation-queue.ts` finds an addressed message
+behind the reply, and `ORPHAN_FOLLOW_UP_RETENTION_MS` must count from `receivedAt`. Taking
+upstream's version makes a mention wait about one minute for each earlier reply. An addressed
+message that sorts ahead of the reply is the late root: keep that order. Regression coverage:
+`server/src/__tests__/chat-channels/slack-ingress-and-threads.integration.test.ts`. Candidate for
+upstreaming.
+
 ### `chat-presend-retry`: Chat publication pre-send failures retry instead of delivery_unknown.
 _Formerly rule 17._
 Under `server/src/services/chat-channels/`, `processSelectedPublication` in
