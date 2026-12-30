@@ -160,6 +160,9 @@
       "server/src/__tests__/chat-channels/slack-ingress-and-threads.integration.test.ts": [
         "publishes the final Slack reply after a child completion merges into the run (same issue=%s)"
       ],
+      "server/src/__tests__/chat-channels/slack-blocked-task-wakes.integration.test.ts": [
+        "sends a Slack run's reply when a child task finishes during the run, and keeps the follow-up run's reply on the task"
+      ],
       "server/src/__tests__/heartbeat-dependency-scheduling.test.ts": [
         "admits an API child completion behind the running parent turn and absorbs a repeat into one follow-up"
       ]

@@ -385,7 +385,9 @@ export function shouldQueueFollowupForRunningIssueWake(input: {
     (input.contextSnapshot?.statusDecisionSource === "native_status_decision" &&
       readNonEmptyString(input.contextSnapshot?.nativeChildCompletionDecisionId)) ||
     // A child closed through the issues API writes its summary after the
-    // running turn read its context; only a fresh turn can consume it.
+    // running turn read its context; only a fresh turn can consume it. That
+    // turn has no chat origin, so its reply stays on the task. The running
+    // chat turn keeps its own origin and still replies in the thread.
     input.contextSnapshot?.source === "issue.children_completed"
   )) return true;
   return Boolean(
