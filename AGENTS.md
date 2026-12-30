@@ -309,6 +309,29 @@ as a comment but skips its wake, so the sender gets no reply. Regression in
 `server/src/__tests__/chat-channels/slack-blocked-task-wakes.integration.test.ts`.
 Candidate for upstreaming.
 
+### `chat-child-completion-source`: A child-task completion keeps the chat source of the run it joins.
+`mergeCoalescedContextSnapshot` in `server/src/services/heartbeat/run-preparation.ts` must keep
+an existing `chat:*` source when an `issue.children_completed` wake for the same issue merges
+into a live run. `shouldQueueFollowupForRunningIssueWake` in
+`server/src/services/heartbeat/queue.ts` gives that completion its own follow-up run. Taking
+upstream's version replaces the source, so `resolveChatRunPresentationAuthorizationReason` finds
+no chat origin and the finished reply is saved but never sent to the chat thread. A wake for
+another issue must not inherit the source. Ported from the closed upstream pull request
+paperclipai/paperclip#16793. Regression coverage:
+`server/src/__tests__/chat-channels/slack-ingress-and-threads.integration.test.ts` and
+`server/src/__tests__/heartbeat-dependency-scheduling.test.ts`. Candidate for upstreaming.
+
+### `chat-mention-hold-release`: A waiting mention ends the hold on earlier unaddressed replies.
+In a thread with no task, `processMessage` in `server/src/services/chat-channels.ts` holds an
+unaddressed reply in case an older root mention is still on its way. The thread queue is strictly
+in order, so the hold must end when `laterAddressedDeliveryIsWaiting` in
+`server/src/services/chat-channels/inbound/conversation-queue.ts` finds an addressed message
+behind the reply, and `ORPHAN_FOLLOW_UP_RETENTION_MS` must count from `receivedAt`. Taking
+upstream's version makes a mention wait about one minute for each earlier reply. An addressed
+message that sorts ahead of the reply is the late root: keep that order. Regression coverage:
+`server/src/__tests__/chat-channels/slack-ingress-and-threads.integration.test.ts`. Candidate for
+upstreaming.
+
 ### `chat-presend-retry`: Chat publication pre-send failures retry instead of delivery_unknown.
 _Formerly rule 16._
 Under `server/src/services/chat-channels/`, `processSelectedPublication` in

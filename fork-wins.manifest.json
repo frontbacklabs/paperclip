@@ -121,6 +121,47 @@
     }
   },
   {
+    "id": "chat-child-completion-source",
+    "title": "A child-task completion keeps the chat source of the run it joins.",
+    "files": {
+      "server/src/services/heartbeat/run-preparation.ts": [
+        "(incomingSource === \"issue.children_completed\" &&"
+      ],
+      "server/src/services/heartbeat/queue.ts": [
+        "input.contextSnapshot?.source === \"issue.children_completed\""
+      ]
+    },
+    "tests": {
+      "server/src/__tests__/chat-channels/slack-ingress-and-threads.integration.test.ts": [
+        "publishes the final Slack reply after a child completion merges into the run (same issue=%s)"
+      ],
+      "server/src/__tests__/heartbeat-dependency-scheduling.test.ts": [
+        "admits an API child completion behind the running parent turn and absorbs a repeat into one follow-up"
+      ]
+    }
+  },
+  {
+    "id": "chat-mention-hold-release",
+    "title": "A waiting mention ends the hold on earlier unaddressed replies.",
+    "files": {
+      "server/src/services/chat-channels.ts": [
+        "Date.now() - activeDelivery.receivedAt.getTime() <",
+        "!(await laterAddressedDeliveryIsWaiting("
+      ],
+      "server/src/services/chat-channels/inbound/conversation-queue.ts": [
+        "async function laterAddressedDeliveryIsWaiting(",
+        "firstAddressed > position"
+      ]
+    },
+    "tests": {
+      "server/src/__tests__/chat-channels/slack-ingress-and-threads.integration.test.ts": [
+        "starts the task from a later mention without waiting out the replies ahead of it",
+        "still sorts a late root mention ahead of its replies when a later mention is also waiting",
+        "counts the wait from receipt, so a reply queued behind another does not start a new minute"
+      ]
+    }
+  },
+  {
     "id": "chat-presend-retry",
     "formerlyRule": 16,
     "title": "Chat publication pre-send failures retry instead of delivery_unknown.",
