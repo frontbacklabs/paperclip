@@ -99,6 +99,49 @@ describeEmbeddedPostgres("chat channels: Slack messages on blocked tasks", () =>
       .toMatchObject({ allowed: false, errorCode: "issue_dependencies_blocked" });
   });
 
+  it("sends a Slack run's reply when a child task finishes during the run, and keeps the follow-up run's reply on the task", async () => {
+    const f = await blockedTaskFixture();
+    // Same scheduler and Slack thread, with the blocker removed so the task runs normally.
+    await db.delete(issueRelations).where(eq(issueRelations.relatedIssueId, f.issueId));
+    await db.update(issues).set({ status: "todo" }).where(eq(issues.id, f.issueId));
+    const [child] = await db.insert(issues).values({ companyId: f.companyId, parentId: f.issueId, title: "Delegated part", status: "done" }).returning();
+    let finishFirst!: () => void;
+    let firstStarted!: () => void;
+    const finish = new Promise<void>(resolve => { finishFirst = resolve; });
+    const started = new Promise<void>(resolve => { firstStarted = resolve; });
+    f.execute.mockImplementationOnce(async () => {
+      firstStarted();
+      await finish;
+      return { exitCode: 0, signal: null, timedOut: false, errorMessage: null, summary: "Reply from the Slack run." };
+    });
+    f.execute.mockImplementation(async () => ({
+      exitCode: 0, signal: null, timedOut: false, errorMessage: null, summary: "Reply from the follow-up run.",
+    }));
+    try {
+      await f.send("Split this up");
+      await started;
+      // The wake routes/issues.ts sends when the last child closes.
+      await f.heartbeat.wakeup(f.assignedAgentId, { source: "automation", triggerDetail: "system", reason: "issue_children_completed",
+        payload: { issueId: f.issueId, completedChildIssueId: child.id, childIssueIds: [child.id] },
+        requestedByActorType: "user", requestedByActorId: "owner-user",
+        contextSnapshot: { issueId: f.issueId, taskId: f.issueId, wakeReason: "issue_children_completed",
+          source: "issue.children_completed", completedChildIssueId: child.id, childIssueIds: [child.id] } });
+      expect((await f.runs())[0]).toMatchObject({ status: "running", contextSnapshot: { source: "chat:slack" } });
+    } finally {
+      finishFirst();
+    }
+    const followUp = async () => (await f.runs()).find(run => run.contextSnapshot?.source === "issue.children_completed");
+    await vi.waitFor(async () => expect(await followUp()).toMatchObject({ status: "succeeded" }), { timeout: 30_000 });
+    await f.heartbeat.drainActiveRunExecutions();
+
+    await vi.waitFor(async () => expect((await f.slackPosts()).filter(text => text.includes("Reply from the Slack run."))).toHaveLength(1),
+      { timeout: 10_000 });
+    // The follow-up has no chat origin. Its reply is saved on the task and is not sent to the thread.
+    const saved = (await h.readIssueCommentsByIssueId(f.issueId)).filter(comment => comment.body.includes("Reply from the follow-up run."));
+    expect(saved.map(comment => comment.createdByRunId)).toContain((await followUp())!.id);
+    expect((await f.slackPosts()).filter(text => text.includes("Reply from the follow-up run."))).toEqual([]);
+  }, 60_000);
+
   it("delivers two Slack messages sent close together on a blocked task", async () => {
     const f = await blockedTaskFixture();
     let finishFirst!: () => void;

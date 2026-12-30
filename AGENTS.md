@@ -316,8 +316,11 @@ into a live run. `shouldQueueFollowupForRunningIssueWake` in
 `server/src/services/heartbeat/queue.ts` gives that completion its own follow-up run. Taking
 upstream's version replaces the source, so `resolveChatRunPresentationAuthorizationReason` finds
 no chat origin and the finished reply is saved but never sent to the chat thread. A wake for
-another issue must not inherit the source. Ported from the closed upstream pull request
+another issue must not inherit the source. The follow-up run itself has no chat origin: its reply
+stays on the task and is not sent to the thread. Sending it is a separate product change
+(paperclipai/paperclip#27587). Ported from the closed upstream pull request
 paperclipai/paperclip#16793. Regression coverage:
+`server/src/__tests__/chat-channels/slack-blocked-task-wakes.integration.test.ts`,
 `server/src/__tests__/chat-channels/slack-ingress-and-threads.integration.test.ts` and
 `server/src/__tests__/heartbeat-dependency-scheduling.test.ts`. Candidate for upstreaming.
 
