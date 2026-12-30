@@ -616,6 +616,25 @@
     }
   },
   {
+    "id": "interrupt-keeps-session",
+    "title": "Interrupt keeps the saved session of a stopped legacy run.",
+    "files": {
+      "server/src/services/explicit-native-continuation.ts": [
+        "const matchesInterruptReceipt = (run: Run) => queuedInterrupt &&",
+        "(!currentInterruptRunId || currentInterruptRunId === previous.id) && matchesInterruptReceipt(previous)",
+        "if (queuedInterrupt && settledUserTurn && !sourceCheckActions.length &&"
+      ]
+    },
+    "tests": {
+      "server/src/services/explicit-native-continuation.test.ts": [
+        "keeps ordinary session selection only after this user's acknowledged legacy Stop ($name)"
+      ],
+      "tests/e2e/acp-stop-continuation.spec.ts": [
+        "embedded ACP Stop: ${unfinishedWrite ? \"Interrupt continues without replaying the write\" : sendSavedQueue ? \"Send resumes saved input after Stop\" : stopResponse ? \"composer Stop preserves queued input and accepts a new direction\" : \"Interrupt delivers queued input in the same session\"}"
+      ]
+    }
+  },
+  {
     "id": "merge-event-settlement",
     "title": "Signed GitHub merge deliveries withdraw targeted cards after dispatch.",
     "files": {

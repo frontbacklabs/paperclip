@@ -304,8 +304,9 @@ export async function admitExplicitNativeContinuation(input: {
     ? z.string().guid().safeParse(interruptIntent?.targetRunId)
     : null;
   const currentInterruptRunId = currentInterruptTarget?.success ? currentInterruptTarget.data : null;
+  // The stopped run's own record of this exact click: same queue, task and person.
   const matchesInterruptReceipt = (run: Run) => queuedInterrupt &&
-    currentInterruptRunId === run.id && run.resultJson?.operatorInterrupted === true &&
+    run.resultJson?.operatorInterrupted === true &&
     run.resultJson?.interruptionSource === "issue_comment_interrupt" && run.resultJson?.interruptedIssueId === issueId &&
     run.resultJson?.interruptedByActorType === "user" && run.resultJson?.interruptedByActorId === actorId &&
     run.resultJson?.queuedCommentInterruptQueueId === input.queuedCommentInterruptId;
@@ -510,7 +511,7 @@ export async function admitExplicitNativeContinuation(input: {
       }
       if (!historicalAdapter && agent.adapterType === "paperclip_runner") return refused("previous_execution_unverified", PREVIOUS_EXECUTION_UNVERIFIED);
     }
-    const interruptedByThisClick = matchesInterruptReceipt(run);
+    const interruptedByThisClick = currentInterruptRunId === run.id && matchesInterruptReceipt(run);
     if (nativeQueuedSend && authorizedAt <= run.finishedAt! && !interruptedByThisClick)
       return blocked("send_predates_stop", "Send the saved message again now that the previous run has stopped.");
     if (coordinator && coordinator.phase !== "committed" && coordinator.resultId &&
@@ -758,9 +759,11 @@ export async function admitExplicitNativeContinuation(input: {
   // above. With no hold to settle, leave session selection to the normal wake.
   // An explicit recovery receipt would discard the saved conversation.
   const stopSource = recordedUserStop(previous)?.source;
-  const settledUserTurn = currentInterruptRunId
-    ? stopSource === "queued_message" && matchesInterruptReceipt(previous)
-    : stopSource === "operator";
+  // The Interrupt route saves a target only for Paperclip Runner, so a legacy
+  // run is matched by its receipt. A saved target must still name this run.
+  const settledUserTurn = stopSource === "queued_message"
+    ? (!currentInterruptRunId || currentInterruptRunId === previous.id) && matchesInterruptReceipt(previous)
+    : stopSource === "operator" && !currentInterruptRunId;
   if (queuedInterrupt && settledUserTurn && !sourceCheckActions.length &&
       !nativeQueuedSend && !response?.source.requiresFreshSession && !readiness &&
       previous.runtimeMode === "legacy" && previous.status === "cancelled" && previous.sessionIdAfter &&
