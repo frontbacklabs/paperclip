@@ -7350,6 +7350,7 @@ export function issueRoutes(
   function operatorInterruptCancelOptions(input: { issueId: string; actor: ReturnType<typeof getActorInfo> }) {
     return {
       errorCode: "operator_interrupted",
+      waitForSlowStop: true,
       resultJson: {
         operatorInterrupted: true,
         interruptionSource: "issue_comment_interrupt",

@@ -201,6 +201,7 @@ describeEmbeddedPostgres("direct adapter native-runner isolation", () => {
     const companyId = randomUUID(), agentId = randomUUID();
     execute.mockImplementation(async (context) => {
       expect(context.signal?.aborted).toBe(false);
+      expect(context.settleSoonSignal?.aborted).toBe(false);
       return { exitCode: 1, signal: null, timedOut: false, errorMessage: "ACP turn cancelled",
         resultJson: { status: "cancelled", acpToolInventoryComplete: true, acpPendingToolCount: 0 } };
     });

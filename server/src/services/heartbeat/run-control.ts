@@ -1,3 +1,4 @@
+import { operatorStopAbortReason } from "@paperclipai/adapter-utils/operator-stop-abort";
 import { writeDeferredExecutionWait } from "../deferred-execution-wait.js";
 import type { DeferredReceiptRecoveryOptions } from "../deferred-execution-notifications.js";
 import { observeStoppedWorkspaceRecovery } from "../workspace-recovery.js";
@@ -297,6 +298,10 @@ function readNonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value : null;
 }
 
+function stopAbortReason(reason: string, waitForSlowStop: boolean | undefined): Error {
+  return waitForSlowStop ? operatorStopAbortReason(reason) : new Error(reason);
+}
+
 export type CancelRunOptions = {
     /** Cancel only the run in the state the caller authorized. */
     expectedStatus?: "scheduled_retry" | "running";
@@ -310,6 +315,10 @@ export type CancelRunOptions = {
     eventPayload?: Record<string, unknown>;
     /** Per-call graceful process shutdown window, bounded to a safe range. */
     terminationGraceMs?: number;
+    /** Let the adapter wait longer for stop proof. Set it only where a person waits
+     * on the Stop of one run. A caller that stops several runs in turn must not set
+     * it, because each slow run would delay the next. */
+    waitForSlowStop?: boolean;
     /** Caller is immediately scheduling an explicit successor path. */
     suppressImmediateRecovery?: boolean;
     /** Settle a durable Stop. Only a fresh executor that exited before dispatch
@@ -1599,7 +1608,9 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
                   eq(heartbeatRuns.status, "running"),
                 ),
               );
-            control.controller.abort(new Error(reason));
+            // Bulk stops cancel runs in turn, so an earlier, slower Stop must not hold them up.
+            if (!options.waitForSlowStop) control.settleSoon.abort();
+            control.controller.abort(stopAbortReason(reason, options.waitForSlowStop));
           }
           let terminationSettled = false;
           try {

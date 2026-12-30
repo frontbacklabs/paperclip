@@ -126,7 +126,7 @@ import {
   type HotRestartReportRun,
 } from "../hot-restart.js";
 import { serverVersion } from "../../version.js";
-import { adapterExecutionControls, waitForAdapterStop } from "../adapter-execution-control.js";
+import { adapterExecutionControls, settleAdapterStopsSoon, waitForAdapterStop } from "../adapter-execution-control.js";
 import { allowLegacyShutdownWorkspaceCleanup, beginLegacyShutdownWorkspaceSettlement, finishLegacyShutdownWorkspaceSettlement, maintainLegacyShutdownWorkspaceSettlement, sweepLegacyShutdownWorkspaceSettlements } from "../legacy-shutdown-workspace-settlement.js";
 
 import type { environmentService } from "../environments.js";
@@ -1330,6 +1330,9 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
     now = new Date(),
     runIds: readonly string[] | null = null,
   ) {
+    // Shutdown already did this at its start. Repeat it here, before any selection,
+    // for callers that drain without that step.
+    settleAdapterStopsSoon(signal);
     const selectedRunIds = runIds ? [...new Set(runIds)] : null;
     if (selectedRunIds?.length === 0) {
       return {

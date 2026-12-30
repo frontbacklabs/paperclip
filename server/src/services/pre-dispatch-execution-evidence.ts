@@ -1,8 +1,9 @@
-import { and, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, not, or, sql } from "drizzle-orm";
 import { environmentLeases, heartbeatRunEvents, heartbeatRuns, issueRecoveryActions, nativeRunFinalizations } from "@paperclipai/db";
 import { PROCESS_IDENTITY_RECORDED, PROCESS_START_REQUESTED } from "./native-local-process-stop.js";
 import { LEGACY_WORKSPACE_RECOVERY_SCHEMA } from "./workspace-restore-recovery-state.js";
 import { readRunCancellation } from "./run-cancellation.js";
+import { canonicalExecutionUuid } from "./execution-identity.js";
 import { EXECUTION_RECONCILIATION_CAUSES } from "@paperclipai/shared";
 
 export function isPreDispatchResourceWait(run: Pick<typeof heartbeatRuns.$inferSelect,
@@ -62,20 +63,51 @@ export function settledRetryPredecessorPredicate() {
         where ${issueRecoveryActions.companyId} = ${heartbeatRuns.companyId}
           and coalesce(${issueRecoveryActions.evidence}->>'runId', ${issueRecoveryActions.evidence}->>'sourceRunId')
             = ${heartbeatRuns.retryOfRunId}::text
-          and (${effectiveReconciliationHoldPredicate()}
+          and (${effectiveReconciliationHoldPredicate({ includeSupersededReplayHolds: true })}
             -- A newer hold superseded this one; the predecessor's obligation was not settled.
             or (${inArray(issueRecoveryActions.cause, [...EXECUTION_RECONCILIATION_CAUSES])}
               and ${issueRecoveryActions.status} = 'cancelled' and ${issueRecoveryActions.outcome} = 'cancelled')))
     end)`;
 }
 
+/** A recorded no-replay hold protects work whose outcome is unknown. Once a run
+ * created after that record succeeds for the same agent on the same task, the
+ * task has moved on and the record is history. Open holds, workspace repair,
+ * and other recovery evidence never expire this way. */
+export function supersededReplayHoldPredicate() {
+  const evidence = issueRecoveryActions.evidence;
+  return sql`(${issueRecoveryActions.status} = 'resolved'
+    and ${issueRecoveryActions.cause} = 'legacy_execution_requires_reconciliation'
+    and ${evidence}->>'workspaceRestoreFailure' is null
+    and ${evidence}->>'workspaceRestoreRecovery' is null
+    and ${evidence}->>'workspaceOwnerRecovery' is null
+    and ${evidence}->>'workspaceOwnerStop' is null
+    and ${evidence}->>'executionReconciliation' is null
+    and ${evidence}->>'systemRecovery' is null
+    and exists (select 1 from heartbeat_runs held_run
+      join heartbeat_runs later_run on later_run.company_id = held_run.company_id
+        and later_run.agent_id = held_run.agent_id
+      where held_run.company_id = ${issueRecoveryActions.companyId}
+        and held_run.id = ${canonicalExecutionUuid(sql`coalesce(${evidence}->>'runId', ${evidence}->>'sourceRunId')`)}
+        and held_run.runtime_mode = 'legacy' and held_run.finished_at is not null
+        and held_run.result_json->>'workspaceRestoreFailure' is null
+        and held_run.result_json->>'workspaceRestoreRecovery' is null
+        and later_run.issue_id = ${issueRecoveryActions.sourceIssueId}
+        and later_run.status = 'succeeded' and later_run.finished_at is not null
+        and later_run.created_at > ${issueRecoveryActions.resolvedAt}))`;
+}
+
 /** A reconciliation hold that still blocks execution: open, or resolved with
- * automatic replay blocked. Shared by the task blocker and the retry-chain proof. */
-export function effectiveReconciliationHoldPredicate(opts: { includeResolvedReplayHolds?: boolean } = {}) {
+ * automatic replay blocked and no later success. Shared by the task blocker and
+ * the retry-chain proof, which keeps superseded holds as history. */
+export function effectiveReconciliationHoldPredicate(opts: {
+  includeResolvedReplayHolds?: boolean; includeSupersededReplayHolds?: boolean;
+} = {}) {
   const replayArm = opts.includeResolvedReplayHolds === false
     ? inArray(issueRecoveryActions.status, ["active", "escalated"])
     : or(inArray(issueRecoveryActions.status, ["active", "escalated"]),
-      sql`${issueRecoveryActions.evidence}->'automaticRecovery'->>'replay' = 'blocked'`);
+      and(sql`${issueRecoveryActions.evidence}->'automaticRecovery'->>'replay' = 'blocked'`,
+        opts.includeSupersededReplayHolds ? undefined : not(supersededReplayHoldPredicate())));
   return and(
     inArray(issueRecoveryActions.cause, [...EXECUTION_RECONCILIATION_CAUSES]),
     replayArm,

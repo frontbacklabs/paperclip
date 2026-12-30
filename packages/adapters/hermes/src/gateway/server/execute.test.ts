@@ -1,3 +1,4 @@
+import { operatorStopAbortReason } from "@paperclipai/adapter-utils/operator-stop-abort";
 import { describe, expect, it, vi, afterEach } from "vitest";
 import type { AdapterExecutionContext } from "@paperclipai/adapter-utils";
 import { createPromptContextFixture } from "@paperclipai/adapter-utils/test-fixtures/prompt-context";
@@ -7,11 +8,15 @@ import { testEnvironment } from "./test.js";
 import { parseHermesGatewayStdoutLine } from "../ui/parse-stdout.js";
 
 const hermesStopGraceMs = vi.hoisted(() => ({ value: 200 }));
+const hermesOperatorStopGraceMs = vi.hoisted(() => ({ value: undefined as number | undefined }));
 
 vi.mock("../shared/constants.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../shared/constants.js")>()),
   get STOP_GRACE_MS() {
     return hermesStopGraceMs.value;
+  },
+  get OPERATOR_STOP_GRACE_MS() {
+    return hermesOperatorStopGraceMs.value ?? hermesStopGraceMs.value;
   },
 }));
 
@@ -370,6 +375,32 @@ describe("unknown Hermes runs", () => {
     run.controller.abort();
     await vi.advanceTimersByTimeAsync(250);
     expect((await run.result).resultJson?.executionCancellation).toMatchObject({ state: "acknowledged" });
+  });
+
+  it("keeps time for the final GET when a shortened Stop resolves an unknown run late", async () => {
+    hermesStopGraceMs.value = 10_000;
+    hermesOperatorStopGraceMs.value = 45_000;
+    try {
+      const statuses: Record<string, unknown>[] = [unknown];
+      const run = gateway(statuses);
+      const settleSoon = new AbortController();
+      run.ctx.settleSoonSignal = settleSoon.signal;
+      run.resolve.mockResolvedValueOnce(Response.json({}, { status: 503, headers: { "Retry-After": "23" } }));
+      // Hermes saves the outcome but never answers the second request.
+      run.resolve.mockImplementationOnce(init => new Promise((_resolve, reject) => {
+        statuses.push({ status: "cancelled" });
+        init.signal!.addEventListener("abort", () => reject(new Error("stalled")));
+      }));
+      await vi.advanceTimersByTimeAsync(50);
+      run.controller.abort(operatorStopAbortReason("Stopped by a person"));
+      await vi.advanceTimersByTimeAsync(15_000);
+      settleSoon.abort();
+      await vi.advanceTimersByTimeAsync(10_500);
+      expect(run.resolve).toHaveBeenCalledTimes(2);
+      expect((await run.result).resultJson?.executionCancellation).toMatchObject({ state: "acknowledged" });
+    } finally {
+      hermesOperatorStopGraceMs.value = undefined;
+    }
   });
 
   it("keeps reading Stop status during resolver backoff", async () => {
@@ -1467,6 +1498,92 @@ describe("execute", () => {
       expect(result.resultJson).not.toHaveProperty("executionCancellation");
       expect(hasHermesGatewayTerminalStopProof(result.resultJson)).toBe(false);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([[41_000, true, "operator"], [50_000, false, "operator"], [41_000, false, "shutdown"], [41_000, false, "lease loss"], [41_000, false, "shutdown or bulk stop during operator stop"]] as const)("waits for a stopped run that completes after %s ms: proof %s (%s)", async (completesAfterMs, proven, stop) => {
+    hermesOperatorStopGraceMs.value = (await vi.importActual<typeof import("../shared/constants.js")>("../shared/constants.js")).OPERATOR_STOP_GRACE_MS;
+    const controller = new AbortController();
+    let createCalls = 0;
+    let stoppedAt = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        createCalls += 1;
+        return new Response(JSON.stringify({ run_id: "run-slow-close", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) return new Promise<Response>(() => {});
+      if (url.endsWith("/stop")) {
+        stoppedAt = Date.now();
+        return new Response(JSON.stringify({ status: "stopping" }), { status: 200 });
+      }
+      const closed = init?.method === "GET" && stoppedAt > 0 && Date.now() - stoppedAt >= completesAfterMs;
+      return new Response(JSON.stringify({ status: closed ? "completed" : "running" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const ctx = makeCtx({ apiBaseUrl: "http://127.0.0.1:8642", apiKey: "test-key", timeoutSec: 600 });
+    const settleSoon = new AbortController();
+    ctx.signal = controller.signal;
+    ctx.settleSoonSignal = settleSoon.signal;
+    ctx.onCancellationReady = vi.fn(async () => undefined);
+    try {
+      const execution = execute(ctx);
+      await vi.waitFor(() => expect(createCalls).toBe(1));
+      vi.useFakeTimers();
+      if (stop === "shutdown") settleSoon.abort();
+      controller.abort(stop.includes("operator") ? operatorStopAbortReason("Stopped by a person") : new Error(stop));
+      let settled = false;
+      void execution.then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(settled).toBe(!stop.includes("operator"));
+      if (stop === "shutdown or bulk stop during operator stop") settleSoon.abort();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(settled).toBe(stop !== "operator");
+      await vi.advanceTimersByTimeAsync(95_000);
+      const result = await execution;
+      expect(result.errorCode).toBe("cancelled");
+      expect(hasHermesGatewayTerminalStopProof(result.resultJson)).toBe(proven);
+      if (proven) expect(result.resultJson).toMatchObject({ status: "completed", executionCancellation: { state: "acknowledged" } });
+      else expect(result.resultJson).not.toHaveProperty("executionCancellation");
+    } finally {
+      hermesOperatorStopGraceMs.value = undefined;
+      vi.useRealTimers();
+    }
+  });
+
+  it("counts the operator stop wait from the Stop when run creation is slow", async () => {
+    hermesOperatorStopGraceMs.value = 45_000;
+    const controller = new AbortController();
+    let finishCreate: (() => void) | undefined;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs")) {
+        await new Promise<void>((resolve) => { finishCreate = resolve; });
+        return new Response(JSON.stringify({ run_id: "run-slow-create", status: "started" }), { status: 200 });
+      }
+      if (url.endsWith("/events")) return new Promise<Response>(() => {});
+      return new Response(JSON.stringify({ status: url.endsWith("/stop") ? "stopping" : "running" }), { status: 200 });
+    }));
+    const ctx = makeCtx({ apiBaseUrl: "http://127.0.0.1:8642", apiKey: "test-key", timeoutSec: 600 });
+    ctx.signal = controller.signal;
+    ctx.onCancellationReady = vi.fn(async () => undefined);
+    try {
+      const execution = execute(ctx);
+      await vi.waitFor(() => expect(finishCreate).toBeDefined());
+      vi.useFakeTimers();
+      controller.abort(operatorStopAbortReason("Stopped by a person"));
+      let settled = false;
+      void execution.then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(20_000);
+      finishCreate!();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(settled).toBe(true);
+      expect((await execution).resultJson).not.toHaveProperty("executionCancellation");
+    } finally {
+      hermesOperatorStopGraceMs.value = undefined;
       vi.useRealTimers();
     }
   });

@@ -36,6 +36,7 @@ import { getExecutionBlocker } from "./execution-blocker.js";
 import { createDurableChatWakeupRequest } from "./durable-chat-wakeup.js";
 import { recordNativeFinalizationFailure } from "./native-runtime/native-run-finalizer.js";
 import { requestTaskRetry } from "./task-retry.js";
+import { queueResolvedInteractionContinuationWakeup } from "./issue-interaction-continuation.js";
 import type { AdapterExecutionContext } from "@paperclipai/adapter-utils";
 import { execute as executeHermesGateway } from "@paperclipai/hermes-paperclip-adapter/gateway/server";
 const externalUrl = resolveExternalTestDatabaseUrl("PAPERCLIP_CONTINUATION_TEST_DATABASE_URL");
@@ -812,6 +813,56 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     const result = await heartbeatService(db).triggerIssueMonitor(f.issueId, { now: new Date() });
 
     expect(result).toMatchObject({ outcome: "skipped", reason: "execution_reconciliation_required" });
+  });
+
+  async function insertLaterHermesRun(f: Awaited<ReturnType<typeof seed>>, status: "succeeded" | "failed") {
+    const at = new Date("2026-09-11T10:10:00Z");
+    await db.update(heartbeatRuns).set({ createdAt: new Date("2026-09-11T09:50:00Z") }).where(eq(heartbeatRuns.id, f.sourceRunId));
+    await db.insert(heartbeatRuns).values({ companyId: f.companyId, agentId: f.agentId, issueId: f.issueId,
+      runtimeMode: "legacy", status, runnerProfileJson: { adapterDispatch: { adapterType: "hermes_gateway" } },
+      resultJson: { status: status === "succeeded" ? "completed" : "failed" }, contextSnapshot: { issueId: f.issueId },
+      createdAt: at, startedAt: at, finishedAt: new Date("2026-09-11T10:12:00Z") });
+  }
+
+  it.each([
+    { accepted: "after", retry: "succeeded", delivered: true },
+    { accepted: "before", retry: "succeeded", delivered: true },
+    { accepted: "after", retry: "failed", delivered: false },
+  ] as const)("a card accepted $accepted a $retry Retry behind a resolved Hermes no-replay hold is delivered: $delivered", async ({ accepted, retry, delivered }) => {
+    const f = await seedResolvedHermesReplayHold();
+    await db.update(issues).set({ status: "in_review" }).where(eq(issues.id, f.issueId));
+    await db.update(issueRecoveryActions).set({ resolvedAt: new Date("2026-09-11T10:01:00Z") })
+      .where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
+    if (accepted === "after") await insertLaterHermesRun(f, retry);
+    const [card] = await db.insert(issueThreadInteractions).values({ companyId: f.companyId, issueId: f.issueId,
+      kind: "request_confirmation", status: "accepted", continuationPolicy: "wake_assignee_on_accept",
+      payload: { version: 1, prompt: "Promote?" }, result: { version: 1, outcome: "accepted" },
+      createdByAgentId: f.agentId, resolvedByUserId: f.actorId, resolvedAt: new Date() }).returning();
+    const heartbeat = heartbeatService(db);
+    await queueResolvedInteractionContinuationWakeup({ db, heartbeat, interaction: card,
+      issue: { id: f.issueId, companyId: f.companyId, assigneeAgentId: f.agentId, status: "todo" },
+      actor: { actorType: "user", actorId: f.actorId }, source: "test" });
+    const receipt = async () => {
+      const rows = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, f.companyId));
+      expect(rows).toHaveLength(1);
+      return rows[0];
+    };
+    if (accepted === "before") {
+      expect(await receipt()).toMatchObject({ status: "deferred_issue_execution", runId: null });
+      await insertLaterHermesRun(f, retry);
+    }
+    if (accepted === "before" || !delivered) await heartbeat.resumeDeferredExecutionReceipts({ companyId: f.companyId });
+    if (delivered) expect(await receipt()).toMatchObject({ runId: expect.any(String) });
+    else expect(await receipt()).toMatchObject({ status: "deferred_issue_execution", runId: null });
+  });
+
+  it("fires a task monitor once a later Hermes run succeeds after a resolved no-replay hold", async () => {
+    const f = await seedResolvedHermesReplayHold();
+    await db.update(issueRecoveryActions).set({ resolvedAt: new Date("2026-09-11T10:01:00Z") })
+      .where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
+    await insertLaterHermesRun(f, "succeeded");
+    await db.update(issues).set({ monitorNextCheckAt: new Date(Date.now() + 60_000) }).where(eq(issues.id, f.issueId));
+    expect(await heartbeatService(db).triggerIssueMonitor(f.issueId, { now: new Date() })).toMatchObject({ outcome: "triggered" });
   });
 
   it("keeps person input behind an active Hermes no-replay hold", async () => {
