@@ -549,6 +549,24 @@ and `server/src/services/native-runtime/paperclip-control-plane-port.test.ts`.
 Not an upstreaming candidate in this exact form because the remediation names
 the fork's card.py BLUF contract.
 
+### `interrupt-keeps-session`: Interrupt keeps the saved session of a stopped legacy run.
+
+When a run ends after Interrupt, ordinary promotion and the queued-Interrupt
+path race to deliver the message. In the second path, `settledUserTurn` in
+`admitExplicitNativeContinuation`
+(`server/src/services/explicit-native-continuation.ts`) must leave session
+selection to the normal wake when the stop is acknowledged and no hold remains.
+Otherwise the follow-up is treated as a recovery and starts a new session.
+The Interrupt route saves `targetRunId` only for Paperclip Runner queues, so a
+run without a saved target is matched by its own receipt: the same queue, task
+and person (`matchesInterruptReceipt`). When a target was saved, it must also
+name that run. Don't save a target for every adapter instead: a target turns
+the physical stop gates back on for resolved Hermes no-replay holds (see
+`verified-person-wakes`) and can leave messages held. Upstream has no such
+check. Candidate for upstreaming.
+Regression coverage: `server/src/services/explicit-native-continuation.test.ts`
+and `tests/e2e/acp-stop-continuation.spec.ts`.
+
 ### `merge-event-settlement`: Signed GitHub merge deliveries withdraw targeted cards after dispatch.
 In `server/src/services/routines.ts`, keep the configured github_hmac trigger
 gate and call `settleMergeCards` only after the webhook run commits. Keep strict

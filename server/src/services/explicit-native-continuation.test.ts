@@ -937,9 +937,16 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     await db.delete(environmentLeases).where(eq(environmentLeases.id, lease.id));
   });
 
-  it.each(["operator", "queued_message"])("keeps ordinary session selection after an acknowledged legacy Stop (%s)", async source => {
+  // The Interrupt route saves targetRunId only for Paperclip Runner queues.
+  it.each([
+    { name: "operator", source: "operator", targeted: false, receipt: null, keeps: true },
+    { name: "queued_message", source: "queued_message", targeted: true, receipt: {}, keeps: true },
+    { name: "queued_message, no saved target", source: "queued_message", targeted: false, receipt: {}, keeps: true },
+    { name: "another queue's Interrupt", source: "queued_message", targeted: false, receipt: { queuedCommentInterruptQueueId: randomUUID() }, keeps: false },
+    { name: "another person's Interrupt", source: "queued_message", targeted: false, receipt: { interruptedByActorId: "another-user" }, keeps: false },
+    { name: "another task's Interrupt", source: "queued_message", targeted: false, receipt: { interruptedIssueId: randomUUID() }, keeps: false },
+  ])("keeps ordinary session selection only after this user's acknowledged legacy Stop ($name)", async ({ source, targeted, receipt, keeps }) => {
     const f = await seed(), queueId = randomUUID();
-    const targetRunId = source === "queued_message" ? f.sourceRunId : null;
     await db.update(agents).set({ adapterType: "claude_local" }).where(eq(agents.id, f.agentId));
     await db.delete(nativeRunFinalizations).where(eq(nativeRunFinalizations.runId, f.sourceRunId));
     await db.delete(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
@@ -949,20 +956,25 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
       resultJson: {
         cancellation: { source, expected: true, initiator: { type: "user", id: f.actorId },
           reason: "Stop", recordedAt: "2026-09-11T09:30:00Z" },
-        ...(targetRunId ? { queuedCommentInterruptQueueId: queueId, operatorInterrupted: true,
+        ...(receipt ? { queuedCommentInterruptQueueId: queueId, operatorInterrupted: true,
           interruptionSource: "issue_comment_interrupt", interruptedIssueId: f.issueId,
-          interruptedByActorType: "user", interruptedByActorId: f.actorId } : {}),
+          interruptedByActorType: "user", interruptedByActorId: f.actorId, ...receipt } : {}),
         executionCancellation: { state: "acknowledged", forced: false },
       },
     }).where(eq(heartbeatRuns.id, f.sourceRunId));
     await db.insert(agentWakeupRequests).values({ id: queueId, companyId: f.companyId, agentId: f.agentId,
       source: "automation", reason: "issue_commented", status: "deferred_issue_execution",
       payload: { issueId: f.issueId, commentId: f.commentId, _paperclipWakeContext: { wakeCommentIds: [f.commentId] },
-        queuedCommentInterrupt: { actorId: f.actorId, requestedAt: new Date().toISOString(), targetRunId } },
+        queuedCommentInterrupt: { actorId: f.actorId, requestedAt: new Date().toISOString(),
+          ...(targeted ? { targetRunId: f.sourceRunId } : {}) } },
     });
     const blocked: string[] = [];
     const admit = () => db.transaction(tx => admitExplicitNativeContinuation({ ...f, db: tx as unknown as Db,
       queuedCommentInterruptId: queueId, dryRun: true, onBlocked: reason => blocked.push(reason) }));
+    if (!keeps) {
+      expect(await admit()).toMatchObject({ previousRunId: f.sourceRunId, queuedCommentInterruptId: queueId });
+      return;
+    }
     expect(await admit()).toBeNull();
     expect(blocked).toEqual([]);
     expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
