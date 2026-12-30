@@ -1,3 +1,4 @@
+import { isOperatorStopAbort } from "@paperclipai/adapter-utils/operator-stop-abort";
 import { randomUUID } from "node:crypto";
 import type { Db } from "@paperclipai/db";
 import { agents, agentWakeupRequests, companies, environmentLeases, environments, heartbeatRunEvents, heartbeatRuns, issueComments, issues, nativeRunFinalizations } from "@paperclipai/db";
@@ -1009,6 +1010,48 @@ describe.skipIf(!runControlPostgresSupport.supported)("heartbeat run-control dat
     return { run, control };
   }
 
+  it.each([
+    ["a Stop that asks for it", true, { waitForSlowStop: true }],
+    ["a person's Stop that does not ask for it", false, { resultJson: { cancelledByActorType: "user", cancelledByUserId: "user-1" } }],
+    ["an emergency Stop", false, { errorCode: "company_emergency_stop" }],
+    ["a system Stop", false, { resultJson: { cancelledByActorType: "system" } }],
+  ] as const)("marks the adapter abort of %s: longer wait %s", async (_name, longWait, options) => {
+    const { run, control } = await ownedAdapterRun();
+    const deps = callbacks(db);
+    deps.activeRunExecutions.add(run.id);
+    try {
+      vi.mocked(waitForAdapterStop).mockImplementationOnce(async () => {
+        throw new AdapterStopTimeoutError(60_000, { runId: run.id });
+      });
+      await createHeartbeatRunControl(db, deps).cancelRunInternal(run.id, "Stop", options).catch(() => undefined);
+      expect(control.controller.signal.aborted).toBe(true);
+      expect(isOperatorStopAbort(control.controller.signal)).toBe(longWait);
+      expect(control.settleSoon.signal.aborted).toBe(!longWait);
+    } finally {
+      control.finish();
+      adapterExecutionControls.delete(run.id);
+    }
+  });
+
+  it("lets an emergency Stop shorten the wait of a person's pending Stop", async () => {
+    const { run, control } = await ownedAdapterRun();
+    const deps = callbacks(db);
+    deps.activeRunExecutions.add(run.id);
+    try {
+      const pending = new AdapterStopTimeoutError(60_000, { runId: run.id });
+      vi.mocked(waitForAdapterStop).mockRejectedValueOnce(pending).mockRejectedValueOnce(pending);
+      const runControl = createHeartbeatRunControl(db, deps);
+      await runControl.cancelRunInternal(run.id, "Stop", { waitForSlowStop: true }).catch(() => undefined);
+      expect(isOperatorStopAbort(control.controller.signal)).toBe(true);
+      expect(control.settleSoon.signal.aborted).toBe(false);
+      await runControl.cancelRunInternal(run.id, "Emergency", { errorCode: "company_emergency_stop" }).catch(() => undefined);
+      expect(control.settleSoon.signal.aborted).toBe(true);
+    } finally {
+      control.finish();
+      adapterExecutionControls.delete(run.id);
+    }
+  });
+
   it("answers an owned adapter Stop that is still settling with a pending conflict", async () => {
     const { run, control } = await ownedAdapterRun();
     const deps = callbacks(db);
@@ -1027,7 +1070,6 @@ describe.skipIf(!runControlPostgresSupport.supported)("heartbeat run-control dat
         message: "Execution is still stopping; termination has not been verified.",
         details: { code: "adapter_stop_pending", runId: run.id },
       });
-      expect(control.controller.signal.aborted).toBe(true);
       // Only a Stop that never settles is reported, from the same execution.
       expect(reportAdapterStopIfUnsettled).toHaveBeenCalledWith(control.settled, captureException,
         expect.objectContaining({ runId: run.id, adapterType: "codex_local", runtimeMode: "legacy", abortRequested: true }), control,

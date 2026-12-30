@@ -1,3 +1,4 @@
+import { operatorStopAbortReason } from "@paperclipai/adapter-utils/operator-stop-abort";
 import { textAsUuid } from "../../database-id-filter.js";
 import { preparedStatement } from "../prepared-statements.js";
 import { writeDeferredExecutionWait } from "../deferred-execution-wait.js";
@@ -324,6 +325,7 @@ export type PeerRunControlMessage =
       errorCode?: string;
       cancellationRequestId?: string;
       terminationGraceMs?: number;
+      waitForSlowStop?: boolean;
     }
   | {
       action: "steer";
@@ -424,6 +426,7 @@ function parsePeerRunControlMessage(payload: unknown): PeerRunControlMessage | n
       ...(errorCode ? { errorCode } : {}),
       ...(cancellationRequestId ? { cancellationRequestId } : {}),
       ...(terminationGraceMs !== undefined ? { terminationGraceMs } : {}),
+      ...(record.waitForSlowStop === true ? { waitForSlowStop: true } : {}),
     };
   }
   if (action === "steer") {
@@ -589,12 +592,15 @@ export function registerPeerRunControlHandler(
       };
     }
 
-    const abortedPreparation = abortRunPreparation(message.runId, message.reason);
+    // Preparation and adapter share one controller, so both need the same reason.
+    const abortReason = stopAbortReason(message.reason, message.waitForSlowStop);
+    const abortedPreparation = abortRunPreparation(message.runId, abortReason);
 
     let abortedAdapter = false;
     const control = adapterExecutionControls.get(message.runId);
+    if (control && !message.waitForSlowStop) control.settleSoon.abort();
     if (control && !control.controller.signal.aborted) {
-      control.controller.abort(new Error(message.reason));
+      control.controller.abort(abortReason);
       abortedAdapter = true;
     }
 
@@ -742,6 +748,10 @@ export async function steerRunViaPeer(
   }
 }
 
+function stopAbortReason(reason: string, waitForSlowStop: boolean | undefined): Error {
+  return waitForSlowStop ? operatorStopAbortReason(reason) : new Error(reason);
+}
+
 export type CancelRunOptions = {
     /** Cancel only the run in the state the caller authorized. */
     expectedStatus?: "scheduled_retry" | "running";
@@ -755,6 +765,10 @@ export type CancelRunOptions = {
     eventPayload?: Record<string, unknown>;
     /** Per-call graceful process shutdown window, bounded to a safe range. */
     terminationGraceMs?: number;
+    /** Let the adapter wait longer for stop proof. Set it only where a person waits
+     * on the Stop of one run. A caller that stops several runs in turn must not set
+     * it, because each slow run would delay the next. */
+    waitForSlowStop?: boolean;
     /** Caller is immediately scheduling an explicit successor path. */
     suppressImmediateRecovery?: boolean;
     /** Settle a durable Stop. Only a fresh executor that exited before dispatch
@@ -2051,6 +2065,7 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
             errorCode,
             ...(options.cancellationRequestId ? { cancellationRequestId: options.cancellationRequestId } : {}),
             ...(options.terminationGraceMs !== undefined ? { terminationGraceMs: options.terminationGraceMs } : {}),
+            ...(options.waitForSlowStop ? { waitForSlowStop: true } : {}),
           },
           { peerIpc: dependencies.options.peerIpc, localBootId },
         ).catch((err) => {
@@ -2114,7 +2129,9 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
                   eq(heartbeatRuns.status, "running"),
                 ),
               );
-            control.controller.abort(new Error(reason));
+            // Bulk stops cancel runs in turn, so an earlier, slower Stop must not hold them up.
+            if (!options.waitForSlowStop) control.settleSoon.abort();
+            control.controller.abort(stopAbortReason(reason, options.waitForSlowStop));
           }
           let terminationSettled = false;
           try {

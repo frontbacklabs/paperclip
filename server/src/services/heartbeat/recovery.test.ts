@@ -1,3 +1,4 @@
+import { isOperatorStopAbort, operatorStopAbortReason } from "@paperclipai/adapter-utils/operator-stop-abort";
 import { retireInheritedRemoteRunnerIdentity } from "../native-runtime/native-inherited-runner-retry.js";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
@@ -1058,6 +1059,24 @@ describePostgres("heartbeat recovery module ownership", () => {
     }
   });
 
+  it.each([["a full drain", null], ["an empty selective drain", []]] as const)(
+    "shortens a relayed Stop whose run is already cancelled during %s", async (_name, runIds) => {
+      const run = await seedRun();
+      await db.update(heartbeatRuns).set({ status: "cancelled" }).where(eq(heartbeatRuns.id, run.id));
+      const control = createAdapterExecutionControl();
+      adapterExecutionControls.set(run.id, control);
+      control.controller.abort(operatorStopAbortReason("Stopped by a person"));
+      try {
+        const drain = await createHeartbeatRecovery(db, callbacks(db)).drainRunningRunsForShutdown("SIGTERM", new Date(), runIds);
+        expect(drain.interruptedRunIds).not.toContain(run.id);
+        expect(control.settleSoon.signal.aborted).toBe(true);
+      } finally {
+        control.finish();
+        adapterExecutionControls.delete(run.id);
+        await db.delete(heartbeatRuns).where(eq(heartbeatRuns.id, run.id));
+      }
+    });
+
   it("starts all owned shutdown cancellations within one settlement window", async () => {
     const runs = await Promise.all([seedRun(), seedRun()]);
     const controls = runs.map(run => {
@@ -1068,8 +1087,12 @@ describePostgres("heartbeat recovery module ownership", () => {
       const [updated] = await db.update(heartbeatRuns).set({ ...patch, status }).where(eq(heartbeatRuns.id, id)).returning();
       return { updated: true, run: updated };
     });
+    // A pending Stop already aborted this run, so only the settle-soon signal can reach it.
+    controls[0]!.controller.abort(operatorStopAbortReason("Stopped by a person"));
     const drain = createHeartbeatRecovery(db, deps).drainRunningRunsForShutdown("SIGTERM", new Date(), runs.map(run => run.id));
     try {
+      await vi.waitFor(() => expect(controls.every(control => control.settleSoon.signal.aborted)).toBe(true));
+      expect(isOperatorStopAbort(controls[1]!.controller.signal)).toBe(false);
       await vi.waitFor(() => expect(controls.every(control => control.controller.signal.aborted)).toBe(true));
       expect(deps.releaseEnvironmentLeasesForRun).not.toHaveBeenCalled();
     } finally {

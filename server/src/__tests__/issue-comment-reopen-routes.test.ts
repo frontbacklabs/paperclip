@@ -3138,6 +3138,7 @@ describe("issue comment reopen routes", () => {
       "Interrupted by a user comment",
       expect.objectContaining({
         errorCode: "operator_interrupted",
+        waitForSlowStop: true,
         resultJson: expect.objectContaining({
           operatorInterrupted: true,
           interruptionSource: "issue_comment_interrupt",
