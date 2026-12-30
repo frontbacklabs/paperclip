@@ -31,6 +31,7 @@ import { unionAll } from "drizzle-orm/pg-core";
 
 import {
   canonicalTeamsThreadId,
+  externalThreadIdentityCondition,
 } from "../../chat-control-chronology.js";
 
 import type { Db } from "@paperclipai/db";
