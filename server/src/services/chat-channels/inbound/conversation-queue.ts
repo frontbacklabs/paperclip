@@ -31,6 +31,7 @@ import { unionAll } from "drizzle-orm/pg-core";
 
 import {
   canonicalTeamsThreadId,
+  externalThreadIdentityCondition,
 } from "../../chat-control-chronology.js";
 
 import type { Db } from "@paperclipai/db";
@@ -356,6 +357,44 @@ export function createChatConversationDeliveryQueue(db: Db, options: Conversatio
         providerEventId: targetProviderEventId,
       })
       .then((rows) => rows[0] ?? candidate);
+  }
+
+  /**
+   * True when an open message that addresses the agent is queued behind this
+   * delivery and none is queued ahead of it. The caller then has no reason to
+   * keep an unaddressed reply at the head of the queue: the later message
+   * starts the task itself. An addressed message that sorts earlier is the
+   * delayed root the reply is waiting for, so it never counts as "later".
+   */
+  async function laterAddressedDeliveryIsWaiting(
+    endpointId: string,
+    threadId: string,
+    deliveryId: string,
+  ): Promise<boolean> {
+    const rows = await db
+      .select({
+        id: chatDeliveries.id,
+        addressed: sql<boolean>`(
+          coalesce(${chatDeliveries.normalizedEvent}->>'trigger', '') in ('mention', 'direct_message')
+          or coalesce(${chatDeliveries.normalizedEvent}->'message'->>'mentionedBot', '') = 'true'
+        )`,
+      })
+      .from(chatDeliveries)
+      .where(
+        and(
+          eq(chatDeliveries.endpointId, endpointId),
+          inArray(chatDeliveries.state, ["received", "retry", "processing"]),
+          inArray(chatDeliveries.eventKind, ["message", "mention", "direct_message"]),
+          externalThreadIdentityCondition(
+            sql<string>`${chatDeliveries.normalizedEvent}->'conversation'->>'externalThreadId'`,
+            threadId,
+          ),
+        ),
+      )
+      .orderBy(...conversationDeliveryOrder());
+    const position = rows.findIndex((row) => row.id === deliveryId);
+    const firstAddressed = rows.findIndex((row) => row.addressed);
+    return position !== -1 && firstAddressed > position;
   }
 
   async function acquireConversationDeliveryLease(input: {
@@ -928,5 +967,5 @@ export function createChatConversationDeliveryQueue(db: Db, options: Conversatio
     }
     return next;
   }
-  return { drainConversationDeliveries, nextInboundDeliveryAt };
+  return { drainConversationDeliveries, laterAddressedDeliveryIsWaiting, nextInboundDeliveryAt };
 }

@@ -315,6 +315,10 @@ const DELIVERY_LEASE_TTL_MS = 90_000;
 const DELIVERY_DRAIN_LIMIT = 100;
 const ORPHAN_FOLLOW_UP_GRACE_MS = 5_000;
 const ORPHAN_FOLLOW_UP_MAX_ATTEMPTS = 12;
+// Measured from receipt, so replies queued behind one another share one window
+// instead of each starting a new one when it reaches the head of the queue.
+const ORPHAN_FOLLOW_UP_RETENTION_MS =
+  ORPHAN_FOLLOW_UP_GRACE_MS * ORPHAN_FOLLOW_UP_MAX_ATTEMPTS;
 const PUBLICATION_ENDPOINT_CONCURRENCY = 4;
 
 
@@ -2057,16 +2061,24 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
         !addressed &&
         existingConversation === null &&
         activeDelivery.attempts <= ORPHAN_FOLLOW_UP_MAX_ATTEMPTS &&
+        Date.now() - activeDelivery.receivedAt.getTime() <
+          ORPHAN_FOLLOW_UP_RETENTION_MS &&
         endpointAllowed &&
         principalAllowed &&
-        (destinationAllowed || setupDestinationCanBeEnabledByEarlierMention)
+        (destinationAllowed || setupDestinationCanBeEnabledByEarlierMention) &&
+        !(await laterAddressedDeliveryIsWaiting(
+          endpoint.id,
+          thread.id,
+          activeDelivery.id,
+        ))
       ) {
         // GitHub, Slack, and Teams can deliver a thread reply before the older
         // root callback that creates its Paperclip task. Keep this exact
         // delivery for a bounded minute, without admitting or waking it, so
         // the durable thread drain can sort again if a delayed root arrives.
         // A standalone unaddressed message is filtered after the bounded
-        // retention window.
+        // retention window, or as soon as a later message that addresses the
+        // agent is waiting behind it.
         await db.transaction(async (tx) => {
           await notifyChatDeliveryWork(tx);
           return tx
@@ -3046,6 +3058,10 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
   }
   async function drainConversationDeliveries(...args: Parameters<ReturnType<typeof createChatConversationDeliveryQueue>["drainConversationDeliveries"]>) {
     return conversationDeliveryQueue.drainConversationDeliveries(...args);
+  }
+
+  async function laterAddressedDeliveryIsWaiting(...args: Parameters<ReturnType<typeof createChatConversationDeliveryQueue>["laterAddressedDeliveryIsWaiting"]>) {
+    return conversationDeliveryQueue.laterAddressedDeliveryIsWaiting(...args);
   }
 
   async function handleSdkMessage(
