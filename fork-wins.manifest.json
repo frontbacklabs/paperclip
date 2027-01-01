@@ -945,6 +945,29 @@
     }
   },
   {
+    "id": "question-pasted-images",
+    "title": "Upload inline clipboard images before sending question answers.",
+    "files": {
+      "ui/src/components/task-chat/question-images.ts": [
+        "inlineImages(text).reverse()",
+        "uploadOnce(src, () => clipboardImage(src))"
+      ],
+      "ui/src/components/task-chat/QuestionForm.tsx": [
+        "images.prepare(answer.text, imageUploadHandler)",
+        "images.prepare(answer.customText, imageUploadHandler)"
+      ],
+      "ui/src/components/task-chat/InteractionQuestionForm.tsx": [
+        "askUserQuestionsAnswerSchema.shape.otherText.safeParse"
+      ]
+    },
+    "tests": {
+      "ui/src/components/task-chat/question-images.test.ts": [
+        "uploads rich clipboard images before validating the written answer",
+        "keeps the draft retryable when the attachment is rejected"
+      ]
+    }
+  },
+  {
     "id": "recovery-action-index",
     "title": "Keep recovery action lookups fast across all run statuses.",
     "files": {

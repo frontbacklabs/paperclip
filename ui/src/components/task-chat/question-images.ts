@@ -1,3 +1,4 @@
+import { fromMarkdown } from "mdast-util-from-markdown";
 import { issuesApi } from "@/api/issues";
 import { errorStatus } from "@/api/errors";
 import { clearStagedIssueFiles, readStagedIssueFiles, writeStagedIssueFiles } from "@/lib/staged-issue-files";
@@ -5,6 +6,53 @@ import { createUuid } from "@/lib/uuid";
 
 const localImage = /paperclip-question-image:([0-9a-f-]{36})/g;
 type Upload = (file: File) => Promise<string>;
+
+// Mixed HTML/file pastes bypass MDXEditor's file handler. It exports Markdown
+// images, or <img> for resized images. Edit only those source ranges so code
+// examples, links and surrounding text survive the round trip verbatim.
+function inlineImages(text: string) {
+  const images: { start: number; src: string }[] = [];
+  if (!/data:image\//i.test(text)) return images;
+  type Node = ReturnType<typeof fromMarkdown>["children"][number];
+  function visit(node: Node) {
+    if ("children" in node) {
+      node.children.forEach(visit);
+      return;
+    }
+    const start = node.position?.start.offset;
+    if (start == null) return;
+    if (node.type !== "image" && node.type !== "html") return;
+    const source = text.slice(start, node.position?.end.offset);
+    if (node.type === "image") {
+      if (!/^data:image\//i.test(node.url)) return;
+      const offset = source.indexOf(node.url, source.indexOf("]("));
+      if (offset >= 0) images.push({ start: start + offset, src: node.url });
+      return;
+    }
+    if (!/^<img\s/i.test(source)) return;
+    for (const match of source.matchAll(/<img\b[^>]*?\ssrc="(data:image\/[^"]+)"/gi)) {
+      const src = match[1]!;
+      images.push({ start: start + match.index + match[0].lastIndexOf(src), src });
+    }
+  }
+  fromMarkdown(text).children.forEach(visit);
+  return images;
+}
+
+function clipboardImage(src: string) {
+  const header = /^data:(image\/[\w.+-]+);base64,/i.exec(src);
+  if (header && src.length > header[0].length) {
+    try {
+      const binary = atob(src.slice(header[0].length));
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      return new File([bytes], "pasted-image", { type: header[1] });
+    } catch {
+      // Keep the draft available for correction.
+    }
+  }
+  throw new Error("Cannot read the pasted image. Remove it and attach the image file instead.");
+}
 
 export function questionImages(requestId: string) {
   const key = `paperclip:question-images:${requestId}`;
@@ -33,14 +81,23 @@ export function questionImages(requestId: string) {
     });
   }
   async function prepare(text: string, upload?: Upload) {
-    for (const [token, id] of text.matchAll(localImage)) {
-      let url = uploaded.get(id!);
+    async function uploadOnce(id: string, file: () => File | Promise<File>) {
+      let url = uploaded.get(id);
       if (!url) {
         if (!upload) throw new Error("Image uploads are unavailable.");
-        url = await upload(await read(id!));
-        uploaded.set(id!, url);
+        url = await upload(await file());
+        if (!url || /^data:/i.test(url)) throw new Error("The image upload returned no attachment link. Try again.");
+        uploaded.set(id, url);
       }
-      text = text.replaceAll(token!, () => url!);
+      return url;
+    }
+    for (const [token, id] of text.matchAll(localImage)) {
+      const url = await uploadOnce(id!, () => read(id!));
+      text = text.replaceAll(token!, () => url);
+    }
+    for (const { start, src } of inlineImages(text).reverse()) {
+      const url = await uploadOnce(src, () => clipboardImage(src));
+      text = text.slice(0, start) + url + text.slice(start + src.length);
     }
     return text;
   }

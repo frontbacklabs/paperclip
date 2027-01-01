@@ -1,4 +1,5 @@
-import { onboardingWelcomeQuestionPayload, type AskUserQuestionsAnswer, type AskUserQuestionsInteraction } from "@paperclipai/shared";
+import { askUserQuestionsAnswerSchema, onboardingWelcomeQuestionPayload, type AskUserQuestionsAnswer, type AskUserQuestionsInteraction } from "@paperclipai/shared";
+import { errorStatus } from "@/api/errors";
 import { isOnboardingWelcomeChoice } from "@/lib/onboarding-chat";
 import { QuestionForm, type QuestionFormProps } from "./QuestionForm";
 
@@ -77,6 +78,13 @@ export function InteractionQuestionForm({
           await onSubmitInteractionAnswers?.(interaction, answers);
         } catch (error) {
           if (error instanceof DOMException && error.name === "AbortError") throw error;
+          if (errorStatus(error) === 400) {
+            const tooLong = answers.findIndex(answer =>
+              !askUserQuestionsAnswerSchema.shape.otherText.safeParse(answer.otherText).success);
+            if (tooLong >= 0) {
+              throw new Error(`Question ${tooLong + 1}: Shorten your answer to 100,000 characters or fewer, including image links.`, { cause: error });
+            }
+          }
           throw new Error(errorMessage(error), { cause: error });
         }
       }}

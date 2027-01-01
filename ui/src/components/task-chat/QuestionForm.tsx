@@ -444,9 +444,20 @@ function QuestionFormForRequest({
     try {
       await images.send(async () => {
         const prepared = structuredClone(responseAnswers);
-        for (const answer of Object.values(prepared)) {
-          if (answer.text) answer.text = await images.prepare(answer.text, imageUploadHandler);
-          if (answer.customText) answer.customText = await images.prepare(answer.customText, imageUploadHandler);
+        for (const [id, answer] of Object.entries(prepared)) {
+          const index = questionSet.questions.findIndex(candidate => candidate.id === id);
+          const field = questionSet.questions[index] ?? inlineTextOption?.followUp;
+          // Constrained inputs are literal textareas, never rich image editors.
+          if (field && hasTextConstraints(field)) continue;
+          try {
+            if (answer.text) answer.text = await images.prepare(answer.text, imageUploadHandler);
+            if (answer.customText) answer.customText = await images.prepare(answer.customText, imageUploadHandler);
+          } catch (cause) {
+            if (index < 0 || (cause instanceof DOMException && cause.name === "AbortError")) throw cause;
+            setPage(index);
+            const reason = cause instanceof Error ? cause.message : "Attach the image again and retry.";
+            throw new Error(`Question ${index + 1}: ${reason}`, { cause });
+          }
         }
         return { schema: "paperclip.question_response.v1" as const, answers: prepared };
       }, onSubmit);
