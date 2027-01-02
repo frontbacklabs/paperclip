@@ -1,4 +1,4 @@
-import { companyForPrefix } from "./issue-prefix-aliases";
+import { companyForPrefix } from "./issue-prefix-aliases.js";
 type OnboardingRouteCompany = {
   id: string;
   issuePrefix: string;
