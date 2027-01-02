@@ -535,6 +535,13 @@ autolinking tests in
 This divergence is frontbacklabs-specific and is not a candidate for
 upstreaming.
 
+### `prefix-rekey-rehearsal`: Preserve the disposable prefix change and reversal test.
+Keep the private cluster boundary in `server/scripts/prefix-rekey/rehearse.sh`
+and the restore check, company lock and blocked service writer in
+`server/scripts/prefix-rekey/rehearse.mts`. Losing this coverage could allow
+counter drift or a partial reversal after new issues arrive. Keep the manual
+drain and recovery procedure with the fixture. Candidate for upstreaming.
+
 ### `provider-quota-backoff`: Provider-quota failures use persisted errorFamily and per-issue exponential backoff.
 _Formerly rule 15._
 `classifyTerminalFailure` and `parseProviderQuotaResetNotBefore` in
