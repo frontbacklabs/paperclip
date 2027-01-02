@@ -93,7 +93,7 @@ export async function loadRunBoundIssue(
   if (!reference) return null;
   const condition = isUuidLike(reference)
     ? eq(issues.id, reference)
-    : issueKeyCondition(reference);
+    : issueKeyCondition(reference, eq(issues.identifier, reference));
   const [issue] = await db
     .select()
     .from(issues)

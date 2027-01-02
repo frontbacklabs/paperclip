@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PgDialect } from "drizzle-orm/pg-core";
-import { issueKeyCondition, issuePrefixBinding, reservedIssuePrefix, resolvedIssueKeys } from "./issue-prefix-aliases.js";
+import { boundSearchCondition, issueKeyCondition, issuePrefixBinding, reservedIssuePrefix, resolvedIssueKeys } from "./issue-prefix-aliases.js";
 import { pickAvailableIssuePrefix } from "./issue-prefix.js";
 
 const company = "11111111-1111-4111-8111-111111111111";
@@ -34,6 +34,8 @@ describe("issue prefix binding", () => {
     expect(condition("aaa-42")).toEqual(condition("BBB-42"));
     for (const key of ["AAA-0", "AAA-01", "AAA--3", "BBB-2147483648", "BBB-1x"]) {
       expect(condition(key).sql).toBe("false");
+      expect(new PgDialect().sqlToQuery(boundSearchCondition(key)!).sql).toBe("false");
     }
+    expect(boundSearchCondition("LEG-aBc123")).toBeUndefined();
   });
 });

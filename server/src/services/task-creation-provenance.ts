@@ -1,4 +1,4 @@
-import { issueKeysCondition, resolvedIssueKeys } from "./issue-prefix-aliases.js";
+import { issueKeysCondition, normalizeBoundIssueKey, resolvedIssueKeys } from "./issue-prefix-aliases.js";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { activityLog, agents, heartbeatRuns, issues, projects, routineRuns, type Db } from "@paperclipai/db";
 import { isUuidLike } from "@paperclipai/shared";
@@ -128,7 +128,7 @@ export async function readTaskCreationProvenance(db: Db, companyId: string, task
       task.identifier ? resolvedIssueKeys(companyId, task.identifier).map(key => [key, task.id] as const) : []));
     for (const creator of creators) {
       const run = runMap.get(creator.runId), reference = run && taskReference(run);
-      const id = typeof reference === "string" ? (isUuidLike(reference) ? reference : taskIds.get(reference)) : null;
+      const id = typeof reference === "string" ? (isUuidLike(reference) ? reference : taskIds.get(normalizeBoundIssueKey(reference))) : null;
       if (!run || (creator.agentId && run.agentId !== creator.agentId) || !id) complete = false;
       else connect(creator.taskId, id);
     }

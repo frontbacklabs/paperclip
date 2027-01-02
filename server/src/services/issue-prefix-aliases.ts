@@ -27,13 +27,18 @@ function numberOf(key: string): number | null {
 }
 
 export function isBoundKey(key: string) {
-  return reservedIssuePrefix(key.split("-")[0]!);
+  return reservedIssuePrefix(key.split("-")[0]!.trim());
 }
 
-/** Preserve the original visibility predicates and validate both spellings in this statement's snapshot. */
-export function issueKeysCondition(keys: string[], fallback: SQL = inArray(issues.identifier, keys)): SQL {
+/** Only reserved keys are case-insensitive in exact legacy key lists and maps. */
+export function normalizeBoundIssueKey(key: string) {
+  return isBoundKey(key) ? key.toUpperCase() : key;
+}
+
+/** A caller's ordinary comparison must never see a reserved key, even in a mixed list. */
+function matchIssueKeys(keys: string[], singleComparison?: SQL): SQL {
   const binding = issuePrefixBinding();
-  if (!binding) return fallback;
+  if (!binding) return singleComparison ?? inArray(issues.identifier, keys);
   const ordinary: string[] = [];
   const numbers = new Set<number>();
   for (const key of keys) {
@@ -41,12 +46,12 @@ export function issueKeysCondition(keys: string[], fallback: SQL = inArray(issue
       ordinary.push(key);
       continue;
     }
-    const number = numberOf(key);
+    const number = numberOf(key.toUpperCase());
     if (number !== null) numbers.add(number);
   }
   const other = ordinary.length === 0 ? sql`false` : sql`(
     ${issues.companyId} <> ${binding.companyId} and
-    ${ordinary.length === keys.length ? fallback : inArray(issues.identifier, ordinary)}
+    ${singleComparison ?? inArray(issues.identifier, ordinary)}
   )`;
   if (!numbers.size) return other;
   const [first, second] = binding.prefixes;
@@ -64,9 +69,12 @@ export function issueKeysCondition(keys: string[], fallback: SQL = inArray(issue
   ))`;
 }
 
-export function issueKeyCondition(key: string, fallback?: SQL) {
-  const normalized = key.toUpperCase();
-  return issueKeysCondition([normalized], fallback ?? eq(issues.identifier, normalized));
+export function issueKeysCondition(keys: string[]) {
+  return matchIssueKeys(keys);
+}
+
+export function issueKeyCondition(key: string, ordinary = eq(issues.identifier, key.toUpperCase())) {
+  return matchIssueKeys([key], ordinary);
 }
 
 /** Expand only rows already validated by issueKeysCondition. */
@@ -89,6 +97,6 @@ export async function checkIssueAllocation(
 
 export function boundSearchCondition(text: string) {
   const key = text.trim();
-  if (!/^[A-Za-z]{3}-[0-9]+$/.test(key) || !isBoundKey(key)) return undefined;
+  if (!/^[A-Za-z]{3}-\S*$/.test(key) || !isBoundKey(key)) return undefined;
   return sql<boolean>`${issueKeyCondition(key)}`;
 }

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { agents, companies, createDb, heartbeatRuns, issueRelations, issues } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
@@ -8,7 +8,9 @@ import {
 } from "./helpers/embedded-postgres.js";
 import { issueService } from "../services/issues.ts";
 import { planIssueParentChange, resolveNewTaskParent } from "../services/issue-hierarchy.ts";
-import { resolveIssueCreationSource } from "../services/issue-creation-source.ts";
+import { loadRunBoundIssue, resolveIssueCreationSource } from "../services/issue-creation-source.ts";
+import { issueKeysCondition } from "../services/issue-prefix-aliases.ts";
+import { readTaskCreationProvenance } from "../services/task-creation-provenance.ts";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -309,17 +311,70 @@ describeEmbeddedPostgres("agent task hierarchy depth", () => {
 
   it("originates from a legacy run bound only by a task identifier", async () => {
     const { companyId, agentId } = await seedCompany();
-    const { childId } = await seedTree(companyId);
-    const identifier = `LEG-${randomUUID().slice(0, 6)}`;
+    const { rootId, childId } = await seedTree(companyId);
+    const identifier = "LEG-aBc123";
     const runTaskId = await seedIssue(companyId, { identifier });
+    const uppercaseId = await seedIssue(companyId, { identifier: identifier.toUpperCase() });
     const runId = randomUUID();
     await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId, status: "running", contextSnapshot: { taskKey: identifier } });
 
     const created = await issueService(db).create(companyId, {
-      title: "From a legacy-bound run", parentId: childId, createdByAgentId: agentId, actorRunId: runId,
+      title: "From a legacy-bound run", parentId: childId, expectedParentId: rootId,
+      createdByAgentId: agentId, actorRunId: runId,
     });
 
     expect(created.originIssueId).toBe(runTaskId);
+    expect(created.parentId).toBe(rootId);
+    expect(created.privacyParentIssueId).toBe(childId);
+    expect(created.parentAdjusted?.reason).toBe("max_agent_depth");
+    expect((await issueService(db).getByIdentifier(identifier))?.id).toBe(uppercaseId);
+  });
+
+  it("keeps exact legacy keys separate from guarded aliases in single and mixed lookups", async () => {
+    const { companyId, agentId } = await seedCompany();
+    const { companyId: other } = await seedCompany();
+    await db.update(companies).set({ issuePrefix: "AAA" }).where(eq(companies.id, companyId));
+    const target = await seedIssue(companyId, { identifier: "AAA-1", issueNumber: 1 });
+    const runId = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: runId, companyId, agentId, status: "running", contextSnapshot: { taskKey: "bbb-1" },
+    });
+    const fromAlias = await seedIssue(companyId, { originRunId: runId, createdByAgentId: agentId });
+    const legacy = await seedIssue(other, { identifier: "LEG-aBc456" });
+    const uppercase = await seedIssue(other, { identifier: "LEG-ABC456" });
+    await seedIssue(other, { identifier: "BBB-01" });
+    const load = (owner: string, taskKey: string) => loadRunBoundIssue(db, {
+      companyId: owner, nativeIssueId: null, issueId: null, contextSnapshot: { taskKey },
+    });
+    const mixed = async () => {
+      const rows = await db.select({ id: issues.id }).from(issues)
+        .where(issueKeysCondition(["LEG-aBc456", "bbb-1", "BBB-01"]));
+      return rows.map(row => row.id).sort();
+    };
+    vi.stubEnv("PAPERCLIP_ISSUE_PREFIX_ALIASES", `${companyId}:AAA:BBB`);
+    try {
+      expect((await load(other, "LEG-aBc456"))?.id).toBe(legacy);
+      expect((await issueService(db).getByIdentifier("LEG-aBc456"))?.id).toBe(uppercase);
+      expect((await load(companyId, "bbb-1"))?.id).toBe(target);
+      expect((await load(companyId, target))?.id).toBe(target);
+      expect(await load(other, target)).toBeNull();
+      expect(await load(other, "BBB-1")).toBeNull();
+      expect(await load(other, "BBB-01")).toBeNull();
+      expect(await mixed()).toEqual([target, legacy].sort());
+      expect((await readTaskCreationProvenance(db, companyId, fromAlias)).status).toBe("complete");
+
+      await db.update(companies).set({ issuePrefix: "bbb" }).where(eq(companies.id, other));
+      expect(await load(companyId, "AAA-1")).toBeNull();
+      expect(await mixed()).toEqual([legacy]);
+      expect((await readTaskCreationProvenance(db, companyId, fromAlias)).status).toBe("unknown");
+      await db.update(companies).set({ issuePrefix: "OTH" }).where(eq(companies.id, other));
+      await seedIssue(other, { identifier: "bBb-1" });
+      expect(await load(other, "bBb-1")).toBeNull();
+      expect(await load(companyId, "AAA-1")).toBeNull();
+      expect(await mixed()).toEqual([legacy]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("makes unconfirmed placements standalone instead of writing under an unchecked ancestor", async () => {
