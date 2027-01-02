@@ -762,6 +762,28 @@
     }
   },
   {
+    "id": "prefix-rekey-rehearsal",
+    "title": "Preserve the disposable prefix change and reversal test.",
+    "files": {
+      "server/scripts/prefix-rekey/rehearse.sh": [
+        "exec env -i",
+        "listen_addresses=''"
+      ],
+      "server/scripts/prefix-rekey/rehearse.mts": [
+        "assert.deepEqual(await snapshot(restored), current)",
+        "for update",
+        "pg_blocking_pids(pid)",
+        "assert.deepEqual(after, expected)",
+        "await exercise(\"BBB\")"
+      ],
+      "server/scripts/prefix-rekey/README.md": [
+        "Drain traffic",
+        "For a reversal"
+      ]
+    },
+    "tests": {}
+  },
+  {
     "id": "provider-quota-backoff",
     "formerlyRule": 15,
     "title": "Provider-quota failures use persisted errorFamily and per-issue exponential backoff.",
