@@ -1,3 +1,4 @@
+import { companyForPrefix } from "@/lib/issue-prefix-aliases";
 import { ModelSourceMark } from "./onboarding/ModelSourceMark";
 import { OnboardingSignInMark, OnboardingSignInRetry } from "./AdapterLoginChrome";
 import { selectOnboardingModel } from "../lib/onboarding-model-selection";
@@ -488,9 +489,7 @@ function OnboardingWizardInner({
   // has something to ask about. Same match the resolver makes.
   const routeMatchedCompanyId =
     companyPrefix && !companiesLoading
-      ? companies.find(
-          (company) => company.issuePrefix.toUpperCase() === companyPrefix.toUpperCase(),
-        )?.id ?? null
+      ? companyForPrefix(companies, companyPrefix)?.id ?? null
       : null;
   // The mission lookup used to gate this: the step was applied once and not
   // revised, so opening before the answer arrived left the customer on the

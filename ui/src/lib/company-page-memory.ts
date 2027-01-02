@@ -1,3 +1,4 @@
+import { companyForPrefix } from "./issue-prefix-aliases";
 import {
   extractCompanyPrefixFromPath,
   normalizeCompanyPrefix,
@@ -21,7 +22,7 @@ function findCompanyByPrefix<T extends { id: string; issuePrefix: string }>(para
   companyPrefix: string;
 }): T | null {
   const normalizedPrefix = normalizeCompanyPrefix(params.companyPrefix);
-  return params.companies.find((company) => normalizeCompanyPrefix(company.issuePrefix) === normalizedPrefix) ?? null;
+  return companyForPrefix(params.companies, normalizedPrefix) ?? null;
 }
 
 export function getRememberedPathOwnerCompanyId<T extends { id: string; issuePrefix: string }>(params: {

@@ -1,3 +1,4 @@
+import { issuePrefixBinding, reservedIssuePrefix } from "../services/issue-prefix-aliases.js";
 import { finishCloudBootstrapDiagnostics, measureCloudBootstrapPhase } from "../services/cloud-bootstrap-diagnostics.js";
 import { notifyMuseContactVerification } from "../modules/external-agents/index.js";
 import { idleApiActivity } from "../services/idle-api-activity.js";
@@ -1040,6 +1041,8 @@ async function insertCloudTenantCompany(
 ): Promise<void> {
   const base = deriveIssuePrefixBase(input.companyName);
   for (let attempt = 1; attempt <= MAX_ISSUE_PREFIX_ATTEMPTS; attempt += 1) {
+    const prefix = `${base}${issuePrefixSuffixForAttempt(attempt)}`;
+    if (reservedIssuePrefix(prefix)) continue;
     try {
       await db
         .insert(companies)
@@ -1048,7 +1051,7 @@ async function insertCloudTenantCompany(
           name: input.companyName,
           description: null,
           status: "active",
-          issuePrefix: `${base}${issuePrefixSuffixForAttempt(attempt)}`,
+          issuePrefix: prefix,
           updatedAt: input.now,
         })
         .onConflictDoNothing({
@@ -1101,6 +1104,7 @@ async function repairCloudTenantCompanyProvisionDefaults(
       .then((rows) => rows[0]);
     if (!existing) return;
 
+    if (issuePrefixBinding()?.companyId === input.companyId.toLowerCase()) return;
     const legacyPrefix = legacyProvisionedIssuePrefix(input.stackId);
     const legacyDescription = existing.description?.startsWith(LEGACY_PROVISIONED_DESCRIPTION_PREFIX)
       ? existing.description

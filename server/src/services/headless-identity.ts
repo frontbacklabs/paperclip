@@ -1,3 +1,4 @@
+import { companyPrefixCondition, reservedIssuePrefix } from "./issue-prefix-aliases.js";
 import { createHash, randomBytes } from "node:crypto";
 import type { Request } from "express";
 import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
@@ -193,7 +194,8 @@ export function headlessIdentityService(
           if (existing.length > 0) {
             return existing[0]!;
           }
-          const prefix = (await pickAvailableIssuePrefix(tx, "PC")) ?? "PC";
+          const prefix = await pickAvailableIssuePrefix(tx, "PC");
+          if (!prefix) throw new Error("No available issue prefix");
           const [inserted] = await tx
             .insert(companies)
             .values({
@@ -218,10 +220,16 @@ export function headlessIdentityService(
     let selected: CompanyRow | undefined;
     if (trimmedQuery) {
       const lowerQuery = trimmedQuery.toLowerCase();
-      selected = isUuidLike(trimmedQuery)
-        ? accessible.find((c) => c.id.toLowerCase() === lowerQuery)
-        : accessible.find((c) => c.issuePrefix.toLowerCase() === lowerQuery) ??
-          accessible.find((c) => c.name.trim().toLowerCase() === lowerQuery);
+      if (reservedIssuePrefix(trimmedQuery)) {
+        const [owner] = await db.select({ id: companies.id }).from(companies)
+          .where(companyPrefixCondition(trimmedQuery.toUpperCase()));
+        selected = accessible.find(company => company.id === owner?.id);
+      } else {
+        selected = isUuidLike(trimmedQuery)
+          ? accessible.find((c) => c.id.toLowerCase() === lowerQuery)
+          : accessible.find((c) => c.issuePrefix.toLowerCase() === lowerQuery) ??
+            accessible.find((c) => c.name.trim().toLowerCase() === lowerQuery);
+      }
       if (!selected) {
         throw notFound(`Company '${trimmedQuery}' not found`, {
           code: "no_company_found",

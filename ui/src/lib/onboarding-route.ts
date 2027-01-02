@@ -1,3 +1,4 @@
+import { companyForPrefix } from "./issue-prefix-aliases.js";
 type OnboardingRouteCompany = {
   id: string;
   issuePrefix: string;
@@ -103,10 +104,7 @@ export function resolveRouteOnboardingOptions(params: {
   }
 
   const matchedCompany =
-    companies.find(
-      (company) =>
-        company.issuePrefix.toUpperCase() === companyPrefix.toUpperCase(),
-    ) ?? null;
+    companyForPrefix(companies, companyPrefix) ?? null;
 
   if (!matchedCompany) {
     if (cloudManaged) return managedFallback();

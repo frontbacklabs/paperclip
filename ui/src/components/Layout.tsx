@@ -1,3 +1,4 @@
+import { canonicalCompanyPath, companyForPrefix } from "@/lib/issue-prefix-aliases";
 import { CoordinatorPresentation } from "./coordinator/CoordinatorPresentation";
 import { CoordinatorChatReferencesProvider } from "./coordinator/CoordinatorChatReferences";
 import { useCoordinatorWorkspaceEnabled } from "@/hooks/useCoordinatorWorkspaceEnabled";
@@ -182,11 +183,10 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
     pathname: location.pathname,
   });
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const matchedCompany = useMemo(() => {
-    if (!companyPrefix) return null;
-    const requestedPrefix = companyPrefix.toUpperCase();
-    return companies.find((company) => company.issuePrefix.toUpperCase() === requestedPrefix) ?? null;
-  }, [companies, companyPrefix]);
+  const matchedCompany = useMemo(
+    () => companyForPrefix(companies, companyPrefix) ?? null,
+    [companies, companyPrefix],
+  );
   const hasUnknownCompanyPrefix =
     Boolean(companyPrefix) && !companiesLoading && companies.length > 0 && !matchedCompany;
   const pluginRoutePath = useMemo(
@@ -355,9 +355,9 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
       return;
     }
 
-    if (companyPrefix !== matchedCompany.issuePrefix) {
-      const suffix = location.pathname.replace(/^\/[^/]+/, "");
-      navigate(`/${matchedCompany.issuePrefix}${suffix}${location.search}`, { replace: true });
+    const pathname = canonicalCompanyPath(matchedCompany, location.pathname);
+    if (location.pathname !== pathname) {
+      navigate({ pathname, search: location.search, hash: location.hash }, { replace: true, state: location.state });
       return;
     }
 
@@ -398,6 +398,8 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
     matchedCompany,
     location.pathname,
     location.search,
+    location.hash,
+    location.state,
     navigate,
     pushToast,
     selectionSource,

@@ -1,3 +1,4 @@
+import { issueKeysCondition, resolvedIssueKeys } from "./issue-prefix-aliases.js";
 import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
@@ -139,12 +140,12 @@ export function issueReferenceService(db: Db) {
           identifier: issues.identifier,
         })
         .from(issues)
-        .where(and(eq(issues.companyId, input.companyId), inArray(issues.identifier, identifiers)))
+        .where(and(eq(issues.companyId, input.companyId), issueKeysCondition(identifiers)))
       : [];
     const targetByIdentifier = new Map<string, string>(
       resolvedTargets
         .filter((row): row is ResolvedTargetRow & { identifier: string } => typeof row.identifier === "string")
-        .map((row) => [row.identifier, row.id]),
+        .flatMap(row => resolvedIssueKeys(input.companyId, row.identifier).map(key => [key, row.id] as const)),
     );
 
     await dbOrTx.delete(issueReferenceMentions).where(sourceWhere(input));

@@ -1,3 +1,4 @@
+import { companyPrefixCondition, isBoundKey } from "../services/issue-prefix-aliases.js";
 import { assertAgentInteraction } from "../services/agent-interaction-policy.js";
 import { isAppQuestionCardKey } from "../services/mcp-elicitation.js";
 import { listStalledDependencies } from "../services/recovery/blocker-stall-wakeups.js";
@@ -7722,6 +7723,9 @@ export function issueRoutes(
 
   async function resolveIssueRouteId(req: Request, rawId: string): Promise<string> {
     const identifier = normalizeIssueReferenceIdentifier(rawId);
+    if (identifier && isBoundKey(identifier) && rawId.toUpperCase() !== identifier) {
+      throw notFound("Issue not found");
+    }
     if (identifier) {
       const issue = req.method === "GET"
         ? await memoizeIssueRead(req, identifier, () => svc.getByIdentifier(identifier))
@@ -7735,6 +7739,7 @@ export function issueRoutes(
         }
         return issue.id;
       }
+      if (isBoundKey(identifier)) throw notFound("Issue not found");
     }
     return rawId;
   }
@@ -8653,7 +8658,7 @@ export function issueRoutes(
     const [company] = await db
       .select({ id: companies.id })
       .from(companies)
-      .where(eq(companies.issuePrefix, normalizedPrefix))
+      .where(companyPrefixCondition(normalizedPrefix))
       .limit(1);
     if (!company || !hasCompanyAccess(req, company.id)) {
       res.status(404).json({ error: "Company not found" });

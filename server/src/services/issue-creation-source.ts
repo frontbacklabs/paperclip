@@ -1,3 +1,4 @@
+import { issueKeyCondition } from "./issue-prefix-aliases.js";
 import { and, asc, eq, inArray, isNotNull, sql, type SQL } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { activityLog, agents, heartbeatRuns, issues } from "@paperclipai/db";
@@ -92,7 +93,7 @@ export async function loadRunBoundIssue(
   if (!reference) return null;
   const condition = isUuidLike(reference)
     ? eq(issues.id, reference)
-    : eq(issues.identifier, reference);
+    : issueKeyCondition(reference, eq(issues.identifier, reference));
   const [issue] = await db
     .select()
     .from(issues)

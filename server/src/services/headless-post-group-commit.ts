@@ -1,3 +1,4 @@
+import { checkIssueAllocation } from "./issue-prefix-aliases.js";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { credentialSafeTaskTitle } from "./task-title-secrets.js";
@@ -368,6 +369,7 @@ async function runCoalescedChannelPostsBatch(
       }
 
       const firstIssueNumber = companyRow!.issueCounter - activeItems.length + 1;
+      await checkIssueAllocation(tx, companyId, companyRow!.issuePrefix, firstIssueNumber, companyRow!.issueCounter);
       const preparedIssues = activeItems.map((active, idx) => {
         const { item } = active.entry;
         const issueNumber = firstIssueNumber + idx;

@@ -1,3 +1,4 @@
+import { canonicalIssueKey } from "@/lib/issue-prefix-aliases";
 import { companyProjectsQuery } from "@/lib/company-projects-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -133,7 +134,7 @@ function shapeError(error: unknown): { message: string; status?: number } {
 }
 
 export function Search() {
-  const { selectedCompanyId } = useCompany();
+  const { selectedCompanyId, selectedCompany } = useCompany();
   const { setBreadcrumbs } = useBreadcrumbs();
   const { openNewIssue } = useDialogActions();
   const navigate = useNavigate();
@@ -406,7 +407,7 @@ export function Search() {
     if (!IDENTIFIER_PATTERN.test(upper)) return;
     if (lastIdentifierRedirectRef.current === upper) return;
     const exact = data.results.find(
-      (result) => result.type === "issue" && result.issue?.identifier?.toUpperCase() === upper,
+      (result) => result.type === "issue" && canonicalIssueKey(selectedCompany, result.issue?.identifier ?? "").toUpperCase() === canonicalIssueKey(selectedCompany, upper),
     );
     if (!exact?.issue) return;
     lastIdentifierRedirectRef.current = upper;
@@ -415,7 +416,7 @@ export function Search() {
     const baseHref = exact.href.split("#")[0] ?? exact.href;
     const navigateHref = baseHref.startsWith("/") ? baseHref : `/${baseHref}`;
     navigate(navigateHref, { replace: true });
-  }, [data, navigate, trimmedQuery]);
+  }, [data, navigate, trimmedQuery, selectedCompany]);
 
   const handleClear = useCallback(() => {
     setDraftQuery("");

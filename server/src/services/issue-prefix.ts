@@ -1,3 +1,4 @@
+import { issuePrefixBinding, reservedIssuePrefix } from "./issue-prefix-aliases.js";
 import { notifyStatusCardIssueChange } from "./status-card-notifications.js";
 import { and, eq, sql } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
@@ -95,7 +96,7 @@ export async function pickAvailableIssuePrefix(
   );
   for (let attempt = 1; attempt <= MAX_ISSUE_PREFIX_ATTEMPTS; attempt += 1) {
     const candidate = `${base}${issuePrefixSuffixForAttempt(attempt)}`;
-    if (!taken.has(candidate)) return candidate;
+    if (!reservedIssuePrefix(candidate) && !taken.has(candidate)) return candidate;
   }
   return null;
 }
@@ -115,6 +116,10 @@ export async function rekeyCompanyIssueIdentifiers(
   const { companyId, fromPrefix, toPrefix } = input;
   if (fromPrefix === toPrefix) return { issues: 0 };
 
+  if (reservedIssuePrefix(toPrefix) || reservedIssuePrefix(fromPrefix)
+      || companyId.toLowerCase() === issuePrefixBinding()?.companyId) {
+    throw new Error("Reserved issue prefix");
+  }
   const legacyHead = `${fromPrefix}-`;
   // An exact head comparison rather than LIKE, so a stored prefix is never read
   // as a pattern.

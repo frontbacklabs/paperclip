@@ -915,6 +915,37 @@
     }
   },
   {
+    "id": "scoped-prefix-aliases",
+    "title": "Reserve two issue prefixes for one configured company.",
+    "files": {
+      "packages/db/src/issue-prefix-binding.ts": [
+        "PAPERCLIP_ISSUE_PREFIX_ALIASES",
+        "validIssueAllocation"
+      ],
+      "server/src/services/issues.ts": [
+        "issueKeyCondition(identifier)",
+        "checkIssueAllocation(tx,"
+      ],
+      "server/src/services/issue-prefix.ts": [
+        "!reservedIssuePrefix(candidate)"
+      ],
+      "ui/src/components/Layout.tsx": [
+        "canonicalCompanyPath(matchedCompany, location.pathname)"
+      ],
+      "ui/src/components/Layout.production.tsx": [
+        "canonicalCompanyPath(matchedCompany, location.pathname)"
+      ]
+    },
+    "tests": {
+      "server/src/services/issue-prefix-aliases.test.ts": [
+        "reserves both spellings for one owner"
+      ],
+      "ui/src/lib/issue-prefix-aliases.test.ts": [
+        "canonicalizes mixed routes once in either direction"
+      ]
+    }
+  },
+  {
     "id": "sidebar-recents-limit",
     "formerlyRule": 16,
     "title": "Cap sidebar Recents at 50 and refresh only affected summaries.",

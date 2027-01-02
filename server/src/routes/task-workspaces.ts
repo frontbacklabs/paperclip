@@ -1,3 +1,4 @@
+import { issueKeyCondition, isBoundKey } from "../services/issue-prefix-aliases.js";
 import { and, eq } from "drizzle-orm";
 import { issues, type Db } from "@paperclipai/db";
 import { Router, type Request } from "express";
@@ -18,7 +19,10 @@ export function taskWorkspaceRoutes(db: Db) {
     const ref = String(req.params.id).trim();
     const identifier = normalizeIssueIdentifier(ref);
     if (!identifier && !isUuidLike(ref)) throw notFound("Task not found");
-    const match = identifier ? eq(issues.identifier, identifier) : eq(issues.id, ref);
+    if (identifier && isBoundKey(identifier) && String(req.params.id).toUpperCase() !== identifier) {
+      throw notFound("Task not found");
+    }
+    const match = identifier ? issueKeyCondition(identifier) : eq(issues.id, ref);
     const [issue] = await db.select().from(issues).where(and(match, await issueReadSqlCondition(db, req.actor)));
     if (!issue) throw notFound("Task not found");
     if (!hasCompanyAccess(req, issue.companyId)) throw notFound("Task not found");

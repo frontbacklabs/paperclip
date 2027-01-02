@@ -1,3 +1,4 @@
+import { companyPrefixes } from "@/lib/issue-prefix-aliases";
 import { PatchLines } from "./PatchLines";
 import { MermaidDiagramBlock } from "./MermaidDiagramBlock";
 import {
@@ -767,7 +768,7 @@ function MarkdownBodyImpl({
   // Stable identity so it can feed the memoized remark plugins without
   // re-creating them (and forcing a full markdown re-parse) every render.
   const knownPrefixes = useMemo(
-    () => (companies?.length ? companies.map((c) => c.issuePrefix) : undefined),
+    () => (companies?.length ? companies.flatMap(companyPrefixes) : undefined),
     [companies],
   );
   const knownPrefixSet = useMemo(

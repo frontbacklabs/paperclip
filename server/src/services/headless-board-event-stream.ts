@@ -1,3 +1,4 @@
+import { boundSearchCondition } from "./issue-prefix-aliases.js";
 import { and, asc, eq, gt, inArray } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
@@ -271,10 +272,11 @@ function matchesNonDbEventFilters(
       return false;
     }
   } else if (parsed.issueIdentifierUpper) {
-    if (
-      !ev.identifier ||
-      ev.identifier.toUpperCase() !== parsed.issueIdentifierUpper
-    ) {
+    // For a bound key, both read paths check the event's UUID against
+    // the current row below. Historical event text may use either spelling.
+    if (boundSearchCondition(parsed.issueIdentifierUpper)
+      ? !ev.issueId
+      : ev.identifier?.toUpperCase() !== parsed.issueIdentifierUpper) {
       return false;
     }
   }
@@ -497,6 +499,7 @@ export async function eventMatchesFiltersAndAccess(
           and(
             eq(issues.companyId, companyId),
             eq(issues.id, ev.issueId),
+            boundSearchCondition(parsed.issueIdentifierUpper ?? ""),
             readCondition,
           ),
         )
@@ -604,6 +607,7 @@ async function prepareBatchAccessMaps(
         and(
           eq(issues.companyId, companyId),
           inArray(issues.id, distinctIssueIds),
+          boundSearchCondition(parsed.issueIdentifierUpper ?? ""),
           readCondition,
         ),
       );

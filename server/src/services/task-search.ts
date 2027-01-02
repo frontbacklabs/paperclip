@@ -1,3 +1,4 @@
+import { boundSearchCondition } from "./issue-prefix-aliases.js";
 import { issueDisplayStatusSql } from "./issue-display-status.js";
 import { sql, type SQL } from "drizzle-orm";
 import { COMPANY_SEARCH_MAX_QUERY_LENGTH, COMPANY_SEARCH_MAX_TOKENS } from "@paperclipai/shared";
@@ -67,9 +68,13 @@ function popcountMask(maskExpr: SQL, n: number): SQL<number> {
 }
 
 export function taskSearchIdentExact(search: TaskSearch): SQL<boolean> {
+  const key = boundSearchCondition(search.normalizedQuery);
+  if (key) return key;
   return search.tokens.length > 0 ? sql`lower(issues.identifier) = ${search.identifierQuery}` : sql`false`;
 }
 export function taskSearchIdentStarts(search: TaskSearch): SQL<boolean> {
+  const key = boundSearchCondition(search.normalizedQuery);
+  if (key) return key;
   return search.tokens.length > 0
     ? sql`issues.identifier ILIKE ${escapeTaskSearchPattern(search.identifierQuery) + "%"}`
     : sql`false`;

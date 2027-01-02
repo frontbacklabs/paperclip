@@ -1,3 +1,4 @@
+import { companyPrefixes } from "@/lib/issue-prefix-aliases";
 import { useCallback, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -219,7 +220,7 @@ function BuiltinCompanyMenu({ open: controlledOpen, onOpenChange, showChevron = 
   function selectCompany(company: Company) {
     const pathPrefix = location.pathname.split("/")[1]?.toUpperCase();
     const isCompanyRoute = sidebarCompanies.some((sidebarCompany) => (
-      sidebarCompany.issuePrefix.toUpperCase() === pathPrefix
+      companyPrefixes(sidebarCompany).some(prefix => prefix.toUpperCase() === pathPrefix)
     ));
     const shouldLeaveCurrentRoute = company.id !== selectedCompany?.id
       && (location.pathname.startsWith("/instance/") || isCompanyRoute);

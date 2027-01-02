@@ -1,3 +1,4 @@
+import { companyForPrefix } from "@/lib/issue-prefix-aliases";
 import { useQuery } from "@tanstack/react-query";
 import { executionWorkspacesApi } from "@/api/execution-workspaces";
 import { useCompany } from "@/context/CompanyContext";
@@ -80,9 +81,7 @@ export function ExecutionWorkspaceCompanyGate() {
   if (gate) return gate;
   if (!workspace) return <PaperclipLoading />;
 
-  const routeCompany = companies.find(
-    (company) => company.issuePrefix.toUpperCase() === companyPrefix.toUpperCase(),
-  );
+  const routeCompany = companyForPrefix(companies, companyPrefix);
   if (!routeCompany || routeCompany.id !== workspace.companyId) {
     return <NotFoundPage scope="global" />;
   }

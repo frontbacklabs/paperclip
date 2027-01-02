@@ -1,3 +1,4 @@
+import { issueKeyCondition, isBoundKey, resolvedIssueKeys } from "./issue-prefix-aliases.js";
 import { notifyDeliveryWork, DELIVERY_QUEUES } from "./delivery-work-notifications.js";
 import { notifyNativeResponsePresentation } from "./native-response-presentation-notifications.js";
 import { readNativeResponsePresentationCandidates } from "./native-runtime/native-response-presentation-query.js";
@@ -196,8 +197,14 @@ async function earlierCompletionReply(tx: Connection, row: NonNullable<Awaited<R
     gte(issueComments.createdAt, task.completedAt), readThisCompletion,
   )).orderBy(asc(issueComments.createdAt), asc(issueComments.id)).limit(20);
   const identifier = task.identifier.toUpperCase();
+  if (isBoundKey(identifier)) {
+    const [target] = await tx.select({ id: issues.id }).from(issues)
+      .where(and(eq(issues.id, task.id), eq(issues.companyId, handoff.companyId), issueKeyCondition(identifier)));
+    if (!target) return null;
+  }
+  const keys = resolvedIssueKeys(handoff.companyId, identifier);
   return replies.find(reply => extractIssueReferenceMatches(reply.body)
-    .some(match => match.identifier.toUpperCase() === identifier))?.id ?? null;
+    .some(match => keys.includes(match.identifier.toUpperCase())))?.id ?? null;
 }
 
 /** Marks one delivery delivered by the earlier reply that already reported it. */

@@ -1,3 +1,4 @@
+import { boundSearchCondition } from "./issue-prefix-aliases.js";
 import { issueDisplayStatusSql } from "./issue-display-status.js";
 import { externalConversationStateSql } from "./slack-conversation-state.js";
 import { and, desc, eq, gte, inArray, isNotNull, isNull, notInArray, or, sql } from "drizzle-orm";
@@ -563,6 +564,8 @@ export function companySearchService(db: Db) {
         issueResultsOnly?: boolean },
     ): Promise<CompanySearchResponse> => {
       const taskSearch = parseTaskSearch(query.q);
+      const key = boundSearchCondition(query.q);
+      if (key) options = { ...options, issueReadCondition: sql`(${options?.issueReadCondition ?? sql`true`}) and ${key}` };
       const normalizedQuery = taskSearch.normalizedQuery;
       const hasSearchText = normalizedQuery.length > 0;
       const tokens = taskSearch.tokens;
@@ -961,7 +964,7 @@ export function companySearchService(db: Db) {
           sql<boolean>`(
             coalesce(${documents.title}, '') ILIKE ${containsPattern} ESCAPE '\\'
             OR ${documents.latestBody} ILIKE ${containsPattern} ESCAPE '\\'
-            OR coalesce(${issues.identifier}, '') ILIKE ${containsPattern} ESCAPE '\\'
+            OR ${boundSearchCondition(query.q ?? "") ?? sql`coalesce(${issues.identifier}, '') ILIKE ${containsPattern} ESCAPE '\\'`}
             OR ${issues.title} ILIKE ${containsPattern} ESCAPE '\\'
           )`,
           ...artifactIssueConditions,
@@ -973,7 +976,7 @@ export function companySearchService(db: Db) {
           sql<boolean>`(
             ${issueWorkProducts.title} ILIKE ${containsPattern} ESCAPE '\\'
             OR coalesce(${issueWorkProducts.summary}, '') ILIKE ${containsPattern} ESCAPE '\\'
-            OR coalesce(${issues.identifier}, '') ILIKE ${containsPattern} ESCAPE '\\'
+            OR ${boundSearchCondition(query.q ?? "") ?? sql`coalesce(${issues.identifier}, '') ILIKE ${containsPattern} ESCAPE '\\'`}
             OR ${issues.title} ILIKE ${containsPattern} ESCAPE '\\'
           )`,
           ...artifactIssueConditions,
@@ -984,7 +987,7 @@ export function companySearchService(db: Db) {
           isNotNull(assets.createdByAgentId),
           sql<boolean>`(
             coalesce(${assets.originalFilename}, '') ILIKE ${containsPattern} ESCAPE '\\'
-            OR coalesce(${issues.identifier}, '') ILIKE ${containsPattern} ESCAPE '\\'
+            OR ${boundSearchCondition(query.q ?? "") ?? sql`coalesce(${issues.identifier}, '') ILIKE ${containsPattern} ESCAPE '\\'`}
             OR ${issues.title} ILIKE ${containsPattern} ESCAPE '\\'
           )`,
           ...artifactIssueConditions,

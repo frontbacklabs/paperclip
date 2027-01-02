@@ -1,3 +1,4 @@
+import { issueKeyCondition } from "./issue-prefix-aliases.js";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import {
   issues,
@@ -594,7 +595,7 @@ export function recordsService(db: Db) {
       }
 
       const conditions = [
-        sql`upper(${issues.identifier}) = ${decoded.toUpperCase()}`,
+        issueKeyCondition(decoded, sql`upper(${issues.identifier}) = ${decoded.toUpperCase()}`),
         isNull(issues.hiddenAt),
         ...(candidateCompanyIds ? [inArray(issues.companyId, [...candidateCompanyIds])] : []),
       ];

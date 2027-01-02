@@ -1,3 +1,4 @@
+import { canonicalCompanyPath, companyForPrefix } from "@/lib/issue-prefix-aliases";
 import { useDesignSandbox } from "@/context/DesignSandboxContext";
 import { DesignSandboxSidebar } from "./DesignSandboxSidebar";
 import { BoardDialogs } from "./BoardDialogs";
@@ -170,15 +171,10 @@ export function Layout() {
     pathname: location.pathname,
   });
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const matchedCompany = useMemo(() => {
-    if (!companyPrefix) return null;
-    const requestedPrefix = companyPrefix.toUpperCase();
-    return (
-      companies.find(
-        (company) => company.issuePrefix.toUpperCase() === requestedPrefix,
-      ) ?? null
-    );
-  }, [companies, companyPrefix]);
+  const matchedCompany = useMemo(
+    () => companyForPrefix(companies, companyPrefix) ?? null,
+    [companies, companyPrefix],
+  );
   const hasUnknownCompanyPrefix =
     Boolean(companyPrefix) &&
     !companiesLoading &&
@@ -271,11 +267,9 @@ export function Layout() {
       return;
     }
 
-    if (companyPrefix !== matchedCompany.issuePrefix) {
-      const suffix = location.pathname.replace(/^\/[^/]+/, "");
-      navigate(`/${matchedCompany.issuePrefix}${suffix}${location.search}`, {
-        replace: true,
-      });
+    const pathname = canonicalCompanyPath(matchedCompany, location.pathname);
+    if (location.pathname !== pathname) {
+      navigate({ pathname, search: location.search, hash: location.hash }, { replace: true, state: location.state });
       return;
     }
 
@@ -316,6 +310,8 @@ export function Layout() {
     matchedCompany,
     location.pathname,
     location.search,
+    location.hash,
+    location.state,
     navigate,
     pushToast,
     selectionSource,

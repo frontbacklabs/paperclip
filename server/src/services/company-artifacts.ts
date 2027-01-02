@@ -1,3 +1,4 @@
+import { boundSearchCondition } from "./issue-prefix-aliases.js";
 import { buffer } from "node:stream/consumers";
 import { and, desc, eq, inArray, isNotNull, isNull, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
@@ -395,7 +396,7 @@ export function companyArtifactsService(db: Db, storage?: StorageService) {
           documentConditions.push(sql`(
             coalesce(${documents.title}, '') ILIKE ${q} ESCAPE '\\'
             OR ${documents.latestBody} ILIKE ${q} ESCAPE '\\'
-            OR coalesce(${issues.identifier}, '') ILIKE ${q} ESCAPE '\\'
+            OR ${boundSearchCondition(query.q ?? "") ?? sql`coalesce(${issues.identifier}, '') ILIKE ${q} ESCAPE '\\'`}
             OR ${issues.title} ILIKE ${q} ESCAPE '\\'
           )`);
         }
@@ -526,7 +527,7 @@ export function companyArtifactsService(db: Db, storage?: StorageService) {
           const searchCondition = sql`(
             ${issueWorkProducts.title} ILIKE ${q} ESCAPE '\\'
             OR coalesce(${issueWorkProducts.summary}, '') ILIKE ${q} ESCAPE '\\'
-            OR coalesce(${issues.identifier}, '') ILIKE ${q} ESCAPE '\\'
+            OR ${boundSearchCondition(query.q ?? "") ?? sql`coalesce(${issues.identifier}, '') ILIKE ${q} ESCAPE '\\'`}
             OR ${issues.title} ILIKE ${q} ESCAPE '\\'
           )`;
           workProductBaseConditions.push(searchCondition);
@@ -651,7 +652,7 @@ export function companyArtifactsService(db: Db, storage?: StorageService) {
         if (q) {
           attachmentConditions.push(sql`(
             coalesce(${assets.originalFilename}, '') ILIKE ${q} ESCAPE '\\'
-            OR coalesce(${issues.identifier}, '') ILIKE ${q} ESCAPE '\\'
+            OR ${boundSearchCondition(query.q ?? "") ?? sql`coalesce(${issues.identifier}, '') ILIKE ${q} ESCAPE '\\'`}
             OR ${issues.title} ILIKE ${q} ESCAPE '\\'
           )`);
         }

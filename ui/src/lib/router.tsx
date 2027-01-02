@@ -1,3 +1,4 @@
+import { companyForPrefix } from "./issue-prefix-aliases";
 import * as React from "react";
 import * as RouterDom from "react-router-dom";
 import type { NavigateOptions, To } from "react-router-dom";
@@ -27,16 +28,12 @@ function resolveTo(to: To, companyPrefix: string | null): To {
 }
 
 export function useActiveCompanyPrefix(): string | null {
-  const { selectedCompany } = useCompany();
+  const { selectedCompany, companies = [] } = useCompany();
   const params = RouterDom.useParams<{ companyPrefix?: string }>();
   const location = RouterDom.useLocation();
 
-  if (params.companyPrefix) {
-    return normalizeCompanyPrefix(params.companyPrefix);
-  }
-
-  const pathPrefix = extractCompanyPrefixFromPath(location.pathname);
-  if (pathPrefix) return pathPrefix;
+  const pathPrefix = params.companyPrefix ?? extractCompanyPrefixFromPath(location.pathname);
+  if (pathPrefix) return companyForPrefix(companies, pathPrefix)?.issuePrefix ?? normalizeCompanyPrefix(pathPrefix);
 
   return selectedCompany ? normalizeCompanyPrefix(selectedCompany.issuePrefix) : null;
 }

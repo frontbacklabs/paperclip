@@ -1,7 +1,8 @@
+import { companyForPrefix } from "@/lib/issue-prefix-aliases";
 import { AnnouncementVisitProvider } from "./context/AnnouncementVisitContext";
 import { useCoordinatorWorkspaceEnabled } from "./hooks/useCoordinatorWorkspaceEnabled";
 import { AgentChats } from "./pages/AgentChats";
-import { lazy, Suspense, useContext, useEffect, type ReactNode } from "react";
+import { lazy, Suspense, useContext, useEffect, useRef, type ReactNode } from "react";
 import type { ToolConnectionCredentialSource } from "@paperclipai/shared";
 import { Navigate, Outlet, Route, Routes, useActiveCompanyPrefix, useLocation, useParams } from "@/lib/router";
 import { Button } from "@/components/ui/button";
@@ -518,7 +519,7 @@ function LegacySkillStudioRedirect() {
 
   const targetCompany =
     (companyPrefix
-      ? companies.find((company) => company.issuePrefix.toUpperCase() === companyPrefix.toUpperCase())
+      ? companyForPrefix(companies, companyPrefix)
       : null) ??
     selectedCompany ??
     companies[0] ??
@@ -548,7 +549,7 @@ function LegacySettingsRedirect() {
 
   const targetCompany =
     (companyPrefix
-      ? companies.find((company) => company.issuePrefix.toUpperCase() === companyPrefix.toUpperCase())
+      ? companyForPrefix(companies, companyPrefix)
       : null) ??
     selectedCompany ??
     companies[0] ??
@@ -610,7 +611,7 @@ export function OnboardingRoutePage() {
   const { onboardingOpen, onboardingRouteDismissed } = useDialogState();
   const { companyPrefix } = useParams<{ companyPrefix?: string }>();
   const matchedCompany = companyPrefix
-    ? companies.find((company) => company.issuePrefix.toUpperCase() === companyPrefix.toUpperCase()) ?? null
+    ? companyForPrefix(companies, companyPrefix) ?? null
     : null;
   // The OnboardingWizard auto-opens on this route (and can also be opened
   // explicitly). While it is showing it covers the whole screen, so the
@@ -726,6 +727,23 @@ function AuditCompatibilityRedirect({
   return <Navigate to={`${to}${search ? `?${search}` : ""}${location.hash}`} replace />;
 }
 
+// A restored tab may still have a pre-switch list (even one without aliases).
+// Refresh once on entry, independent of query/hash changes and list updates.
+function CompanyRoute({ children }: { children: ReactNode }) {
+  const { companyPrefix } = useParams<{ companyPrefix: string }>();
+  const { companies, loading, reloadCompanies } = useCompany();
+  const checked = useRef<string | undefined>(undefined);
+  const location = useLocation();
+  const company = companyForPrefix(companies, companyPrefix);
+  useEffect(() => {
+    if (loading || !companyPrefix || checked.current === companyPrefix) return;
+    checked.current = companyPrefix;
+    const issueRoute = /^\/[^/]+\/issues\//.test(location.pathname);
+    if ((!company || company.issuePrefixAliases || issueRoute) && companies.length) void reloadCompanies();
+  }, [company, companyPrefix, loading, companies.length, reloadCompanies, location.pathname]);
+  return children;
+}
+
 function UnprefixedBoardRedirect() {
   const location = useLocation();
   const { companies, selectedCompany, loading } = useCompany();
@@ -734,7 +752,8 @@ function UnprefixedBoardRedirect() {
     return <PaperclipLoading />;
   }
 
-  const targetCompany = selectedCompany ?? companies[0] ?? null;
+  const issuePrefix = /^\/issues\/([a-zA-Z]+)-[1-9][0-9]*$/.exec(location.pathname)?.[1];
+  const targetCompany = companyForPrefix(companies, issuePrefix) ?? selectedCompany ?? companies[0] ?? null;
   if (!targetCompany) {
     if (
       shouldRedirectCompanylessRouteToOnboarding({
@@ -919,7 +938,7 @@ export function App() {
           <Route path="execution-workspaces/:workspaceId/runtime-logs" element={<UnprefixedExecutionWorkspaceRedirect />} />
           <Route path="execution-workspaces/:workspaceId/issues" element={<UnprefixedExecutionWorkspaceRedirect />} />
           <Route path="execution-workspaces/:workspaceId/routines" element={<UnprefixedExecutionWorkspaceRedirect />} />
-          <Route path=":companyPrefix" element={streamlinedUiEnabled ? <Layout /> : <ProductionLayout />}>
+          <Route path=":companyPrefix" element={<CompanyRoute>{streamlinedUiEnabled ? <Layout /> : <ProductionLayout />}</CompanyRoute>}>
             {boardRoutes(streamlinedUiEnabled, combinedInboxTasksEnabled)}
           </Route>
           <Route path="*" element={<NotFoundPage scope="global" />} />

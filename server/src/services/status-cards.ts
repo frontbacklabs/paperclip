@@ -1,3 +1,4 @@
+import { issueKeysCondition } from "./issue-prefix-aliases.js";
 import { notifyStatusCardEvaluation } from "./status-card-notifications.js";
 import { issueDisplayStatusSql } from "./issue-display-status.js";
 import { createHash } from "node:crypto";
@@ -618,7 +619,7 @@ export function statusCardService(
   async function resolveMentionedIssueIds(companyId: string, markdown: string) {
     const mentions = extractIssueMentions(markdown);
     const conditions = [
-      ...(mentions.identifiers.length > 0 ? [inArray(issues.identifier, mentions.identifiers)] : []),
+      ...(mentions.identifiers.length > 0 ? [issueKeysCondition(mentions.identifiers)] : []),
       ...(mentions.issueIds.length > 0 ? [inArray(issues.id, mentions.issueIds)] : []),
     ];
     if (conditions.length === 0) return [];
