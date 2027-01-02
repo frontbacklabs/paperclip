@@ -18,6 +18,8 @@ const url = "postgres:///sample";
 const db = createDb(url);
 type Connection = Pick<Db, "execute">;
 type Prefix = "AAA" | "BBB";
+type Checkpoint = "after-company" | "after-both";
+type Snapshot = Awaited<ReturnType<typeof snapshot>>;
 
 async function snapshot(conn: Connection) {
   // Preserve timestamp precision by serializing the complete rows in PostgreSQL.
@@ -46,7 +48,7 @@ async function backup(prefix: Prefix) {
   }
 }
 
-function validate(state: Awaited<ReturnType<typeof snapshot>>, source: Prefix, destination: Prefix) {
+function validate(state: Snapshot, source: Prefix, destination: Prefix) {
   const company = state.companies.find(row => row.id === owner);
   assert.ok(company && company.name === "Sample" && company.issue_prefix === source, "identity drift");
   const reserved = new Set([source, destination]);
@@ -74,8 +76,8 @@ function validate(state: Awaited<ReturnType<typeof snapshot>>, source: Prefix, d
 }
 
 async function rekey(source: Prefix, hooks: {
-  approved?: Awaited<ReturnType<typeof snapshot>>;
-  fail?: boolean;
+  approved?: Snapshot;
+  abort?: { checkpoint: Checkpoint; error: Error };
   locked?: (pid: number) => Promise<void>;
   shortWait?: boolean;
 } = {}) {
@@ -90,17 +92,22 @@ async function rekey(source: Prefix, hooks: {
     await tx.execute(sql`lock table companies, issues in share row exclusive mode`);
     const before = await snapshot(tx);
     const { company, mapping, count } = validate(before, source, destination);
-    if (hooks.approved) assert.deepEqual(before, hooks.approved, "drift since backup");
-    else assert.ok(hooks.fail, "verified restore required");
-    const file = lab + "/" + source + (hooks.fail ? "-abort" : "") + ".json";
+    assert.ok(hooks.approved, "verified restore required");
+    assert.deepEqual(before, hooks.approved, "drift since backup");
+    assert.ok(count > 0, "expected numbered issues to change");
+    const attempt = hooks.abort?.checkpoint ?? "commit";
+    const filename = `${source}-${attempt}.json`;
+    const file = lab + "/" + filename;
     writeFileSync(file, JSON.stringify({ company, mapping }), { mode: 0o600, flag: "wx" });
     assert.equal(statSync(file).mode & 0o777, 0o600);
     assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { company, mapping });
+    console.log(filename, "mode=0600 verified");
 
     const changed = await tx.execute(sql`update companies set issue_prefix = ${destination}
       where id = ${owner} and issue_prefix = ${source} returning id`);
     assert.equal(changed.length, 1);
-    if (hooks.fail) throw new Error("forced after company write");
+    assert.equal(changed[0]?.id, owner);
+    if (hooks.abort?.checkpoint === "after-company") throw hooks.abort.error;
     if (hooks.locked) await hooks.locked(Number(lock.pid));
     const updated = await tx.execute(sql`update issues set identifier = ${destination} || '-' || issue_number::text
       where company_id = ${owner} and issue_number is not null returning id`);
@@ -114,10 +121,34 @@ async function rekey(source: Prefix, hooks: {
     }
     assert.deepEqual(after, expected);
     validate(after, destination, source);
+    console.log(`${source} -> ${destination} verified writes companies=${changed.length} issues=${updated.length} checkpoint=${attempt}`);
+    if (hooks.abort?.checkpoint === "after-both") throw hooks.abort.error;
     console.log(source, "->", destination, "precommit full equality", { count, chats: mapping.length - count,
       counter: company.issue_counter, companies: after.companies.length, mode: "0600" });
     return company.issue_counter;
   }, { isolationLevel: "read committed" });
+}
+
+async function verifyRollback(source: Prefix, approved: Snapshot, checkpoint: Checkpoint) {
+  // Only this attempt's sentinel can satisfy the checkpoint, even if an earlier error has the same message.
+  const error = new Error(`forced abort ${source} ${checkpoint}`);
+  await assert.rejects(
+    () => rekey(source, { approved, abort: { checkpoint, error } }),
+    cause => cause === error,
+  );
+
+  const observer = createDb(url);
+  try {
+    const restored = await observer.transaction(tx => snapshot(tx), {
+      isolationLevel: "repeatable read", accessMode: "read only",
+    });
+    assert.deepEqual(restored, approved);
+    const counter = restored.companies.find(row => row.id === owner)!.issue_counter;
+    console.log(`${source} ${checkpoint} fresh connection preimage matched`,
+      `companies=${restored.companies.length} issues=${restored.issues.length} counter=${counter}`);
+  } finally {
+    await observer.$client.end();
+  }
 }
 
 async function expectAbort(label: string, reason: RegExp, action: () => Promise<unknown>) {
@@ -132,7 +163,6 @@ async function expectAbort(label: string, reason: RegExp, action: () => Promise<
 }
 
 async function rejectedStates() {
-  await expectAbort("mid-transaction", /forced after company/, () => rekey("AAA", { fail: true }));
   await db.transaction(async holder => {
     await holder.execute(sql`select id from companies where id = ${owner} for update`);
     await expectAbort("row contention", /lock timeout/, () => rekey("AAA", { shortWait: true }));
@@ -191,6 +221,8 @@ async function exercise(source: Prefix) {
   await db.execute(sql`update companies set name='Changed' where id=${other}`);
   await expectAbort("post-backup drift", /drift since backup/, () => rekey(source, { approved }));
   await db.execute(sql`update companies set name='Another' where id=${other}`);
+  await verifyRollback(source, approved, "after-company");
+  await verifyRollback(source, approved, "after-both");
   let pending: ReturnType<typeof create> | undefined;
   const counter = await rekey(source, { approved, locked: async pid => {
     await expectAbort("concurrent prefix claim", /lock timeout/, () => db.transaction(async tx => {
