@@ -1,3 +1,4 @@
+import { checkIssueAllocation } from "./issue-prefix-aliases.js";
 import { randomUUID } from "node:crypto";
 import { emitChatStartedIfFirstOwnerTurn } from "./product-telemetry.js";
 import { and, asc, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
@@ -1666,6 +1667,7 @@ export function createScheduledBoardPostsWorker(
                 });
 
               const issueNumber = company!.issueCounter;
+              await checkIssueAllocation(tx, row.companyId, company!.issuePrefix, issueNumber);
               const identifier = `${company!.issuePrefix}-${issueNumber}`;
               const split = splitMessageIntoTitleAndDescription(row.message);
               const title = credentialSafeTaskTitle(split.title);

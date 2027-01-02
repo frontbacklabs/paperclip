@@ -26,6 +26,7 @@ export interface Company {
   stoppedAt?: Date | null;
   aiBillingPolicy?: AiBillingPolicy;
   issuePrefix: string;
+  issuePrefixAliases?: string[] | null;
   issueCounter: number;
   budgetMonthlyCents: number;
   spentMonthlyCents: number;

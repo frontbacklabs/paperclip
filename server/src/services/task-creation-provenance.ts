@@ -1,3 +1,4 @@
+import { issueKeysCondition, resolvedIssueKeys } from "./issue-prefix-aliases.js";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { activityLog, agents, heartbeatRuns, issues, projects, routineRuns, type Db } from "@paperclipai/db";
 import { isUuidLike } from "@paperclipai/shared";
@@ -121,9 +122,10 @@ export async function readTaskCreationProvenance(db: Db, companyId: string, task
     const runMap = new Map(runs.map(run => [run.id, run]));
     const identifiers = [...new Set(runs.map(taskReference).filter((ref): ref is string => typeof ref === "string" && !isUuidLike(ref)))];
     const identified = identifiers.length ? await read(() => db.select({ id: issues.id, identifier: issues.identifier }).from(issues)
-      .where(and(eq(issues.companyId, companyId), inArray(issues.identifier, identifiers)))) : [];
+      .where(and(eq(issues.companyId, companyId), issueKeysCondition(identifiers)))) : [];
     if (!identified) { complete = false; break; }
-    const taskIds = new Map(identified.map(task => [task.identifier, task.id]));
+    const taskIds = new Map(identified.flatMap(task =>
+      task.identifier ? resolvedIssueKeys(companyId, task.identifier).map(key => [key, task.id] as const) : []));
     for (const creator of creators) {
       const run = runMap.get(creator.runId), reference = run && taskReference(run);
       const id = typeof reference === "string" ? (isUuidLike(reference) ? reference : taskIds.get(reference)) : null;

@@ -1,3 +1,4 @@
+import { checkIssueAllocation } from "./issue-prefix-aliases.js";
 import { createHash, randomUUID } from "node:crypto";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
@@ -456,6 +457,7 @@ export async function createBatchIssuesPlan(
     }
 
     const firstIssueNumber = companyRow!.issueCounter - plan.tasks.length + 1;
+    await checkIssueAllocation(tx, companyId, companyRow!.issuePrefix, firstIssueNumber, companyRow!.issueCounter);
 
     const createdByKey = new Map<string, typeof issues.$inferSelect>();
     const createdRows: Array<typeof issues.$inferSelect> = [];

@@ -1,3 +1,4 @@
+import { companyForPrefix } from "@/lib/issue-prefix-aliases";
 import { useEffect, useMemo } from "react";
 import { useBreadcrumbs } from "@/context/BreadcrumbContext";
 import { useQuery } from "@tanstack/react-query";
@@ -17,7 +18,7 @@ export function AgentDetailPage() {
 function AgentPluginDetail() {
   const { agentId = "", companyPrefix, tab } = useParams<{ agentId: string; companyPrefix?: string; tab: string }>();
   const { companies, selectedCompanyId } = useCompany();
-  const companyId = companies.find(company => company.issuePrefix.toUpperCase() === companyPrefix?.toUpperCase())?.id ?? selectedCompanyId;
+  const companyId = companyForPrefix(companies, companyPrefix)?.id ?? selectedCompanyId;
   const { data: agent, isLoading, error } = useQuery({
     queryKey: [...queryKeys.agents.detail(agentId), companyId ?? null],
     queryFn: () => agentsApi.get(agentId, companyId ?? undefined),

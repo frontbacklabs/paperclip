@@ -12,6 +12,7 @@ const companySnapshotSchema: z.ZodType<Company> = z.object({
   pauseReason: z.enum(PAUSE_REASONS).nullable(),
   pausedAt: z.coerce.date().nullable(),
   issuePrefix: z.string().min(1),
+  issuePrefixAliases: z.array(z.string()).nullable().optional(),
   issueCounter: z.number(),
   budgetMonthlyCents: z.number(),
   spentMonthlyCents: z.number(),

@@ -1,3 +1,4 @@
+import { companyForPrefix, canonicalIssueKey } from "@/lib/issue-prefix-aliases";
 import { createUuid } from "@/lib/uuid";
 import { invalidateInteractionRecordViews } from "@/lib/attention-record-views";
 import { companyProjectsQuery } from "@/lib/company-projects-query";
@@ -3446,7 +3447,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
   // A task preloaded by the list is already cached, so this is a no-op. A task
   // restored from the saved read cache shows its header at once but has no
   // chat history saved, so it opens like a cold one.
-  const bootstrapCompanyId = companies.find((company) => company.issuePrefix === companyPrefix?.toUpperCase())?.id ?? selectedCompanyId;
+  const bootstrapCompanyId = companyForPrefix(companies, companyPrefix)?.id ?? selectedCompanyId;
   const coreIssueKey = issueId ? [...queryKeys.issues.detail(issueId), "core"] : null;
   if (issueId && coreIssueKey
     && (queryClient.getQueryData(coreIssueKey) === undefined || isRestoredSavedRead(queryClient, coreIssueKey))) {
@@ -3519,25 +3520,24 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
   // A cached header seed can paint during navigation, but must not redirect
   // or upload against the previous task while the requested task is loading.
   // A failed refetch of an already loaded task does not unload it.
+  const issueOwner = companies.find(company => company.id === issue?.companyId);
   const loadedIssue =
     !isPlaceholderData &&
     !(error && !queriedIssue && !coreIssueQuery.data) &&
     issue &&
     issueId &&
     (issue.id.toLowerCase() === issueId.toLowerCase() ||
-      issue.identifier?.toLowerCase() === issueId.toLowerCase())
+      canonicalIssueKey(issueOwner, issue.identifier ?? "").toLowerCase() === canonicalIssueKey(issueOwner, issueId).toLowerCase())
       ? issue
       : null;
   const openedIssueId = loadedIssue ? loadedIssue.id : null;
   useEffect(() => {
     if (openedIssueId) recordTaskOpen(queryClient, { id: openedIssueId });
   }, [queryClient, openedIssueId]);
-  const loadedIssueCompany = loadedIssue
-    ? companies.find((company) => company.id === loadedIssue.companyId)
-    : undefined;
+  const loadedIssueCompany = loadedIssue ? issueOwner : undefined;
   const taskRouteReady = Boolean(conversation || (
     loadedIssue &&
-    issueId === (loadedIssue.identifier ?? loadedIssue.id) &&
+    issueId === canonicalIssueKey(loadedIssueCompany, loadedIssue.identifier ?? loadedIssue.id) &&
     (!loadedIssueCompany || companyPrefix === loadedIssueCompany.issuePrefix) &&
     !hasLegacyIssueDetailQuery(location.search)
   ));
@@ -6397,7 +6397,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     if (conversation || !loadedIssue) return;
     const nextState = resolvedIssueDetailState ?? location.state;
     const taskCompany = loadedIssueCompany;
-    const canonicalRef = loadedIssue.identifier ?? loadedIssue.id;
+    const canonicalRef = canonicalIssueKey(taskCompany, loadedIssue.identifier ?? loadedIssue.id);
     const companyMismatch =
       taskCompany && companyPrefix !== taskCompany.issuePrefix;
     const legacyQuery = hasLegacyIssueDetailQuery(location.search);

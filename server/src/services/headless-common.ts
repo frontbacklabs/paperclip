@@ -1,3 +1,4 @@
+import { issueKeyCondition } from "./issue-prefix-aliases.js";
 import type { Request } from "express";
 import { and, eq, inArray, ne, or, sql, type SQL } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
@@ -913,19 +914,19 @@ async function queryIssueByIdOrIdentifier<T>(
     [row] = await runQuery(
       expectedCompanyId
         ? and(
-            eq(issues.identifier, normalizedUpper),
+            issueKeyCondition(normalizedUpper),
             eq(issues.companyId, expectedCompanyId),
           )
-        : eq(issues.identifier, normalizedUpper),
+        : issueKeyCondition(normalizedUpper),
     );
     if (!row) {
       [row] = await runQuery(
         expectedCompanyId
           ? and(
-              sql`upper(${issues.identifier}) = ${normalizedUpper}`,
+              issueKeyCondition(normalizedUpper, sql`upper(${issues.identifier}) = ${normalizedUpper}`),
               eq(issues.companyId, expectedCompanyId),
             )
-          : sql`upper(${issues.identifier}) = ${normalizedUpper}`,
+          : issueKeyCondition(normalizedUpper, sql`upper(${issues.identifier}) = ${normalizedUpper}`),
       );
     }
   }

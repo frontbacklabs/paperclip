@@ -1,3 +1,4 @@
+import { boundSearchCondition } from "./issue-prefix-aliases.js";
 import { and, asc, desc, eq, ilike, inArray, isNotNull, isNull, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { activityLog, agents, approvals, budgetIncidents, companies, decisions, decisionTargetIssues, issues, issueThreadInteractions, projects, type Db } from "@paperclipai/db";
@@ -592,7 +593,7 @@ export function decisionHistoryService(db: Db) {
         ) => [
           options.issueIds ? inArray(issues.id, options.issueIds) : undefined,
           options.projectId ? eq(issues.projectId, options.projectId) : undefined,
-          searchPattern ? or(ilike(title, searchPattern), ilike(issues.identifier, searchPattern), ilike(issues.title, searchPattern)) : undefined,
+          searchPattern ? or(ilike(title, searchPattern), boundSearchCondition(options.search ?? "") ?? ilike(issues.identifier, searchPattern), ilike(issues.title, searchPattern)) : undefined,
           // `since` has millisecond precision and matches the indexed UTC-truncated timestamp expression.
           since ? sql`${truncatedTime} >= ${since.toISOString()}::timestamptz` : undefined,
           batchCursor ? sql`(${truncatedTime}, ${key}) ${sql.raw(sort === "oldest" ? ">" : "<")} (${batchCursor.at}::timestamptz, ${batchCursor.id})` : undefined,

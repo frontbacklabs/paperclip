@@ -1,3 +1,4 @@
+import { issueKeyCondition } from "../issue-prefix-aliases.js";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import {
   documentRevisions,
@@ -732,7 +733,7 @@ export async function resolveIssueInCompanyOrThrow(
       .where(
         and(
           eq(issues.companyId, companyId),
-          sql`upper(${issues.identifier}) = ${decoded.toUpperCase()}`,
+          issueKeyCondition(decoded, sql`upper(${issues.identifier}) = ${decoded.toUpperCase()}`),
           isNull(issues.hiddenAt),
         ),
       )

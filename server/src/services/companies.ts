@@ -1,3 +1,4 @@
+import { companyAliasProjection, issuePrefixBinding, reservedIssuePrefix } from "./issue-prefix-aliases.js";
 import { notifyMuseContactVerification } from "../modules/external-agents/index.js";
 import { promoteDeferredWorkIntents } from "./work-intent-outbox.js";
 import { notifyDeferredExecutionEligibility } from "./deferred-execution-notifications.js";
@@ -126,6 +127,7 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
     stoppedAt: companies.stoppedAt,
     aiBillingPolicy: companies.aiBillingPolicy,
     issuePrefix: companies.issuePrefix,
+    ...companyAliasProjection(),
     issueCounter: companies.issueCounter,
     budgetMonthlyCents: companies.budgetMonthlyCents,
     spentMonthlyCents: companies.spentMonthlyCents,
@@ -221,7 +223,12 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
     // Only patch and environment facts gate the lock. Every comparison against
     // the company's own name or prefix happens below, under the lock.
     // An explicit prefix in the patch is the caller's decision; never override it.
-    if (companyPatch.issuePrefix !== undefined) return null;
+    const binding = issuePrefixBinding();
+    if (binding && companyPatch.issuePrefix !== undefined &&
+        (companyId.toLowerCase() === binding.companyId || reservedIssuePrefix(companyPatch.issuePrefix))) {
+      throw unprocessable("Reserved issue prefix");
+    }
+    if (companyPatch.issuePrefix !== undefined || companyId.toLowerCase() === binding?.companyId) return null;
     const nextName = companyPatch.name;
     if (typeof nextName !== "string" || nextName.trim().length === 0) return null;
     if (!isCloudManagedInstance()) return null;
@@ -265,6 +272,10 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
     let suffix = 1;
     while (suffix <= MAX_ISSUE_PREFIX_ATTEMPTS) {
       const candidate = `${base}${issuePrefixSuffixForAttempt(suffix)}`;
+      if (reservedIssuePrefix(candidate)) {
+        suffix += 1;
+        continue;
+      }
       try {
         const rows = await db
           .insert(companies)
@@ -437,6 +448,7 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         }
         const [hydrated] = await hydrateCompanySpend([{
           ...updated,
+          issuePrefixAliases: existing.issuePrefixAliases,
           logoAssetId: logoAssetId === undefined ? existing.logoAssetId : logoAssetId,
         }], tx);
 

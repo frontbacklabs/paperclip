@@ -1,3 +1,4 @@
+import { companyForPrefix } from "@/lib/issue-prefix-aliases";
 import {
   createContext,
   useCallback,
@@ -213,9 +214,7 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
       sidebarCompanies,
       selectedCompanyId,
       storedCompanyId: readStoredCompanyId(),
-      routeCompanyId: companies.find(company =>
-        company.issuePrefix.toLowerCase() === window.location.pathname.split("/")[1]?.toLowerCase(),
-      )?.id,
+      routeCompanyId: companyForPrefix(companies, window.location.pathname.split("/")[1])?.id,
     });
     if (next === null || next === selectedCompanyId) return;
     setSelectedCompanyIdState(next);

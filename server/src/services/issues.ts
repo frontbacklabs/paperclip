@@ -1,3 +1,4 @@
+import { checkIssueAllocation, issueKeyCondition, isBoundKey, boundSearchCondition } from "./issue-prefix-aliases.js";
 import { recordMcpAttachmentCleanup, type McpAttachmentCleanup } from "./public-mcp/upload-cleanup.js";
 import { assertAgentInteraction } from "./agent-interaction-policy.js";
 import { instancePublicOrigin, mayContainInventedHostLink, relativizeInventedHostLinks } from "./agent-invented-host-links.js";
@@ -7317,7 +7318,7 @@ export function issueService(db: Db) {
         externalConversationState: externalConversationStateSql(),
       })
       .from(issues)
-      .where(eq(issues.identifier, identifier.toUpperCase()))
+      .where(issueKeyCondition(identifier))
       .then((rows) => rows[0] ?? null));
     if (!row) return null;
     const [enriched] = await withIssueLabels(db, [row]);
@@ -8949,6 +8950,8 @@ export function issueService(db: Db) {
       const rawSearch = filters?.q?.trim() ?? "";
       const hasSearch = rawSearch.length > 0;
       const taskSearch = parseTaskSearch(rawSearch);
+      const scopedKey = boundSearchCondition(rawSearch);
+      if (scopedKey) conditions.push(scopedKey);
       // Rank page ids from the user's participation set, then load full rows
       // only for that page (see IssueFilters.touchedCandidates).
       const participationCandidates = filters?.touchedCandidates === "participation"
@@ -9669,6 +9672,7 @@ export function issueService(db: Db) {
       const id = raw.trim();
       const identifier = normalizeIssueReferenceIdentifier(id);
       if (identifier) {
+        if (isBoundKey(identifier) && raw.toUpperCase() !== identifier) return null;
         return getIssueByIdentifier(identifier);
       }
       if (!isUuidLike(id)) {
@@ -11590,6 +11594,7 @@ export function issueService(db: Db) {
               issuePrefix: companies.issuePrefix,
             });
 
+          await checkIssueAllocation(tx, companyId, company.issuePrefix, company.issueCounter);
           issueNumber = company.issueCounter;
           identifier = `${company.issuePrefix}-${issueNumber}`;
         }
@@ -11951,6 +11956,7 @@ export function issueService(db: Db) {
           .where(eq(companies.id, companyId));
         if (!company) throw notFound("Target company not found");
         const base = Math.max(company.issueCounter ?? 0, currentMax);
+        await checkIssueAllocation(tx, companyId, company.issuePrefix, base + 1, base + rows.length);
         await tx
           .update(companies)
           .set({ issueCounter: base + rows.length })

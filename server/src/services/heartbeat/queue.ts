@@ -1,3 +1,4 @@
+import { issueKeyCondition } from "../issue-prefix-aliases.js";
 import { QUEUED_MESSAGES_DELIVERED_REASON } from "../../modules/wake-queue/index.js";
 import { connectionIntentService } from "../connection-intents.js";
 import { verifyBlockerStallWake } from "../recovery/blocker-stall-wakeups.js";
@@ -3301,9 +3302,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       const idMatch = lookupIsUuid
         ? or(
             eq(issues.id, issueId),
-            eq(issues.identifier, issueId.toUpperCase()),
+            issueKeyCondition(issueId),
           )
-        : eq(issues.identifier, issueId.toUpperCase());
+        : issueKeyCondition(issueId);
       const resolvedIssue = await db
         .select({
           id: issues.id,

@@ -1,3 +1,4 @@
+import { companyPrefixes } from "@/lib/issue-prefix-aliases";
 import { hasBoardInterval, isBoardRead, setBoardFallback } from "../lib/foreground-polling";
 import { LiveTranscriptInterests, DISCONNECTED_TRANSCRIPT_STREAM } from "../lib/live-transcript-interests";
 import { RUN_STARTUP_STAGES, resolveAgentAppearance, TASK_IDENTITY_CHANGED_FIELD, issueActivityChangesTaskIdentity, type RunStartupStage } from "@paperclipai/shared";
@@ -465,7 +466,7 @@ function resolveVisibleIssueRouteContext(
     const userId = session?.user?.id ?? session?.session?.userId ?? null;
     const companyPrefix = extractCompanyPrefixFromPath(pathname);
     const company = queryClient.getQueryData<CompanyListResult>(queryKeys.companies.list(userId))
-      ?.companies.find(item => item.issuePrefix.toUpperCase() === companyPrefix?.toUpperCase());
+      ?.companies.find(item => companyPrefixes(item).some(prefix => prefix.toUpperCase() === companyPrefix?.toUpperCase()));
     if (!company) return null;
     const agent = queryClient.getQueryData<Agent[]>(queryKeys.agents.list(company.id))
       ?.find(item => item.id === issueRef || agentRouteRef(item) === issueRef);

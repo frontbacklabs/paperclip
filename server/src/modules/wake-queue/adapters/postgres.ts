@@ -1,3 +1,4 @@
+import { issueKeysCondition, resolvedIssueKeys } from "../../../services/issue-prefix-aliases.js";
 import { projectGitAuthorizationService } from "../../../services/project-git-authorization.js";
 import { notifyStrandedAgentStatus } from "../../../services/live-run-recovery-notifications.js";
 import { notifyDeferredExecutionWork } from "../../../services/deferred-execution-notifications.js";
@@ -555,8 +556,9 @@ function buildTransaction(tx: Db, deps: WakeQueuePostgresAdapterDeps, db: Db, ru
       if (comments.length !== uniqueCommentIds.length || comments.some((comment) =>
         comment.createdByRunId !== run.id || (comment.authorAgentId !== null && comment.authorAgentId !== run.agentId)
       )) return false;
+      const parentKeys = parent.identifier ? resolvedIssueKeys(companyId, parent.identifier) : [];
       const referencesByComment = comments.map((comment) => extractIssueReferenceIdentifiers(comment.body)
-        .filter((identifier) => identifier !== parent.identifier));
+        .filter((identifier) => !parentKeys.includes(identifier)));
       // A parent link is context; every other reference must identify the
       // single completed child. Never discard unrelated follow-up work.
       if (referencesByComment.some((references) => references.length !== 1)) return false;
@@ -564,10 +566,10 @@ function buildTransaction(tx: Db, deps: WakeQueuePostgresAdapterDeps, db: Db, ru
       const children = await tx.select({ identifier: issues.identifier, status: issues.status })
         .from(issues).where(and(
           eq(issues.companyId, companyId), eq(issues.parentId, issueId),
-          eq(issues.assigneeAgentId, wakeAgentId), inArray(issues.identifier, identifiers),
+          eq(issues.assigneeAgentId, wakeAgentId), issueKeysCondition(identifiers),
         ));
       return referencesByComment.every((references) => {
-        const referencedChildren = children.filter((child) => child.identifier !== null && references.includes(child.identifier));
+        const referencedChildren = children.filter((child) => child.identifier !== null && resolvedIssueKeys(companyId, child.identifier).some(key => references.includes(key)));
         return referencedChildren.length === 1 && referencedChildren[0].status === "done";
       });
     },

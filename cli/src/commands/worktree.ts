@@ -1,3 +1,4 @@
+import { companyPrefixCondition, reservedIssuePrefix, validIssueAllocation } from "@paperclipai/db/issue-prefix-binding";
 import {
   chmodSync,
   copyFileSync,
@@ -3159,9 +3160,13 @@ async function resolveMergeCompany(input: {
   const shared = sourceCompanies.filter((company) => targetById.has(company.id));
   const selector = nonEmpty(input.selector);
   if (selector) {
-    const matched = shared.find(
-      (company) => company.id === selector || company.issuePrefix.toLowerCase() === selector.toLowerCase(),
-    );
+    const [owner] = reservedIssuePrefix(selector)
+      ? await input.targetDb.select({ id: companies.id }).from(companies)
+          .where(companyPrefixCondition(selector.toUpperCase()))
+      : [];
+    const matched = shared.find(company => reservedIssuePrefix(selector)
+      ? company.id === owner?.id
+      : company.id === selector || company.issuePrefix.toLowerCase() === selector.toLowerCase());
     if (!matched) {
       throw new Error(`Could not resolve company "${selector}" in both source and target databases.`);
     }
@@ -3827,13 +3832,19 @@ async function applyMergePlan(input: {
     const issueInserts = issueCandidates.filter((issue) => !existingIssueIds.has(issue.source.id));
 
     let nextIssueNumber = 0;
+    let targetPrefix = input.company.issuePrefix;
     if (issueInserts.length > 0) {
       const [companyRow] = await tx
         .update(companies)
         .set({ issueCounter: sql`${companies.issueCounter} + ${issueInserts.length}` })
         .where(eq(companies.id, companyId))
-        .returning({ issueCounter: companies.issueCounter });
+        .returning({ issueCounter: companies.issueCounter, issuePrefix: companies.issuePrefix });
+      // The source snapshot or preview can predate a target prefix change.
+      targetPrefix = companyRow.issuePrefix;
       nextIssueNumber = companyRow.issueCounter - issueInserts.length + 1;
+      if (!await validIssueAllocation(tx, companyId, targetPrefix, nextIssueNumber, companyRow.issueCounter)) {
+        throw new Error("Conflicting import issue prefix or number range");
+      }
     }
 
     const insertedIssueIdentifiers = new Map<string, string>();
@@ -3841,7 +3852,7 @@ async function applyMergePlan(input: {
     for (const issue of issueInserts) {
       const issueNumber = nextIssueNumber;
       nextIssueNumber += 1;
-      const identifier = `${input.company.issuePrefix}-${issueNumber}`;
+      const identifier = `${targetPrefix}-${issueNumber}`;
       insertedIssueIdentifiers.set(issue.source.id, identifier);
       await tx.insert(issues).values({
         id: issue.source.id,

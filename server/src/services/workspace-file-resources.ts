@@ -1,3 +1,4 @@
+import { issueKeyCondition } from "./issue-prefix-aliases.js";
 import { issueReadSqlCondition, projectReadSqlCondition, type AuthorizationActor } from "./authorization.js";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -1149,7 +1150,7 @@ export function workspaceFileResourceService(db: Db, actor?: AuthorizationActor,
   async function resolveIssueId(rawId: string): Promise<string> {
     const identifier = normalizeIssueIdentifier(rawId);
     if (!identifier) return rawId;
-    const [issue] = await db.select({ id: issues.id }).from(issues).where(eq(issues.identifier, identifier)).limit(1);
+    const [issue] = await db.select({ id: issues.id }).from(issues).where(issueKeyCondition(identifier)).limit(1);
     return issue?.id ?? rawId;
   }
 

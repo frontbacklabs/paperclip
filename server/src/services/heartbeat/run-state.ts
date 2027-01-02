@@ -1,3 +1,4 @@
+import { issueKeyCondition, isBoundKey } from "../issue-prefix-aliases.js";
 import { notifyExternalConversationSettlement } from "../external-conversation-settlement-notifications.js";
 import { preservedAccountRuntimeState } from "../agent-provider-rate-limits.js";
 import { readRuntimeAccountingTotals } from "../runtime-accounting-totals.js";
@@ -1733,20 +1734,21 @@ export function createHeartbeatRunState(db: Db) {
       if (opts.includeIssueAliases) {
         const selectedIssue = isUuidLike(opts.taskKey)
           ? eq(issues.id, opts.taskKey)
-          : eq(issues.identifier, opts.taskKey.toUpperCase());
+          : issueKeyCondition(opts.taskKey);
         // Operator task resets accept the UUID sent by run detail and the
         // identifier used by some saved sessions. Resolve only from the current
         // same-company issue row, in this DELETE's snapshot; arbitrary custom
         // keys retain exact-match behavior and run/model context grants no alias.
         conditions.push(
           or(
-            exactTaskKey,
+            isBoundKey(opts.taskKey) ? undefined : exactTaskKey,
             sql`exists (
               select 1 from ${issues}
               where ${issues.companyId} = ${companyId}
                 and ${selectedIssue}
                 and (${agentTaskSessions.taskKey} = ${issues.id}::text
-                  or ${agentTaskSessions.taskKey} = ${issues.identifier})
+                  or ${agentTaskSessions.taskKey} = ${issues.identifier}
+                  or ${agentTaskSessions.taskKey} = ${opts.taskKey})
             )`,
           )!,
         );

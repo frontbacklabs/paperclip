@@ -626,6 +626,14 @@ In `server/src/__tests__/mcp-elicitation.test.ts`
 _Formerly rule 6._
 `dispatchRoutineRun` in `server/src/services/routines.ts` must use `withRoutineDispatchLock` from `server/src/services/routine-dispatch-lock.ts`: a dedicated-connection advisory lock serializes a routine's dispatches, the first transaction only validates/opens the dispatch, issue creation and assignment wakeups run after that transaction commits, and a separate short transaction records the run. Silently taking the v2026.1214.0 upstream shape would put `issueService(db).create` and heartbeat wakeups back inside a transaction that holds `routines` and interaction-policy issue row locks while those services use outer pool connections, recreating the client-side self-deadlock/pool wedge. Secret resolution during trigger verification must keep using the transaction executor passed to `resolveTriggerSecret`. The post-wakeup recording transaction must lock the routine before reading or referencing its trigger, matching trigger edit/delete lock order, and must not rewrite a scheduler-claimed `nextRunAt` after the wakeup window because a schedule edit may have committed meanwhile. Regression coverage: `server/src/__tests__/routines-dispatch-pool.test.ts`. Candidate for upstreaming; upstream PR #21208 proposed the same architecture and closed without merging. Keep this rule until a release includes equivalent transaction boundaries.
 
+### `scoped-prefix-aliases`: Reserve two issue prefixes for one configured company.
+Keep the optional UUID binding and validIssueAllocation in
+`packages/db/src/issue-prefix-binding.ts`, issueKeysCondition in
+`server/src/services/issue-prefix-aliases.ts` and canonicalCompanyPath in
+`ui/src/lib/issue-prefix-aliases.ts`. Taking upstream exact-only lookup
+would break saved links after a prefix change or reversal and could let a
+second company claim a reserved key. Candidate for upstreaming.
+
 ### `sidebar-recents-limit`: Cap sidebar Recents at 50 and refresh only affected summaries.
 _Formerly rule 16._
 Unbounded Recents and whole-batch live refetches overloaded the database.

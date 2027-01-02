@@ -1,3 +1,4 @@
+import { boundSearchCondition } from "./issue-prefix-aliases.js";
 import {
   and,
   asc,
@@ -381,7 +382,7 @@ export function decisionTrainingService(db: Db) {
         filters.push(or(
           ilike(decisionTrainingExamples.notes, query),
           ilike(issues.title, query),
-          ilike(issues.identifier, query),
+          boundSearchCondition(input.q) ?? ilike(issues.identifier, query),
         )!);
       }
       return db
