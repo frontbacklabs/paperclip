@@ -729,6 +729,15 @@ Candidate for upstreaming; if upstream ships equivalent persisted
 `errorFamily` quota classification and per-issue exponential backoff, take
 upstream's version and drop this rule.
 
+### `question-pasted-images`: Upload inline clipboard images before sending question answers.
+Keep `inlineImages` and `questionImages.prepare` in
+`ui/src/components/task-chat/question-images.ts`. Rich clipboard HTML bypasses
+the editor's file handler. Restoring token-only uploads sends image data in
+`otherText` and rejects answers over 100,000 characters in both Inbox and task
+cards. Preserve the question-specific errors in `QuestionForm.tsx` and
+`InteractionQuestionForm.tsx` in that directory. Regression in
+`ui/src/components/task-chat/question-images.test.ts`. Candidate for upstreaming.
+
 ### `recovery-action-index`: Keep recovery action lookups fast across all run statuses.
 `latestRecoveryActionRun` in `server/src/services/recovery/service.ts` needs
 `fbl_heartbeat_runs_ctx_recovery_action_idx` in `packages/db/src/schema/heartbeat_runs.ts`
